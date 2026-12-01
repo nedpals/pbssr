@@ -1,0 +1,55 @@
+# Architecture and reliability evaluation
+
+## Audit of the original `place-app` implementation
+
+The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Router + TanStack Query bundle can render inside Goja with in-process PocketBase subrequests, context cancellation (`vm.Interrupt`), and XSS-safe JSON escaping. Several assumptions held for `place-app` specifically but broke down as a general SSR runtime:
+
+1. `sync.Pool` VM retention: Go's garbage collector clears `sync.Pool` on every GC cycle, forcing cold re-evaluation of the full JS bundle under memory pressure and leaving no way to warm up, cap idle count, evict idle VMs, or recycle VMs after a fixed number of renders.
+2. Unconditional `window = globalThis`: Setting `window` on the server breaks `typeof window === 'undefined'` SSR checks used across React, Vue, Svelte, Preact, and browser UI libraries, causing runtime crashes when client-only guards think they are in a browser.
+3. Broken `instanceof` on Go-backed constructors: `URL`, `URLSearchParams`, `TextEncoder`, and `TextDecoder` returned plain `vm.NewObject()` instances without binding constructor prototypes, so `new URL(...) instanceof URL` evaluated to `false`.
+4. Shared storage map: `localStorage` and `sessionStorage` wrote to the same Go map (`ctx.storage`) and omitted `key(index)`.
+5. GET/HEAD and UTF-8 string-only `Fetch`: `Renderer.Fetch` rejected `POST`/`PUT`/`PATCH`/`DELETE`, `Request` rejected any body, `Response` rejected anything except strings or `null`, and `http.go` forced `.text()`, corrupting binary responses and blocking Web Streams frameworks.
+6. Synchronous subrequests and missing body/redirect handling: `fetch()` blocked the VM goroutine (so `Promise.all` ran sequentially), `fetch(new Request(url, { body }))` dropped the body, passing `Uint8Array` or `FormData` called `.String()`, redirects were never followed, and subrequest counts were unbounded.
+7. Event-loop and Web API gaps: `drainZeroTimers` stopped after a hardcoded 128 ticks without checking `ctx.Err()` or promise settlement, `await` ignored custom thenables, `structuredClone` used `JSON.parse(JSON.stringify(...))`, `TextEncoder.encodeInto` miscounted UTF-16 code units, `TextDecoder` ignored `fatal`, BOM stripping, and `{ stream: true }`, `Intl` was a minimal English-only JS stub with no IANA timezones, and `ReadableStream`/`WritableStream`/`TransformStream`/`Blob`/`File`/`DOMException`/`EventTarget`/`crypto.subtle` were absent.
+8. Bundler and deployment coupling: `pbssr` only loaded bundles from disk paths (no `embed.FS` or `[]byte`), had no `OnInitVM` hook for attaching PocketBase JSVM bindings, had no response cache or singleflight coalescing, and `pb-ssr.ts` hardcoded Vite 8 `rolldownOptions`.
+
+## Changes in the extracted `pbssr`
+
+### Pool, isolation, and caching
+
+`Renderer` uses a bounded channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Stats`). Idle VMs survive Go GC cycles, `MaxRendersPerVM` bounds long-term JS heap growth from module-level caches, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` drains idle VMs and rejects new work with `ErrClosed`.
+
+To limit cross-request leakage in pooled VMs, `newVM` snapshots the baseline property keys on `globalThis` right after evaluating the bundle, and `reset()` deletes any own properties added to `globalThis` during a render (opt out with `DisableGlobalCleanup`). Callers that need strict isolation for authenticated requests can set `FetchOptions.FreshVM = true` (or `pocketbase.FreshOnAuth`) to run a single-use VM and discard it immediately.
+
+Bundle loading accepts disk paths (`BundlePath` / `BuildDir`), `fs.FS` (`BundleFS`), or in-memory bytes (`BundleBytes`). `Config.OnInitVM` runs after Web API installation and before bundle execution so hosts can inject custom Go helpers or PocketBase's `jsvm` bindings.
+
+`pbssr.ResponseCache` adds bounded LRU/TTL caching, singleflight coalescing for concurrent misses on the same key, and Stale-While-Revalidate background refreshes without external dependencies.
+
+### Parallel subrequests and incremental streaming
+
+In-process `fetch()` validates the URL, headers, body, and policy on the VM goroutine, then dispatches the HTTP handler (and any same-origin `AllowFetch`-checked redirect hops) on a Go goroutine. `pvm.await` runs a single-threaded Goja event loop multiplexing zero-delay timers (`setTimeout(..., 0)`, `setImmediate`, `MessageChannel`) and async fetch completions (`asyncDone`), so `Promise.all([fetch('/a'), fetch('/b'), fetch('/c')])` executes subrequests concurrently in Go while Goja itself is touched only on one goroutine. Any fire-and-forget subrequests left running when a render finishes or cancels are canceled immediately via a derived per-render subrequest context.
+
+`Renderer.Fetch` handles `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` with bounded request bodies (`MaxRequestBodyBytes`, default 1 MiB) and response bodies (`MaxResponseBodyBytes`), reading raw bytes so binary payloads and buffered `ReadableStream` responses stay intact. `Renderer.ServeFetch` streams `ReadableStream` responses directly to an `http.ResponseWriter` chunk by chunk, calling `http.Flusher.Flush()` after each chunk. React 19 `renderToReadableStream` flushes its initial `<Suspense>` shell to the client before slow async subrequests finish.
+
+### Web platform, Go-backed `Intl`, and `crypto.subtle`
+
+All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, and `Intl.*`) preserve `instanceof`. `window` is omitted by default and available behind `Config.ExposeWindow` for legacy browser-assumed bundles. `localStorage` and `sessionStorage` use separate per-request maps cleared on reset.
+
+`intl.go` replaces the JS fallback with Go-backed `Intl.DateTimeFormat` (real IANA `timeZone` via `time.LoadLocation` including DST, `dateStyle`/`timeStyle`, `formatToParts`), `Intl.NumberFormat` (CLDR grouping, currencies, percent, compact notation via `golang.org/x/text/number` and `currency`), `Intl.Collator` (`golang.org/x/text/collate`), `Intl.PluralRules` (cardinal and ordinal CLDR rules via `golang.org/x/text/feature/plural`), `Intl.ListFormat`, and `Intl.Locale` (`language.Parse` and RTL text direction). `crypto.go` adds `crypto.subtle.digest` (`SHA-1`, `SHA-256`, `SHA-384`, `SHA-512`) and `HMAC` `importKey`/`sign`/`verify` using Go's standard `crypto` packages.
+
+`webapi_shims.go` pre-compiles the remaining JS shims once via `goja.MustCompile` at package init: `DOMException`, `Event`/`CustomEvent`/`EventTarget`, `AbortSignal.any`, cycle-safe `structuredClone`, Fetch-sorted `Headers` with individual `set-cookie` iteration, `Blob`/`File`, `FormData`, `ReadableStream`/`WritableStream`/`TransformStream`, and body-capable `Request` and `Response`.
+
+### PocketBase Goja integration
+
+`pbssr/pocketbase` lives in its own Go module so the core package stays free of PocketBase dependencies. It provides `NewRouterHandler` (lazy `e.Router.BuildMux()`), `Handler` (with `IsSubrequest` recursion protection, `Cache`, `Stream`, and `FreshVMFunc` / `FreshOnAuth`), `BindJSVM` (attaching `$app` and PocketBase `jsvm` bindings directly to SSR VMs), and `RegisterJSVM` (exposing `$ssr` inside PocketBase `pb_hooks` VMs).
+
+## Remaining limitations of Goja SSR
+
+Goja is a pure-Go ECMAScript interpreter without a JIT compiler. Several constraints remain inherent to the engine and bundle model:
+
+- Module-scoped JS singletons on pooled VMs: `reset()` clears Web Storage, timers, and new properties added to `globalThis`, so stray global writes do not leak, but JS module-scoped closures (`let cache = ...` or a shared store created at module load time) persist across pooled renders. Create request state inside `fetch()`, or set `FetchOptions.FreshVM = true` on authenticated routes.
+- Memory scales linearly with `PoolSize`: Each pooled `*goja.Runtime` holds its own JS heap for the bundle (~1.45 MiB per VM for the minimal React 19 fixture, and higher for large router/editor bundles). Size `PoolSize` and `MaxConcurrent` to container RAM and configure `MaxRendersPerVM` and `MaxIdleTime`.
+- Non-blocking delayed timers: Timers with `delay > 0` are ignored so background timers (such as TanStack Query's 5-minute `gcTime`) do not stall SSR. Code that waits on a real wall-clock `setTimeout(fn, 50)` delay to settle a render promise fails with an unsettled promise error.
+- Direct `$app` cancellation: Subrequests through `fetch()` receive the render `context.Context` and cancel promptly on `RenderTimeout`, while direct `$app` queries bound via `pocketbase.BindJSVM` run synchronously in Go until the query returns because PocketBase's `core.App` query helpers do not accept a per-call context.
+- ES2020 target and partial Web/Node surface: Bundles must target ES2020 (or earlier) as self-contained IIFEs without Node-only built-ins (`fs`, `net`, `node:stream`, `AsyncLocalStorage`). Browser APIs like `WeakRef`, `CompressionStream`, and `Intl.Segmenter` are not implemented, and `Intl.DateTimeFormat` ships localized month/weekday names for common languages with English fallback.
+- Trusted bundles only: Goja is not a security sandbox for untrusted code. `RenderTimeout`, `MaxConcurrent`, `AllowFetch`, `HostCredentialsOnly`, `MaxFetchCount`, and buffer limits bound accidental bugs and runaway renders in first-party bundles.

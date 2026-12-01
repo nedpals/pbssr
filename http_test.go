@@ -1,0 +1,428 @@
+package pbssr
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestFetchDocument(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "entry.js")
+	js := `globalThis.__PB_SSR__ = {
+  default: {
+    async fetch(request, context) {
+      if (!(request instanceof Request) || request.headers.has('cookie')) throw new Error('unexpected request');
+      if (request.method === 'HEAD') return new Response('hidden body', {
+        headers: { 'x-method': request.method, 'content-length': '11' },
+      });
+      if (new URL(request.url).pathname !== '//path%3Fpart' || location.pathname !== '//path%3Fpart') {
+        throw new Error('path escaping changed');
+      }
+      const aborted = new Request('/aborted', { signal: AbortSignal.abort(new Error('aborted request')) });
+      if (await fetch(aborted).then(() => false, e => e.message === 'aborted request') !== true) {
+        throw new Error('request signal was ignored');
+      }
+      if (!(await fetch('/data', { method: 'invalid method' }).then(() => false, e => e instanceof TypeError))) {
+        throw new Error('invalid request did not reject');
+      }
+      const data = await fetch(new Request('/data', { headers: { 'x-original': 'old' } }), {
+        headers: [['x-override', 'new']],
+      });
+      const clone = data.clone();
+      if (new TextDecoder().decode(await clone.arrayBuffer()) !== 'data' ||
+          !await clone.text().then(() => false, e => e instanceof TypeError)) {
+        throw new Error('cloned response body semantics changed');
+      }
+      const headers = new Headers([['content-type', 'text/plain'], ['set-cookie', 'first=1'], ['set-cookie', 'second=2']]);
+      return new Response([request.url, request.headers.get('x-request'), context.label, await data.text()].join('|'), {
+        status: 201, headers,
+      });
+    },
+  },
+};`
+	if err := os.WriteFile(bundle, []byte(js), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(Config{
+		BundlePath: bundle,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/data" || req.Header.Get("Cookie") != "safe=1" ||
+				req.Header.Get("X-Request") != "" || req.Header.Get("X-Original") != "" ||
+				req.Header.Get("X-Override") != "new" || !IsSubrequest(req) {
+				t.Errorf("unexpected subrequest: %s", req.URL)
+			}
+			_, _ = io.WriteString(w, "data")
+		}),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "https://untrusted.test//path%3Fpart?x=%26", nil)
+	req.Header.Set("Cookie", "unfiltered=1")
+	res, err := r.Fetch(req, FetchOptions{
+		Origin:            "https://example.com",
+		Context:           map[string]string{"label": "app"},
+		RequestHeaders:    http.Header{"X-Request": {"forwarded"}},
+		SubrequestHeaders: http.Header{"Cookie": {"safe=1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://example.com//path%3Fpart?x=%26|forwarded|app|data"; string(body) != want || res.StatusCode != 201 ||
+		res.Header.Get("Content-Type") != "text/plain" || res.ContentLength != int64(len(want)) {
+		t.Fatalf("unexpected response: status %d, headers %v, body %q", res.StatusCode, res.Header, body)
+	}
+	if want := []string{"first=1", "second=2"}; !reflect.DeepEqual(res.Header.Values("Set-Cookie"), want) {
+		t.Fatalf("Set-Cookie = %v, want %v", res.Header.Values("Set-Cookie"), want)
+	}
+
+	head, err := r.Fetch(httptest.NewRequest(http.MethodHead, "/", nil), FetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Header.Get("X-Method") != "HEAD" || head.Body != http.NoBody || head.ContentLength != 11 {
+		t.Fatalf("unexpected HEAD response: %v", head)
+	}
+	if _, err := r.Fetch(req, FetchOptions{Origin: "https://example.com/subpath"}); err == nil {
+		t.Fatal("Fetch accepted a public origin with a path")
+	}
+}
+
+func TestFetchNamedExportWithUnrelatedDefault(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "entry.js")
+	const js = `globalThis.__PB_SSR__ = {
+	  default: {},
+	  fetch(request) {
+	    return new Response(new Request(request, null).method);
+	  },
+	};`
+	if err := os.WriteFile(bundle, []byte(js), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := New(Config{BundlePath: bundle}).Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || string(body) != "GET" {
+		t.Fatalf("got %q, %v", body, err)
+	}
+}
+
+func TestFetchPostBodiesAndRequestBodyTooLarge(t *testing.T) {
+	r := New(Config{
+		BundleBytes: []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch(request) {
+    if (request.method === 'POST') {
+      const txt = await request.text();
+      return new Response(request.method + ':' + request.headers.get('content-type') + ':' + txt, { status: 200 });
+    }
+    return new Response('method:' + request.method, { status: 200 });
+  }
+};`),
+		MaxRequestBodyBytes: 32,
+	})
+
+	// JSON POST
+	reqJSON := httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader(`{"ok":true}`))
+	resJSON, err := r.Fetch(reqJSON, FetchOptions{
+		RequestHeaders: http.Header{"Content-Type": {"application/json"}},
+	})
+	if err != nil {
+		t.Fatalf("POST JSON: %v", err)
+	}
+	defer resJSON.Body.Close()
+	bJSON, _ := io.ReadAll(resJSON.Body)
+	if string(bJSON) != `POST:application/json:{"ok":true}` {
+		t.Fatalf("POST JSON body = %q", bJSON)
+	}
+
+	// Form POST
+	reqForm := httptest.NewRequest(http.MethodPost, "/form", strings.NewReader(`a=1&b=2`))
+	resForm, err := r.Fetch(reqForm, FetchOptions{
+		RequestHeaders: http.Header{"Content-Type": {"application/x-www-form-urlencoded"}},
+	})
+	if err != nil {
+		t.Fatalf("POST form: %v", err)
+	}
+	defer resForm.Body.Close()
+	bForm, _ := io.ReadAll(resForm.Body)
+	if string(bForm) != "POST:application/x-www-form-urlencoded:a=1&b=2" {
+		t.Fatalf("POST form body = %q", bForm)
+	}
+
+	// Exceeding MaxRequestBodyBytes
+	reqLarge := httptest.NewRequest(http.MethodPost, "/large", strings.NewReader(strings.Repeat("x", 33)))
+	if _, err := r.Fetch(reqLarge, FetchOptions{}); !errors.Is(err, ErrRequestBodyTooLarge) {
+		t.Fatalf("expected ErrRequestBodyTooLarge, got %v", err)
+	}
+
+	// PUT, PATCH, DELETE, OPTIONS supported; invalid rejected
+	for _, m := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions} {
+		resM, err := r.Fetch(httptest.NewRequest(m, "/", nil), FetchOptions{})
+		if err != nil {
+			t.Fatalf("%s: %v", m, err)
+		}
+		bM, _ := io.ReadAll(resM.Body)
+		_ = resM.Body.Close()
+		if string(bM) != "method:"+m {
+			t.Fatalf("%s body = %q", m, bM)
+		}
+	}
+	if _, err := r.Fetch(httptest.NewRequest("BREW", "/", nil), FetchOptions{}); err == nil {
+		t.Fatal("expected error for unsupported method BREW")
+	}
+}
+
+func TestFetchBinaryStreamingRedirectAndLimits(t *testing.T) {
+	r := New(Config{
+		BundleBytes: []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/binary') {
+      return new Response(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0xFF, 0x00]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    }
+    if (path === '/stream') {
+      const stream = new ReadableStream({
+        start(controller) {
+          const enc = new TextEncoder();
+          controller.enqueue(enc.encode('chunk1-'));
+          const ch = new MessageChannel();
+          ch.port1.onmessage = () => {
+            controller.enqueue(enc.encode('chunk2'));
+            setTimeout(() => controller.close(), 0);
+          };
+          ch.port2.postMessage('go');
+        }
+      });
+      return new Response(stream, { status: 200 });
+    }
+    if (path === '/redirect') {
+      return Response.redirect('/login', 302);
+    }
+    if (path === '/handler-override') {
+      const sub = await globalThis.fetch('/sub');
+      return new Response(await sub.text(), { status: 200 });
+    }
+    if (path === '/too-large') {
+      return new Response('12345678901234567890', { status: 200 });
+    }
+    return new Response('not-found', { status: 404 });
+  }
+};`),
+		MaxResponseBodyBytes: 16,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			_, _ = io.WriteString(w, "default")
+		}),
+	})
+
+	// Binary response preserved byte-for-byte
+	resBin, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/binary", nil), FetchOptions{})
+	if err != nil {
+		t.Fatalf("binary: %v", err)
+	}
+	defer resBin.Body.Close()
+	gotBin, _ := io.ReadAll(resBin.Body)
+	wantBin := []byte{0x89, 0x50, 0x4E, 0x47, 0xFF, 0x00}
+	if !bytes.Equal(gotBin, wantBin) || resBin.ContentLength != int64(len(wantBin)) {
+		t.Fatalf("binary = %x (len %d), want %x", gotBin, resBin.ContentLength, wantBin)
+	}
+
+	// ReadableStream with MessageChannel + setTimeout(..., 0)
+	resStream, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/stream", nil), FetchOptions{})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	defer resStream.Body.Close()
+	gotStream, _ := io.ReadAll(resStream.Body)
+	if string(gotStream) != "chunk1-chunk2" {
+		t.Fatalf("stream = %q, want %q", gotStream, "chunk1-chunk2")
+	}
+
+	// Null-body 302 redirect
+	resRedir, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/redirect", nil), FetchOptions{})
+	if err != nil {
+		t.Fatalf("redirect: %v", err)
+	}
+	defer resRedir.Body.Close()
+	gotRedir, _ := io.ReadAll(resRedir.Body)
+	if resRedir.StatusCode != 302 || resRedir.Header.Get("Location") != "/login" || len(gotRedir) != 0 || resRedir.ContentLength != 0 {
+		t.Fatalf("redirect = status %d loc %q body %q len %d", resRedir.StatusCode, resRedir.Header.Get("Location"), gotRedir, resRedir.ContentLength)
+	}
+
+	// FetchOptions.Handler override
+	resOverride, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/handler-override", nil), FetchOptions{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			_, _ = io.WriteString(w, "override")
+		}),
+	})
+	if err != nil {
+		t.Fatalf("handler override: %v", err)
+	}
+	defer resOverride.Body.Close()
+	gotOverride, _ := io.ReadAll(resOverride.Body)
+	if string(gotOverride) != "override" {
+		t.Fatalf("override = %q, want %q", gotOverride, "override")
+	}
+
+	// MaxResponseBodyBytes enforcement
+	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/too-large", nil), FetchOptions{}); !errors.Is(err, ErrResponseBodyTooLarge) {
+		t.Fatalf("expected ErrResponseBodyTooLarge, got %v", err)
+	}
+}
+
+type recordingResponseWriter struct {
+	mu      sync.Mutex
+	header  http.Header
+	status  int
+	buf     bytes.Buffer
+	flushes int
+	onFlush func(total string, flushes int)
+}
+
+func newRecordingResponseWriter(onFlush func(string, int)) *recordingResponseWriter {
+	return &recordingResponseWriter{
+		header:  make(http.Header),
+		onFlush: onFlush,
+	}
+}
+
+func (w *recordingResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *recordingResponseWriter) WriteHeader(statusCode int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.status == 0 {
+		w.status = statusCode
+	}
+}
+
+func (w *recordingResponseWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.buf.Write(p)
+}
+
+func (w *recordingResponseWriter) Flush() {
+	w.mu.Lock()
+	w.flushes++
+	total := w.buf.String()
+	flushes := w.flushes
+	cb := w.onFlush
+	w.mu.Unlock()
+	if cb != nil {
+		cb(total, flushes)
+	}
+}
+
+func TestServeFetchIncrementalStreaming(t *testing.T) {
+	gateEntered := make(chan struct{})
+	gateRelease := make(chan struct{})
+
+	r := New(Config{
+		BundleBytes: []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch() {
+    const stream = new ReadableStream({
+      async start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(enc.encode('shell-'));
+        const res = await globalThis.fetch('/gate');
+        controller.enqueue(enc.encode(await res.text()));
+        controller.close();
+      }
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'set-cookie': 'a=1',
+      }
+    });
+  }
+};`),
+		RenderTimeout: 2 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/gate" {
+				close(gateEntered)
+				select {
+				case <-gateRelease:
+					_, _ = io.WriteString(w, "resolved")
+				case <-req.Context().Done():
+					http.Error(w, "canceled", http.StatusRequestTimeout)
+				}
+			}
+		}),
+	})
+	defer r.Close()
+
+	firstFlush := make(chan string, 4)
+	rw := newRecordingResponseWriter(func(total string, flushes int) {
+		firstFlush <- total
+	})
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- r.ServeFetch(rw, httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{})
+	}()
+
+	// Chunk 1 must be written and flushed BEFORE /gate is released.
+	select {
+	case got := <-firstFlush:
+		if got != "shell-" {
+			t.Fatalf("first flushed body = %q, want %q", got, "shell-")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for first flushed chunk")
+	}
+
+	select {
+	case <-gateEntered:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for /gate subrequest")
+	}
+
+	close(gateRelease)
+
+	if err := <-serveErr; err != nil {
+		t.Fatalf("ServeFetch: %v", err)
+	}
+
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if rw.status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rw.status)
+	}
+	if rw.buf.String() != "shell-resolved" {
+		t.Fatalf("final body = %q, want %q", rw.buf.String(), "shell-resolved")
+	}
+	if rw.flushes < 2 {
+		t.Fatalf("flushes = %d, want >= 2", rw.flushes)
+	}
+	if rw.header.Get("Content-Type") != "text/html; charset=utf-8" || rw.header.Get("Set-Cookie") != "a=1" {
+		t.Fatalf("unexpected headers: %v", rw.header)
+	}
+}
