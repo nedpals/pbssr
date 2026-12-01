@@ -469,7 +469,7 @@ func serializeBody(vm *goja.Runtime, body goja.Value, headers http.Header, fromR
 				return bytes.Clone(raw), true, nil
 			}
 		}
-		if p := obj.Get("_pbssrParams"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
+		if isURLSearchParams(vm, obj) {
 			if headers.Get("Content-Type") == "" {
 				headers.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
 			}
@@ -490,6 +490,34 @@ func serializeBody(vm *goja.Runtime, body goja.Value, headers http.Header, fromR
 		headers.Set("Content-Type", "text/plain;charset=UTF-8")
 	}
 	return []byte(body.String()), true, nil
+}
+
+func isURLSearchParams(vm *goja.Runtime, obj *goja.Object) bool {
+	if p := obj.Get("_pbssrParams"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
+		return true
+	}
+	ctorVal := vm.Get("URLSearchParams")
+	if ctorVal == nil || goja.IsUndefined(ctorVal) || goja.IsNull(ctorVal) {
+		return false
+	}
+	ctorObj, ok := ctorVal.(*goja.Object)
+	if !ok {
+		return false
+	}
+	protoVal := ctorObj.Get("prototype")
+	if protoVal == nil || goja.IsUndefined(protoVal) || goja.IsNull(protoVal) {
+		return false
+	}
+	targetProto, ok := protoVal.(*goja.Object)
+	if !ok {
+		return false
+	}
+	for proto := obj.Prototype(); proto != nil; proto = proto.Prototype() {
+		if proto == targetProto {
+			return true
+		}
+	}
+	return false
 }
 
 var multipartQuoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, `\"`)

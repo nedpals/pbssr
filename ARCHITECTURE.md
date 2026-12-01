@@ -43,6 +43,10 @@ All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecode
 
 `pbssr/pocketbase` lives in its own Go module so the core package stays free of PocketBase dependencies. It provides `NewRouterHandler` (lazy `e.Router.BuildMux()`), `Handler` (with `IsSubrequest` recursion protection, `Cache`, `Stream`, and `FreshVMFunc` / `FreshOnAuth`), `BindJSVM` (attaching `$app` and PocketBase `jsvm` bindings directly to SSR VMs), and `RegisterJSVM` (exposing `$ssr` inside PocketBase `pb_hooks` VMs).
 
+### Optional `goja_nodejs` integration
+
+`pbssr/nodejs` lives in its own Go module and hooks into `Config.OnInitVM` (which runs before bundle execution and before `snapshotGlobals()`, so enabled globals survive `cleanGlobals()` across pooled renders). It shares one `require.Registry` across pooled VMs with a locked-down default `SourceLoader` (denying host file reads unless `Options.FS` or a custom `SourceLoader` is provided), enables `Buffer` (which subclasses `Uint8Array` and interoperates with `pbssr`'s `extractBytes`, `TextDecoder`, `crypto.subtle`, `Blob`, and `fetch`), and exposes `util` and `url` via `require()`. It overrides `process` and `node:process` on the registry so host `os.Environ()` cannot leak even when another package in the same binary imports `goja_nodejs/process`, and leaves `goja_nodejs/eventloop` out because `eventloop` constructs its own `*goja.Runtime` and blocks on non-zero timers that conflict with SSR pooling and timeouts.
+
 ## Remaining limitations of Goja SSR
 
 Goja is a pure-Go ECMAScript interpreter without a JIT compiler. Several constraints remain inherent to the engine and bundle model:

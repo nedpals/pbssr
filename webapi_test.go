@@ -1,9 +1,13 @@
 package pbssr
 
 import (
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dop251/goja"
 )
 
 func runWebAPIScript(t *testing.T, exposeWindow bool, js string, logger func(string, ...any)) {
@@ -319,4 +323,50 @@ func TestWebAPIStreamsBlobRequestAndResponse(t *testing.T) {
       throw new Error('Request POST/clone failed');
     }
 `, nil)
+}
+
+func TestFetchCustomURLSearchParamsBodyContentType(t *testing.T) {
+	var gotCT, gotBody string
+	r := New(Config{
+		BundleBytes: []byte(`
+			globalThis.__PB_SSR__ = {
+				async render() {
+					const params = new URLSearchParams();
+					const res = await fetch('/submit', { method: 'POST', body: params });
+					return { status: res.status, html: await res.text() };
+				}
+			};
+		`),
+		OnInitVM: func(vm *goja.Runtime) error {
+			// Replace URLSearchParams without the internal _pbssrParams marker,
+			// mirroring external modules such as goja_nodejs/url.
+			_, err := vm.RunString(`
+				globalThis.URLSearchParams = class CustomURLSearchParams {
+					toString() { return 'hello=world&n=1'; }
+				};
+			`)
+			return err
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			gotCT = req.Header.Get("Content-Type")
+			b, _ := io.ReadAll(req.Body)
+			gotBody = string(b)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		}),
+	})
+
+	res, err := r.Render(RenderRequest{URL: "/"})
+	if err != nil {
+		t.Fatalf("Render failed: %v", err)
+	}
+	if res.HTML != "ok" {
+		t.Fatalf("HTML = %q, want ok", res.HTML)
+	}
+	if gotCT != "application/x-www-form-urlencoded;charset=UTF-8" {
+		t.Fatalf("Content-Type = %q, want application/x-www-form-urlencoded;charset=UTF-8", gotCT)
+	}
+	if gotBody != "hello=world&n=1" {
+		t.Fatalf("body = %q, want hello=world&n=1", gotBody)
+	}
 }

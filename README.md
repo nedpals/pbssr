@@ -9,6 +9,7 @@ pbssr/
 ├── context.go, renderer.go, http.go, fetch.go   # bounded VM pool, parallel fetch(), ServeFetch streaming
 ├── url.go, webapi.go, webapi_shims.go           # Web Platform APIs, Web Streams, Blob/File, structuredClone
 ├── intl.go, crypto.go, cache.go                 # Go-backed Intl + IANA TZ, crypto.subtle, ResponseCache
+├── nodejs/                                      # optional goja_nodejs adapter (Buffer, require, util, url, console)
 ├── pocketbase/                                  # PocketBase OnServe handler, direct $app binding, pb_hooks bridge
 ├── vite-plugin/                                 # @pbssr/vite-plugin for Vite 5-8 IIFE SSR builds
 └── examples/ssr-fixtures/                       # Bundled React 19 (string + streaming) and Preact integration tests
@@ -124,6 +125,26 @@ app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 })
 ```
 
+## Optional `goja_nodejs` integration
+
+The `pbssr/nodejs` sub-module wraps [goja_nodejs](https://github.com/dop251/goja_nodejs) as an `OnInitVM` hook while keeping `goja_nodejs` out of the core `pbssr` module:
+
+```go
+renderer := pbssr.New(pbssr.Config{
+	BundleFS:   bundleFS,
+	BundlePath: "server/entry-server.cjs",
+	OnInitVM: nodejs.Chain(
+		nodejs.Init(nodejs.Options{
+			FS:  bundleFS, // omit to disable filesystem require() completely
+			Env: map[string]string{"PUBLIC_APP_NAME": "MyApp"},
+		}),
+		pbadapter.BindJSVM(app),
+	),
+})
+```
+
+By default, `nodejs.Init` shares a single mutex-safe `require.Registry` across pooled VMs, enables global `Buffer` plus `require("buffer")`, `require("util")`, and `require("url")` (including `node:` prefixes), denies arbitrary host filesystem reads unless `Options.FS` or `Options.SourceLoader` is set, and keeps `pbssr`'s `URL`/`URLSearchParams`, `console`, non-blocking timers, and sandboxed `process.env` intact. `goja_nodejs/process` (which exposes host `os.Environ()`) and `goja_nodejs/eventloop` (which owns its own Goja runtime and blocks on non-zero timers) are intentionally not enabled.
+
 ## Vite plugin
 
 `@pbssr/vite-plugin` (`pbssr/vite-plugin/`) emits the Goja-compatible IIFE SSR bundle alongside the client build and detects Vite 5-7 (`rollupOptions`) vs Vite 8 (`rolldownOptions`) automatically:
@@ -169,6 +190,7 @@ Measured Go heap footprint for the React 19 `renderToString` fixture (`TestReact
 
 ```bash
 cd pbssr && go test -race ./...
+cd pbssr/nodejs && go test -race ./...
 cd pbssr/pocketbase && go test -race ./...
 cd pbssr/vite-plugin && pnpm install && pnpm run typecheck && pnpm test
 cd pbssr/examples/ssr-fixtures && pnpm install && pnpm run build && go test -race ./...
