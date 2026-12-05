@@ -15,7 +15,7 @@ replacement build system or a drop-in deployment adapter for every web framework
 | Other component frameworks | No integration fixture yet | A proven build/render/hydration adapter |
 | Full framework servers | No Nuxt/SvelteKit/Astro deployment adapter | Framework-specific output and runtime integration |
 
-The framework fixtures establish server rendering. `@pbssr/web/react` adds a shared
+The framework fixtures establish server rendering. `pbssr/react` adds a shared
 React mount/hydration lifecycle exercised by package tests and Place App's React/
 TanStack hydration tests. Application router and state policy remain app-owned. See `examples/ssr-fixtures/src/vue-app.ts` for Vue's server entry
 and `build.mjs` for its compile-time feature flags.
@@ -29,8 +29,8 @@ request state inside `fetch`.
 
 **A component app:** write a server entry exporting the same fetch contract, build
 it with the Vite plugin, and mount `pbssr.Handler` or `pocketbase.RegisterSite`.
-`@pbssr/web/server` provides document assembly, head extraction, and safe bootstrap
-serialization. `@pbssr/web/react` mounts React apps; `@pbssr/web/client` supports
+`pbssr/server` provides document assembly, head extraction, and safe bootstrap
+serialization. `pbssr/react` mounts React apps; `pbssr/client` supports
 other frameworks through render/hydrate callbacks. You still own asset references,
 request-scoped stores, routing, and which data is safe to serialize. The Vite plugin runs at
 build time; it does not currently provide a framework HMR/dev-server integration.

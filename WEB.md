@@ -1,4 +1,4 @@
-# @pbssr/web
+# JavaScript integration (`pbssr`)
 
 Shared document and hydration helpers for PBSSR. The server/client entries have
 no framework dependency. React support is an optional subpath, so Vue/Preact users
@@ -9,7 +9,7 @@ do not need to import or install React.
 Use a template containing `<div id="root"></div>` and `<!--pbssr-head-->` once each:
 
 ```ts
-import { extractHoistedHeadTags, renderDocument } from '@pbssr/web/server';
+import { extractHoistedHeadTags, renderDocument } from 'pbssr/server';
 
 export default {
   async fetch(request, context) {
@@ -31,7 +31,7 @@ leading title/meta/link tags with `data-pbssr-head` for removal before browser m
 ## React hydration
 
 ```tsx
-import { mountReact } from '@pbssr/web/react';
+import { mountReact } from 'pbssr/react';
 
 await mountReact(<App />, {
   parse: parseAppBootstrap, // validate JSON; return undefined for unusable data
@@ -56,7 +56,7 @@ mismatches through `reactOptions.onRecoverableError`; PBSSR does not hide them.
 
 ## Other frameworks
 
-`mountDocument` from `@pbssr/web/client` owns the same bootstrap parsing,
+`mountDocument` from `pbssr/client` owns the same bootstrap parsing,
 preparation, and head handoff. Supply `hydrate(root, state)` and `render(root)`
 callbacks using your framework's browser APIs. The callbacks' return value is
 returned to the caller. This is a shared lifecycle, not a full framework router
@@ -64,7 +64,7 @@ or compiler adapter.
 
 ## Query freshness
 
-`normalizeQueryTimestamps` from `@pbssr/web/query` rebases dehydrated query
+`normalizeQueryTimestamps` from `pbssr/query` rebases dehydrated query
 `dataUpdatedAt` values onto the browser clock before router loading. It preserves
 other state and query fields without mutating the original. It has no TanStack
 runtime dependency; apps still choose which data to dehydrate and hydrate.

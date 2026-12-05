@@ -11,7 +11,7 @@ import pbSsrPlugin, {
   filterInheritedPlugins,
   matchesPattern,
   resolveEntryPath,
-} from '../src/index.js';
+} from '../js/vite.js';
 
 const tempDirs: string[] = [];
 
@@ -182,7 +182,7 @@ export function fetch(req: { url: string }) {
 
     // Test the actual Vite output in Goja, not only Node's vm implementation.
     const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-bundle', ssrBundlePath], {
-      cwd: fileURLToPath(new URL('../../', import.meta.url)),
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
       encoding: 'utf8',
       timeout: 120_000,
     });

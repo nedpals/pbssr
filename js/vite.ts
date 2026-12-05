@@ -314,3 +314,6 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
 }
 
 export default pbSsrPlugin;
+
+// One package entry for the build integration.
+export { pbSsrPlugin as pbssr };

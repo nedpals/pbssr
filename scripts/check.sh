@@ -12,14 +12,7 @@ for module in . nodejs pocketbase examples/vanilla; do
 done
 
 (
-  cd "$pbssr_root/web"
-  pnpm install --frozen-lockfile
-  pnpm run typecheck
-  pnpm run build
-  pnpm test
-)
-(
-  cd "$pbssr_root/vite-plugin"
+  cd "$pbssr_root"
   pnpm install --frozen-lockfile
   pnpm run typecheck
   pnpm run build

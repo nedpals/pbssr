@@ -1,9 +1,10 @@
+// @vitest-environment jsdom
 import { act, createElement, StrictMode, useEffect, useId, useState } from 'react';
 import { renderToString } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { mountReact } from '../src/react.js';
-import { renderDocument } from '../src/server.js';
+import { mountReact } from '../js/react.js';
+import { renderDocument } from '../js/server.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let mounted: Root | undefined;

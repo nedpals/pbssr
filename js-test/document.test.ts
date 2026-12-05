@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderDocument, serializeBootstrap, extractHoistedHeadTags } from '../src/server.js';
-import { mountDocument } from '../src/client.js';
-import { normalizeQueryTimestamps } from '../src/query.js';
+import { renderDocument, serializeBootstrap, extractHoistedHeadTags } from '../js/server.js';
+import { mountDocument } from '../js/client.js';
+import { normalizeQueryTimestamps } from '../js/query.js';
 
 afterEach(() => { document.head.innerHTML = ''; document.body.innerHTML = ''; });
 

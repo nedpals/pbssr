@@ -25,8 +25,8 @@ pbssr/
 ├── intl.go, crypto.go, cache.go                 # Go-backed Intl + IANA TZ, crypto.subtle, ResponseCache
 ├── nodejs/                                      # optional goja_nodejs adapter (Buffer, require, util, url, console)
 ├── pocketbase/                                  # PocketBase OnServe handler, direct $app binding, pb_hooks bridge
-├── web/                                         # shared document/bootstrap + optional React hydration
-├── vite-plugin/                                 # @pbssr/vite-plugin for Vite 5-8 IIFE SSR builds
+├── js/                                          # one npm package: server/client/React/query/Vite subpaths
+├── js-test/                                     # browser hydration and Vite-to-Goja integration tests
 └── examples/ssr-fixtures/                       # Bundled React 19, Preact, and Vue 3 integration tests
 ```
 
@@ -134,7 +134,7 @@ Incoming `req.Header` values are never exposed to JavaScript automatically. Pass
 
 ## PocketBase integration
 
-For a frontend using `@pbssr/web/server`, the complete hosting setup can be:
+For a frontend using `pbssr/server`, the complete hosting setup can be:
 
 ```go
 app := pocketbase.New()
@@ -212,14 +212,14 @@ By default, `nodejs.Init` shares a single mutex-safe `require.Registry` across p
 
 ## Vite plugin
 
-`@pbssr/vite-plugin` (`pbssr/vite-plugin/`) emits the Goja-compatible IIFE SSR bundle alongside the client build and detects Vite 5-7 (`rollupOptions`) vs Vite 8 (`rolldownOptions`) automatically:
+`pbssr/vite` from the single root npm package emits the Goja-compatible IIFE SSR bundle alongside the client build and detects Vite 5-7 (`rollupOptions`) vs Vite 8 (`rolldownOptions`) automatically:
 
 ```ts
-import { pbSsrPlugin } from '@pbssr/vite-plugin';
+import { pbssr } from 'pbssr/vite';
 
 export default defineConfig({
   plugins: [
-    pbSsrPlugin({
+    pbssr({
       entry: 'src/entry-server.tsx',
       clientOnlyPackages: ['mapbox-gl'],
       clientStubs: {
@@ -232,7 +232,13 @@ export default defineConfig({
 
 ## Shared document and hydration helpers
 
-[`@pbssr/web`](web/README.md) assembles documents, serializes bootstrap data safely,
+The root npm package is `pbssr`. Use one version for all JavaScript integration:
+`pbssr/vite`, `pbssr/server`, `pbssr/client`, `pbssr/react`, and `pbssr/query`.
+Vite and React are optional peers loaded only through their subpaths. The Go host
+remains a Go module; the old separate JS package directories have been consolidated.
+
+
+[`pbssr`](WEB.md) assembles documents, serializes bootstrap data safely,
 extracts hoisted head tags, and coordinates browser mounting. Its server/client
 entries have no framework dependency. The optional React adapter selects hydration
 or client rendering after application state preparation, then notifies the app
@@ -295,7 +301,7 @@ For individual checks:
 cd pbssr && go test -race ./...
 cd pbssr/nodejs && go test -race ./...
 cd pbssr/pocketbase && go test -race ./...
-cd pbssr/vite-plugin && pnpm install && pnpm run typecheck && pnpm test
+cd pbssr && pnpm install && pnpm run typecheck && pnpm test
 cd pbssr/examples/ssr-fixtures && pnpm install && pnpm run build && go test -race ./...
 ```
 
