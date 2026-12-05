@@ -283,9 +283,9 @@ func RegisterSite(app core.App, config SiteConfig) {
 				}
 				return page(re)
 			}
-			if clean == "/"+site.templatePath {
+			if clean == "/index.html" {
 				re.Response.Header().Set("Cache-Control", "no-cache")
-				return re.FileFS(files, site.templatePath)
+				return re.FileFS(files, "index.html")
 			}
 			_, statErr := fs.Stat(files, relative)
 			isPage := strings.Contains(re.Request.Header.Get("Accept"), "text/html") || !strings.Contains(path.Base(clean), ".")

@@ -297,9 +297,23 @@ func TestSiteServesFrontendBuiltFallbackSeparatelyFromTemplate(t *testing.T) {
 		}
 		return site.ServeShell(re, 503)
 	}})
-	scenario := tests.ApiScenario{Name: "frontend fallback", Method: "GET", URL: "/page", ExpectedStatus: 503,
-		ExpectedContent: []string{"<title>Frontend fallback</title>"}, NotExpectedContent: []string{"<!--pbssr-head-->"},
-		TestAppFactory: func(testing.TB) *tests.TestApp { return app },
+	router := buildTestMux(t, app)
+	for _, tc := range []struct {
+		path    string
+		status  int
+		content string
+	}{
+		{"/page", 503, "<title>Frontend fallback</title>"},
+		{"/index.html?__WB_REVISION__=abc", 200, "<title>Frontend fallback</title>"},
+		{"/server/template.html", 404, ""},
+	} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest("GET", tc.path, nil))
+		if response.Code != tc.status || !strings.Contains(response.Body.String(), tc.content) || strings.Contains(response.Body.String(), "<!--pbssr-head-->") {
+			t.Errorf("%s = %d %s", tc.path, response.Code, response.Body)
+		}
+		if tc.status == 200 && response.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("index cache header = %s", response.Header().Get("Cache-Control"))
+		}
 	}
-	scenario.Test(t)
 }
