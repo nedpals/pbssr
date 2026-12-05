@@ -51,6 +51,8 @@ type Site struct {
 	cache         *pbssr.ResponseCache
 	files         fs.FS
 	template      string
+	shell         string
+	shellErr      error
 	templateErr   error
 	templatePath  string
 	dev           bool
@@ -64,6 +66,23 @@ func (s *Site) Template() (string, error) {
 	}
 	data, err := fs.ReadFile(s.files, s.templatePath)
 	return string(data), err
+}
+
+// ServeShell serves the frontend-built fallback document without constructing head tags.
+func (s *Site) ServeShell(re *core.RequestEvent, status int) error {
+	if !s.dev && s.shellErr != nil {
+		return s.shellErr
+	}
+	shell := s.shell
+	if s.dev {
+		data, err := fs.ReadFile(s.files, "index.html")
+		if err != nil {
+			return err
+		}
+		shell = string(data)
+	}
+	re.Response.Header().Set("Cache-Control", "no-store")
+	return re.HTML(status, shell)
 }
 
 // Fetch applies the site's cache policy, including FreshVM and BypassCache overrides.
@@ -174,7 +193,8 @@ func RegisterSite(app core.App, config SiteConfig) {
 		if cfg.MaxFetchCount == 0 {
 			cfg.MaxFetchCount = 32
 		}
-		site := &Site{renderer: pbssr.New(cfg), files: files, template: string(template), templateErr: templateErr, templatePath: templatePath, dev: app.IsDev()}
+		shell, shellErr := fs.ReadFile(files, "index.html")
+		site := &Site{shell: string(shell), shellErr: shellErr, renderer: pbssr.New(cfg), files: files, template: string(template), templateErr: templateErr, templatePath: templatePath, dev: app.IsDev()}
 		if embeddedSource {
 			site.privateBundle = cfg.BundlePath
 		}

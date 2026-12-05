@@ -275,3 +275,31 @@ func TestSiteCanEmbedAnEntireFrontendBuild(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteServesFrontendBuiltFallbackSeparatelyFromTemplate(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	files := fstest.MapFS{
+		"index.html":                 {Data: []byte(`<html><head><title>Frontend fallback</title></head><body><div id="root"></div></body></html>`)},
+		"server/template.html":       {Data: []byte(`<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>`)},
+		"server/pbssr-manifest.json": {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"server/template.html"}`)},
+	}
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files, Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
+		template, err := site.Template()
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(template, "<!--pbssr-head-->") || strings.Contains(template, "Frontend fallback") {
+			t.Errorf("SSR template overwritten: %s", template)
+		}
+		return site.ServeShell(re, 503)
+	}})
+	scenario := tests.ApiScenario{Name: "frontend fallback", Method: "GET", URL: "/page", ExpectedStatus: 503,
+		ExpectedContent: []string{"<title>Frontend fallback</title>"}, NotExpectedContent: []string{"<!--pbssr-head-->"},
+		TestAppFactory: func(testing.TB) *tests.TestApp { return app },
+	}
+	scenario.Test(t)
+}

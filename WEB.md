@@ -28,6 +28,36 @@ is trusted renderer output; escape application values before constructing raw HT
 `rootId`, `bootstrapId`, and `headMarker` are configurable. Head extraction marks
 leading title/meta/link tags with `data-pbssr-head` for removal before browser mounting.
 
+## Framework-owned head tags
+
+Go does not need a metadata renderer. React 19 apps can use their normal `<title>`,
+`<meta>` and `<link>` elements, including router-managed head components:
+
+```tsx
+import { createRequestHandler } from 'pbssr/server';
+import { renderReactPage } from 'pbssr/react-server';
+
+export default createRequestHandler(() => renderReactPage(<App />));
+```
+
+`renderReactPage` moves React's leading hoisted title/meta/link elements into the
+head slot and marks them for the browser handoff. React 18 does not hoist these
+nodes; supply `headHtml` explicitly or use a framework-owned document Response.
+The separate server import keeps React's server renderer out of browser bundles.
+
+For a generic fallback with the same frontend metadata, configure
+`pbssr({ fallbackHead: () => renderFallbackHead() })` in Vite. The callback returns
+trusted framework-rendered head HTML. The plugin writes it into public `index.html`
+and preserves a clean `server/template.html` for per-request SSR. The build
+descriptor selects that private template automatically. Custom templates can set
+`headMarker` to match their document helper. Fallback metadata is static: do not
+include request credentials, private data, or assumed deployment origins.
+
+PocketBase custom page policies can call `site.ServeShell(event, status)` when
+rendering is unavailable. This serves the built document with `Cache-Control:
+no-store` and reloads it from disk in development. Dynamic titles and canonical
+URLs remain owned by the framework and require successful SSR.
+
 ## React hydration
 
 ```tsx
