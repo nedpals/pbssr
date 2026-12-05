@@ -1124,14 +1124,22 @@ if (typeof FormData === 'undefined') {
         return new Blob([u8], { type: this.headers.get('content-type') || '' });
       }
       async formData() {
+        if (this.bodyUsed) throw new TypeError('Body has already been read');
         if (this._formData) {
           this.bodyUsed = true;
           return this._formData;
         }
-        const txt = await this.text();
+        const type = this.headers.get('content-type') || '';
+        const mediaType = type.split(';')[0].trim().toLowerCase();
+        const bytes = await this._readBytes();
+        if (mediaType === 'multipart/form-data') {
+          return __pbssrParseMultipart(bytes, type);
+        }
+        if (mediaType !== 'application/x-www-form-urlencoded') {
+          throw new TypeError('formData: unsupported Content-Type');
+        }
         const fd = new FormData();
-        const sp = new URLSearchParams(txt);
-        sp.forEach((v, k) => fd.append(k, v));
+        new URLSearchParams(new TextDecoder().decode(bytes)).forEach((v, k) => fd.append(k, v));
         return fd;
       }
       clone() {
@@ -1211,14 +1219,22 @@ if (typeof FormData === 'undefined') {
         return new Blob([u8], { type: this.headers.get('content-type') || '' });
       }
       async formData() {
+        if (this.bodyUsed) throw new TypeError('Body has already been read');
         if (this._formData) {
           this.bodyUsed = true;
           return this._formData;
         }
-        const txt = await this.text();
+        const type = this.headers.get('content-type') || '';
+        const mediaType = type.split(';')[0].trim().toLowerCase();
+        const bytes = await this._readBytes();
+        if (mediaType === 'multipart/form-data') {
+          return __pbssrParseMultipart(bytes, type);
+        }
+        if (mediaType !== 'application/x-www-form-urlencoded') {
+          throw new TypeError('formData: unsupported Content-Type');
+        }
         const fd = new FormData();
-        const sp = new URLSearchParams(txt);
-        sp.forEach((v, k) => fd.append(k, v));
+        new URLSearchParams(new TextDecoder().decode(bytes)).forEach((v, k) => fd.append(k, v));
         return fd;
       }
       clone() {

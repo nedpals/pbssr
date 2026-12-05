@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -425,4 +426,53 @@ globalThis.__PB_SSR__ = {
 	if rw.header.Get("Content-Type") != "text/html; charset=utf-8" || rw.header.Get("Set-Cookie") != "a=1" {
 		t.Fatalf("unexpected headers: %v", rw.header)
 	}
+}
+
+func TestFetchIncomingMultipartFormData(t *testing.T) {
+	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(req){
+ const fd=await req.formData();
+ if (fd.getAll('title').join('|')!=='first|second') throw new Error('repeated fields lost');
+ const file=fd.get('upload');
+ if (!(file instanceof File) || file.name!=='test.bin' || file.type!=='application/octet-stream') throw new Error('file metadata lost');
+ if (Array.from(new Uint8Array(await file.arrayBuffer())).join(',')!=='0,255,13,10') throw new Error('binary file corrupted');
+ if (!await req.formData().then(()=>false,e=>e instanceof TypeError)) throw new Error('body reused');
+ const response=new Response(await new Request('/copy',{method:'POST',body:'name=one&name=two',headers:{'content-type':'application/x-www-form-urlencoded'}}).text(),{headers:{'content-type':'application/x-www-form-urlencoded'}});
+ if ((await response.formData()).getAll('name').join('|')!=='one|two') throw new Error('response formData failed');
+ return new Response('ok');
+}};`)})
+	defer r.Close()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	mw.WriteField("title", "first")
+	mw.WriteField("title", "second")
+	part, err := mw.CreateFormFile("upload", "test.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.Write([]byte{0, 255, 13, 10})
+	mw.Close()
+	req := httptest.NewRequest("POST", "/", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	res, err := r.Fetch(req, FetchOptions{RequestHeaders: req.Header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "ok" {
+		t.Fatal(got)
+	}
+}
+
+func TestFormDataRejectsInvalidContentTypes(t *testing.T) {
+	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(){
+ for(const type of ['multipart/form-data','application/json','multipart/form-data; boundary=x']) {
+  const r=new Response('--broken',{headers:{'content-type':type}});
+  if(!await r.formData().then(()=>false,e=>e instanceof TypeError)) throw new Error('invalid form accepted: '+type);
+ }
+ return new Response('ok');}};`)})
+	defer r.Close()
+	res, err := r.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
 }

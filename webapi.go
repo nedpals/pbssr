@@ -579,6 +579,7 @@ func installWebAPIs(vm *goja.Runtime, ctx *vmContext) error {
 
 	// fetch
 	installFetchAPI(vm, ctx)
+	installFormDataParser(vm)
 
 	return nil
 }
