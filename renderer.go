@@ -676,7 +676,6 @@ func (pvm *pooledVM) await(val goja.Value) (goja.Value, error) {
 				}
 				select {
 				case complete := <-pvm.ctx.asyncDone:
-					pvm.ctx.pendingAsync--
 					complete()
 				case <-done:
 					return nil, pvm.ctx.request.Err()

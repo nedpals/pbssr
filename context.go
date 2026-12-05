@@ -141,6 +141,7 @@ type vmContext struct {
 
 	asyncDone       chan func()
 	pendingAsync    int
+	asyncCleanups   []func()
 	nextTimerID     int64
 	zeroTimers      []int64
 	timers          map[int64]timerEntry
@@ -214,6 +215,10 @@ func (c *vmContext) setRequest(ctx context.Context, location *url.URL, headers h
 }
 
 func (c *vmContext) cancelPendingAsync() {
+	for _, cleanup := range c.asyncCleanups {
+		cleanup()
+	}
+	c.asyncCleanups = nil
 	if c.cancelSubs != nil {
 		c.cancelSubs()
 		c.cancelSubs = nil

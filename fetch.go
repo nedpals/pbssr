@@ -187,7 +187,51 @@ func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
 			params.reqHeaders = ctx.reqHeaders.Clone()
 		}
 
+		// Abort listeners and promise settlement only touch Goja on the VM goroutine.
+		renderCtx := subCtx
+		subCtx, cancelSubrequest := context.WithCancel(renderCtx)
+		settled := false
+		detach := func() {}
+		finish := func() bool {
+			if settled {
+				return false
+			}
+			settled = true
+			ctx.pendingAsync--
+			cancelSubrequest()
+			detach()
+			return true
+		}
 		ctx.pendingAsync++
+		ctx.asyncCleanups = append(ctx.asyncCleanups, func() { finish() })
+		if sigObj != nil {
+			add, ok := goja.AssertFunction(sigObj.Get("addEventListener"))
+			if !ok {
+				finish()
+				return rejectTypeErr("fetch: signal must be an AbortSignal")
+			}
+			listener := vm.ToValue(func(goja.FunctionCall) goja.Value {
+				if finish() {
+					reason := sigObj.Get("reason")
+					if reason == nil || goja.IsUndefined(reason) {
+						reason = vm.NewGoError(contextAbortedErr{})
+					}
+					if err := reject(reason); err != nil {
+						panic(err)
+					}
+				}
+				return goja.Undefined()
+			})
+			detach = func() {
+				if remove, ok := goja.AssertFunction(sigObj.Get("removeEventListener")); ok {
+					_, _ = remove(sigObj, vm.ToValue("abort"), listener)
+				}
+			}
+			if _, err := add(sigObj, vm.ToValue("abort"), listener); err != nil {
+				finish()
+				panic(err)
+			}
+		}
 		go func() {
 			var complete func()
 			defer func() {
@@ -200,8 +244,12 @@ func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
 					return
 				}
 				select {
-				case doneCh <- complete:
-				case <-subCtx.Done():
+				case doneCh <- func() {
+					if finish() {
+						complete()
+					}
+				}:
+				case <-renderCtx.Done():
 				}
 			}()
 

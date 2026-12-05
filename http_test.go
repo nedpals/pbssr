@@ -476,3 +476,65 @@ func TestFormDataRejectsInvalidContentTypes(t *testing.T) {
 	}
 	res.Body.Close()
 }
+
+func TestFetchAbortCancelsActiveHandler(t *testing.T) {
+	started, canceled := make(chan struct{}), make(chan struct{})
+	r := New(Config{RenderTimeout: time.Second, BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(){
+ const controller=new AbortController();
+ const pending=fetch('/slow',{signal:controller.signal});
+ await fetch('/started');
+ controller.abort(new Error('stop now'));
+ const message=await pending.then(()=> 'not aborted',e=>e.message);
+ return new Response(message);
+}};`), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/started" {
+			select {
+			case <-started:
+			case <-req.Context().Done():
+			}
+			return
+		}
+		close(started)
+		<-req.Context().Done()
+		close(canceled)
+	})})
+	defer r.Close()
+	res, err := r.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "stop now" {
+		t.Fatal(got)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("handler not canceled")
+	}
+}
+
+func TestFetchAbortDoesNotWaitForUncooperativeHandler(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	r := New(Config{RenderTimeout: 2 * time.Second, BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(){
+ const c=new AbortController();const pending=fetch('/slow',{signal:c.signal});
+ c.abort();await pending.catch(()=>{});return new Response('done');
+}};`), Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release })})
+	defer r.Close()
+	result := make(chan error, 1)
+	go func() {
+		res, err := r.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+		if err == nil {
+			res.Body.Close()
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("abort waited for handler completion")
+	}
+}
