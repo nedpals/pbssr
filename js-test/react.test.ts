@@ -88,3 +88,15 @@ it('hydrates stateless server markup without a PBSSR bootstrap element', async (
   await act(async () => { mounted = await mountReact(app); });
   expect(document.querySelector('button')).toBe(original);
 });
+
+it('lets React construct head tags and keeps them outside the hydration body', async () => {
+  const { renderReactPage } = await import('../js/react-server.js');
+  const page = renderReactPage(createElement(StrictMode, null,
+    createElement('title', null, 'Framework title'),
+    createElement('meta', { name: 'description', content: 'Framework description' }),
+    createElement('main', null, 'body'),
+  ));
+  expect(page.headHtml).toContain('<title data-pbssr-head>Framework title</title>');
+  expect(page.headHtml).toContain('Framework description');
+  expect(page.html).toBe('<main>body</main>');
+});
