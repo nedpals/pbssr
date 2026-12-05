@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 
 	"github.com/nedpals/playground/pbssr"
 	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
@@ -243,6 +244,32 @@ func TestSiteUsesBuildDescriptorWithoutDuplicatingBuildPaths(t *testing.T) {
 		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 404 {
 			t.Fatalf("private artifact %s: %d", path, w.Code)
+		}
+	}
+}
+
+func TestSiteCanEmbedAnEntireFrontendBuild(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	files := fstest.MapFS{
+		"index.html":            {Data: []byte("<main>embedded frontend</main>")},
+		"assets/app.js":         {Data: []byte("console.log('embedded')")},
+		"compiled/app.cjs":      {Data: []byte(`globalThis.Embedded=(req,ctx)=>new Response(ctx.template);`)},
+		pbssr.BuildManifestPath: {Data: []byte(`{"version":1,"entry":"compiled/app.cjs","template":"index.html","globalName":"Embedded","base":"/"}`)},
+	}
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
+	mux := buildTestMux(t, app)
+	for path, want := range map[string]int{"/": 200, "/assets/app.js": 200, "/compiled/app.cjs": 404, "/server/pbssr-manifest.json": 404} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		if path == "/" && w.Body.String() != "<main>embedded frontend</main>" {
+			t.Fatal(w.Body)
 		}
 	}
 }

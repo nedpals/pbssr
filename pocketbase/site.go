@@ -23,6 +23,8 @@ import (
 type SiteConfig struct {
 	// PublicDir defaults to ./pb_public. Server bundles under server/ stay private.
 	PublicDir string
+	// PublicFS optionally supplies an embed.FS or other build filesystem instead of disk.
+	PublicFS fs.FS
 	// AllowMissingBuild allows API/static development before the directory or index.html exists.
 	AllowMissingBuild bool
 	// Renderer overrides bounded site defaults. Source defaults to PublicDir/server/entry-server.cjs.
@@ -91,17 +93,20 @@ func RegisterSite(app core.App, config SiteConfig) {
 		if e.Router.HasRoute(http.MethodGet, "/{path...}") {
 			return e.Next()
 		}
-		info, err := os.Stat(config.PublicDir)
-		if err != nil {
-			if config.AllowMissingBuild && errors.Is(err, fs.ErrNotExist) {
-				return e.Next()
+		files := config.PublicFS
+		if files == nil {
+			info, err := os.Stat(config.PublicDir)
+			if err != nil {
+				if config.AllowMissingBuild && errors.Is(err, fs.ErrNotExist) {
+					return e.Next()
+				}
+				return fmt.Errorf("pbssr/pocketbase: public directory: %w", err)
 			}
-			return fmt.Errorf("pbssr/pocketbase: public directory: %w", err)
+			if !info.IsDir() {
+				return errors.New("pbssr/pocketbase: public path is not a directory")
+			}
+			files = os.DirFS(config.PublicDir)
 		}
-		if !info.IsDir() {
-			return errors.New("pbssr/pocketbase: public path is not a directory")
-		}
-		files := os.DirFS(config.PublicDir)
 		templatePath := "index.html"
 		manifest, err := pbssr.LoadBuildManifest(files)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -117,12 +122,22 @@ func RegisterSite(app core.App, config SiteConfig) {
 		templateErr := err
 		cfg := config.Renderer
 		useManifestEntry := cfg.BundlePath == "" && cfg.BuildDir == "" && cfg.BundleFS == nil && len(cfg.BundleBytes) == 0
+		embeddedSource := config.PublicFS != nil && useManifestEntry
+		if embeddedSource {
+			cfg.BundleFS = files
+		}
 		if cfg.BuildDir == "" {
 			cfg.BuildDir = config.PublicDir
 		}
 		if cfg.BundlePath == "" {
 			if manifest != nil && useManifestEntry {
-				cfg.BundlePath = filepath.Join(config.PublicDir, filepath.FromSlash(manifest.Entry))
+				if embeddedSource {
+					cfg.BundlePath = manifest.Entry
+				} else {
+					cfg.BundlePath = filepath.Join(config.PublicDir, filepath.FromSlash(manifest.Entry))
+				}
+			} else if embeddedSource {
+				cfg.BundlePath = "server/entry-server.cjs"
 			} else {
 				cfg.BundlePath = filepath.Join(cfg.BuildDir, "server", "entry-server.cjs")
 			}
@@ -160,6 +175,9 @@ func RegisterSite(app core.App, config SiteConfig) {
 			cfg.MaxFetchCount = 32
 		}
 		site := &Site{renderer: pbssr.New(cfg), files: files, template: string(template), templateErr: templateErr, templatePath: templatePath, dev: app.IsDev()}
+		if embeddedSource {
+			site.privateBundle = cfg.BundlePath
+		}
 		if relative, err := filepath.Rel(config.PublicDir, cfg.BundlePath); err == nil && fs.ValidPath(filepath.ToSlash(relative)) {
 			site.privateBundle = filepath.ToSlash(relative)
 		}

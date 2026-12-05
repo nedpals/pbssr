@@ -148,6 +148,10 @@ if err := app.Start(); err != nil { log.Fatal(err) }
 The Vite plugin writes `server/pbssr-manifest.json`. The site reads its versioned
 entry/template/global-name settings automatically, so those paths do not have to
 be repeated in Go. Existing builds without a descriptor retain the legacy defaults.
+Set `PublicFS` to an `embed.FS` rooted at the built output to host the template,
+client assets, descriptor, and JS bundle entirely inside the Go executable. Disk
+paths and a separate runtime frontend directory are then unnecessary.
+
 Vite's own `.vite/manifest.json` and `.vite/ssr-manifest.json` remain separate asset
 and preload manifests; the PBSSR descriptor does not replace their formats.
 
