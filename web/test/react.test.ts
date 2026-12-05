@@ -1,0 +1,57 @@
+import { act, createElement, StrictMode, useState } from 'react';
+import { renderToString } from 'react-dom/server';
+import type { Root } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { mountReact } from '../src/react.js';
+import { renderDocument } from '../src/server.js';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+let mounted: Root | undefined;
+afterEach(async () => { await act(async () => mounted?.unmount()); mounted = undefined; document.body.innerHTML = ''; document.head.innerHTML = ''; });
+
+it('hydrates server markup, restores state first, and supports interactive updates', async () => {
+  let seed = 2;
+  function Counter() {
+    const [count, setCount] = useState(seed);
+    return createElement('button', { onClick: () => setCount(count + 1) }, String(count));
+  }
+  const tree = createElement(StrictMode, null, createElement(Counter));
+  const response = renderDocument('<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>', {
+    html: renderToString(tree), bootstrap: { count: 2 },
+  });
+  const parsed = new DOMParser().parseFromString(await response.text(), 'text/html');
+  document.body.innerHTML = parsed.body.innerHTML;
+  const original = document.querySelector('button');
+  seed = 0;
+  const errors = vi.fn();
+  const committed = vi.fn(({ hydrated }) => {
+    expect(hydrated).toBe(true);
+    expect(document.querySelector('button')?.textContent).toBe('2');
+  });
+  await act(async () => {
+    mounted = await mountReact(tree, {
+      parse: (raw) => JSON.parse(raw) as { count: number },
+      prepare: async (state) => { seed = state!.count; },
+      onMounted: committed, reactOptions: { onRecoverableError: errors },
+    });
+  });
+  expect(document.querySelector('button')).toBe(original);
+  expect(errors).not.toHaveBeenCalled();
+  expect(committed).toHaveBeenCalledOnce();
+  await act(async () => document.querySelector('button')!.click());
+  expect(document.querySelector('button')?.textContent).toBe('3');
+});
+
+it('renders a client-only shell after preparation and reports the committed mode', async () => {
+  document.body.innerHTML = '<div id="root"></div>';
+  const committed = vi.fn();
+  let prepared = false;
+  function App() { return createElement('p', null, prepared ? 'ready' : 'too soon'); }
+  await act(async () => {
+    mounted = await mountReact(createElement(App), {
+      parse: JSON.parse, prepare: async (data) => { expect(data).toBeUndefined(); prepared = true; }, onMounted: committed,
+    });
+  });
+  expect(document.querySelector('p')?.textContent).toBe('ready');
+  expect(committed).toHaveBeenCalledWith({ hydrated: false });
+});
