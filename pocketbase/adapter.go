@@ -85,6 +85,10 @@ type HandlerOptions struct {
 	// Cache optionally wraps buffered Fetch calls in a pbssr.ResponseCache for
 	// singleflight request coalescing and TTL/SWR caching (ignored when Stream is true).
 	Cache *pbssr.ResponseCache
+	// CachePartition explicitly classifies Context-bearing public requests for caching.
+	CachePartition func(*core.RequestEvent) string
+	// BypassCache skips caching and coalescing for a request, even with a custom cache key.
+	BypassCache func(*core.RequestEvent) bool
 	// Stream enables incremental streaming via renderer.ServeFetch, flushing
 	// ReadableStream chunks to the client as they arrive.
 	Stream bool
@@ -145,6 +149,10 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			SubrequestHeaders: subHeaders,
 			FreshVM:           opts.FreshVM || (opts.FreshVMFunc != nil && opts.FreshVMFunc(re)),
 		}
+		if opts.CachePartition != nil {
+			fetchOpts.CachePartition = opts.CachePartition(re)
+		}
+		fetchOpts.BypassCache = opts.BypassCache != nil && opts.BypassCache(re)
 
 		if opts.Stream {
 			tw := &trackingResponseWriter{w: re.Response}

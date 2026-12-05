@@ -29,6 +29,14 @@ type FetchOptions struct {
 	// FreshVM bypasses the VM pool for this request, running in a new VM that is
 	// discarded on completion instead of being returned to the pool.
 	FreshVM bool
+	// BypassCache skips ResponseCache lookup, storage, and request coalescing,
+	// even when the cache uses a custom KeyFunc.
+	BypassCache bool
+	// CachePartition explicitly permits caching Context-bearing requests under
+	// a caller-defined partition. All requests in a partition must share public
+	// render inputs; include tenant, locale, or build identifiers when relevant.
+	// It never overrides credential, header, Handler, FreshVM, or BypassCache checks.
+	CachePartition string
 }
 
 func isSupportedDocumentMethod(method string) bool {

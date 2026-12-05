@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,12 +67,16 @@ type CacheStats struct {
 }
 
 // DefaultCacheKey caches only GET and HEAD requests without per-request headers,
-// subrequest headers, Cookie, or Authorization headers.
+// subrequest headers, Cookie, Authorization, Handler overrides, or isolated VMs.
+// Context-bearing requests require an explicit CachePartition.
 func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 	if req == nil || req.URL == nil {
 		return "", false
 	}
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return "", false
+	}
+	if opts.BypassCache || opts.FreshVM || opts.Handler != nil || (opts.Context != nil && opts.CachePartition == "") {
 		return "", false
 	}
 	if len(opts.RequestHeaders) > 0 || len(opts.SubrequestHeaders) > 0 {
@@ -80,7 +85,11 @@ func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 	if req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" {
 		return "", false
 	}
-	return req.Method + "|" + opts.Origin + "|" + req.URL.RequestURI(), true
+	key := req.Method + "|" + opts.Origin + "|" + req.URL.RequestURI()
+	if opts.CachePartition != "" {
+		key = "partition=" + url.QueryEscape(opts.CachePartition) + "|" + key
+	}
+	return key, true
 }
 
 // DefaultCacheableResponse caches 200, 301, 308, and 404 responses that do not
@@ -243,7 +252,7 @@ func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*
 	if c.renderer == nil {
 		return nil, "", errors.New("pbssr: response cache has nil renderer")
 	}
-	if req == nil || req.URL == nil {
+	if req == nil || req.URL == nil || opts.BypassCache || opts.FreshVM {
 		c.bypasses.Add(1)
 		res, err := c.renderer.Fetch(req, opts)
 		return res, CacheBypass, err

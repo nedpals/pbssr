@@ -54,6 +54,28 @@ func newTestCacheRenderer(t *testing.T, handler http.Handler) *Renderer {
 	return r
 }
 
+func TestResponseCacheBypassesRequestState(t *testing.T) {
+	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+ fetch(request, context) { return new Response(context ? context.user : 'public'); }
+};`)})
+	defer r.Close()
+	cache := NewResponseCache(r, CacheConfig{})
+	defer cache.Close()
+	for _, fresh := range []bool{false, true} {
+		for _, user := range []string{"alice", "bob"} {
+			res, status, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/", nil), FetchOptions{
+				Context: map[string]string{"user": user}, FreshVM: fresh,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body := readBodyString(t, res); body != user || status != CacheBypass {
+				t.Fatalf("fresh=%v user=%s: body=%q status=%s", fresh, user, body, status)
+			}
+		}
+	}
+}
+
 func TestResponseCacheSingleflightCoalescing(t *testing.T) {
 	var renders atomic.Int64
 	r := newTestCacheRenderer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -549,5 +571,42 @@ func TestResponseCacheInvalidatePrefixPurgeAndClose(t *testing.T) {
 	}
 	if _, _, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "https://example.com/about", nil), opts); err != ErrClosed {
 		t.Fatalf("FetchWithStatus after Close = %v, want ErrClosed", err)
+	}
+}
+
+func TestResponseCachePartitionsAndExplicitBypass(t *testing.T) {
+	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+ fetch(request, context) { return new Response(context.user); }
+};`)})
+	defer r.Close()
+	cache := NewResponseCache(r, CacheConfig{})
+	defer cache.Close()
+	for _, user := range []string{"alice", "bob"} {
+		for _, want := range []CacheStatus{CacheMiss, CacheHit} {
+			res, status, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/", nil), FetchOptions{Context: map[string]string{"user": user}, CachePartition: user})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body := readBodyString(t, res); body != user || status != want {
+				t.Fatalf("user=%s: body=%q status=%s want=%s", user, body, status, want)
+			}
+		}
+	}
+	custom := NewResponseCache(r, CacheConfig{KeyFunc: func(*http.Request, FetchOptions) (string, bool) { return "shared", true }})
+	defer custom.Close()
+	for _, opts := range []FetchOptions{{BypassCache: true}, {FreshVM: true}} {
+		opts.Context = map[string]string{"user": "private"}
+		res, status, err := custom.FetchWithStatus(httptest.NewRequest("GET", "/", nil), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if status != CacheBypass || custom.Stats().Entries != 0 {
+			t.Fatalf("isolation overridden: %s", status)
+		}
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	if _, ok := DefaultCacheKey(req, FetchOptions{Handler: http.NotFoundHandler()}); ok {
+		t.Fatal("handler overrides must bypass caching")
 	}
 }
