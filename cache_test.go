@@ -610,3 +610,127 @@ func TestResponseCachePartitionsAndExplicitBypass(t *testing.T) {
 		t.Fatal("handler overrides must bypass caching")
 	}
 }
+
+func TestResponseCacheInvalidationDuringRender(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		for _, operation := range []string{"key", "prefix", "purge"} {
+			t.Run(fmt.Sprintf("stale=%v/%s", stale, operation), func(t *testing.T) {
+				started, release := make(chan struct{}), make(chan struct{})
+				var renders atomic.Int64
+				blocked := int64(1)
+				if stale {
+					blocked = 2
+				}
+				r := newTestCacheRenderer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					n := renders.Add(1)
+					if n == blocked {
+						close(started)
+						select {
+						case <-release:
+						case <-req.Context().Done():
+							return
+						}
+					}
+					fmt.Fprintf(w, "v%d", n)
+				}))
+				var clock atomic.Int64
+				clock.Store(time.Now().UnixNano())
+				cache := NewResponseCache(r, CacheConfig{TTL: time.Second, StaleWhileRevalidate: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+				defer cache.Close()
+				fetch := func() string {
+					res, err := cache.Fetch(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return readBodyString(t, res)
+				}
+				oldDone := make(chan struct{})
+				if stale {
+					if got := fetch(); got != "v1" {
+						t.Fatal(got)
+					}
+					clock.Add(int64(2 * time.Second))
+					if got := fetch(); got != "v1" {
+						t.Fatal(got)
+					}
+					close(oldDone)
+				} else {
+					go func() {
+						res, err := cache.Fetch(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+						if err == nil {
+							res.Body.Close()
+						}
+						close(oldDone)
+					}()
+				}
+				select {
+				case <-started:
+				case <-time.After(time.Second):
+					t.Fatal("render did not start")
+				}
+				switch operation {
+				case "key":
+					key, _ := DefaultCacheKey(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+					cache.Invalidate(key)
+				case "prefix":
+					cache.InvalidatePrefix("GET||/pa")
+				case "purge":
+					cache.Purge()
+				}
+				// New callers must not join work from before invalidation.
+				next := make(chan string, 1)
+				go func() {
+					res, _, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+					if err != nil {
+						next <- err.Error()
+						return
+					}
+					b, _ := io.ReadAll(res.Body)
+					res.Body.Close()
+					next <- string(b)
+				}()
+				want := fmt.Sprintf("v%d", blocked+1)
+				select {
+				case got := <-next:
+					if got != want {
+						t.Fatalf("new request=%q want=%q", got, want)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("new request joined invalidated render")
+				}
+				close(release)
+				<-oldDone
+				cache.bgWg.Wait()
+				if got := fetch(); got != want {
+					t.Fatalf("old render restored stale content: %q want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestResponseCacheDropsStaleWhenRefreshBecomesPrivate(t *testing.T) {
+	var renders atomic.Int64
+	r := newTestCacheRenderer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if renders.Add(1) > 1 {
+			w.Header().Set("Cache-Control", "private")
+		}
+		fmt.Fprint(w, "page")
+	}))
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	cache := NewResponseCache(r, CacheConfig{TTL: time.Second, StaleWhileRevalidate: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	defer cache.Close()
+	for i := 0; i < 2; i++ {
+		res, err := cache.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		clock.Add(int64(2 * time.Second))
+	}
+	cache.bgWg.Wait()
+	if got := cache.Stats().Entries; got != 0 {
+		t.Fatalf("private refresh left %d stale entries", got)
+	}
+}

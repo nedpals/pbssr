@@ -171,9 +171,10 @@ func (e *cacheEntry) cloneResponse(req *http.Request) *http.Response {
 }
 
 type inflightCall struct {
-	done  chan struct{}
-	entry *cacheEntry
-	err   error
+	done        chan struct{}
+	entry       *cacheEntry
+	err         error
+	invalidated bool // guarded by ResponseCache.mu
 }
 
 // ResponseCache wraps a Renderer with bounded LRU/TTL caching, singleflight
@@ -199,7 +200,7 @@ type ResponseCache struct {
 	entries      map[string]*list.Element
 	totalBytes   int64
 	inflight     map[string]*inflightCall
-	revalidating map[string]struct{}
+	revalidating map[string]*inflightCall
 }
 
 // NewResponseCache creates a new ResponseCache wrapping renderer with cfg.
@@ -234,7 +235,7 @@ func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
 		lru:          list.New(),
 		entries:      make(map[string]*list.Element),
 		inflight:     make(map[string]*inflightCall),
-		revalidating: make(map[string]struct{}),
+		revalidating: make(map[string]*inflightCall),
 	}
 }
 
@@ -287,10 +288,11 @@ func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*
 			cloned := entry.cloneResponse(req)
 			if _, busy := c.revalidating[key]; !busy {
 				if _, inflight := c.inflight[key]; !inflight {
-					c.revalidating[key] = struct{}{}
+					refresh := &inflightCall{}
+					c.revalidating[key] = refresh
 					c.bgWg.Add(1)
 					bgReq := req.Clone(c.bgCtx)
-					go c.revalidate(key, bgReq, opts)
+					go c.revalidate(key, refresh, bgReq, opts)
 				}
 			}
 			c.mu.Unlock()
@@ -361,7 +363,9 @@ func (c *ResponseCache) executeAndFinish(key string, call *inflightCall, bgReq *
 				call.err = errors.New("pbssr: panic during cached render")
 			}
 			c.mu.Lock()
-			delete(c.inflight, key)
+			if c.inflight[key] == call {
+				delete(c.inflight, key)
+			}
 			c.mu.Unlock()
 			close(call.done)
 		}
@@ -385,20 +389,24 @@ func (c *ResponseCache) executeAndFinish(key string, call *inflightCall, bgReq *
 	shouldCache := c.cfg.CacheableResponse(res) && int64(len(body)) <= c.cfg.MaxBytes/4
 
 	c.mu.Lock()
-	if shouldCache && !c.closed.Load() {
+	if shouldCache && !call.invalidated && !c.closed.Load() {
 		c.putLocked(key, entry)
 	}
-	delete(c.inflight, key)
+	if c.inflight[key] == call {
+		delete(c.inflight, key)
+	}
 	c.mu.Unlock()
 	completed = true
 	close(call.done)
 }
 
-func (c *ResponseCache) revalidate(key string, bgReq *http.Request, opts FetchOptions) {
+func (c *ResponseCache) revalidate(key string, call *inflightCall, bgReq *http.Request, opts FetchOptions) {
 	defer c.bgWg.Done()
 	defer func() {
 		c.mu.Lock()
-		delete(c.revalidating, key)
+		if c.revalidating[key] == call {
+			delete(c.revalidating, key)
+		}
 		c.mu.Unlock()
 	}()
 
@@ -410,14 +418,16 @@ func (c *ResponseCache) revalidate(key string, bgReq *http.Request, opts FetchOp
 	if err != nil {
 		return
 	}
-	if !c.cfg.CacheableResponse(res) || int64(len(body)) > c.cfg.MaxBytes/4 {
-		return
-	}
+	shouldCache := c.cfg.CacheableResponse(res) && int64(len(body)) <= c.cfg.MaxBytes/4
 
 	entry := newCacheEntry(key, res, body, c.cfg.Now(), c.cfg.TTL, c.cfg.StaleWhileRevalidate)
 	c.mu.Lock()
-	if !c.closed.Load() {
-		c.putLocked(key, entry)
+	if !call.invalidated && !c.closed.Load() {
+		if shouldCache {
+			c.putLocked(key, entry)
+		} else if elem := c.entries[key]; elem != nil {
+			c.removeLocked(elem)
+		}
 	}
 	c.mu.Unlock()
 }
@@ -452,10 +462,24 @@ func (c *ResponseCache) putLocked(key string, entry *cacheEntry) {
 	}
 }
 
-// Invalidate removes a single key from the cache.
+// invalidateWorkLocked detaches old work so new callers cannot join it. Existing
+// callers may receive its result, but it can no longer populate the cache.
+func (c *ResponseCache) invalidateWorkLocked(matches func(string) bool) {
+	for _, work := range []map[string]*inflightCall{c.inflight, c.revalidating} {
+		for key, call := range work {
+			if matches(key) {
+				call.invalidated = true
+				delete(work, key)
+			}
+		}
+	}
+}
+
+// Invalidate removes a key and prevents its in-flight renders from caching results.
 func (c *ResponseCache) Invalidate(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.invalidateWorkLocked(func(candidate string) bool { return candidate == key })
 	if elem, ok := c.entries[key]; ok {
 		c.removeLocked(elem)
 	}
@@ -465,6 +489,7 @@ func (c *ResponseCache) Invalidate(key string) {
 func (c *ResponseCache) InvalidatePrefix(prefix string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.invalidateWorkLocked(func(key string) bool { return strings.HasPrefix(key, prefix) })
 	for k, elem := range c.entries {
 		if strings.HasPrefix(k, prefix) {
 			c.removeLocked(elem)
@@ -476,6 +501,7 @@ func (c *ResponseCache) InvalidatePrefix(prefix string) {
 func (c *ResponseCache) Purge() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.invalidateWorkLocked(func(string) bool { return true })
 	c.lru.Init()
 	clear(c.entries)
 	c.totalBytes = 0
