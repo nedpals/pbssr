@@ -223,6 +223,13 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
   return {
     name: 'pb-ssr',
     apply: 'build',
+    config(config) {
+      if (config.build?.ssr) return;
+      return { build: {
+        manifest: config.build?.manifest ?? true,
+        ssrManifest: config.build?.ssrManifest ?? true,
+      } };
+    },
     configResolved(config) {
       resolvedConfig = config;
     },
@@ -244,6 +251,10 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
       const entryAbs = resolveEntryPath(resolvedConfig.root, options.entry);
       const clientOutDir = path.resolve(resolvedConfig.root, resolvedConfig.build.outDir);
       const outAbs = path.resolve(clientOutDir, outFile);
+      const entryRelative = path.relative(clientOutDir, outAbs).split(path.sep).join('/');
+      if (entryRelative.startsWith('../') || path.isAbsolute(entryRelative)) {
+        throw new Error('pb-ssr: outFile must stay inside the build output directory');
+      }
       const outDir = path.dirname(outAbs);
       const fileName = path.basename(outAbs);
 
@@ -306,6 +317,20 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
           },
           build: ssrBuildOptions,
         });
+        const manifestPath = (value: boolean | string, fallback: string) =>
+          typeof value === 'string' ? value : value ? fallback : undefined;
+        const descriptor = {
+          version: 1,
+          entry: entryRelative,
+          globalName,
+          template: 'index.html',
+          base: resolvedConfig.base,
+          clientManifest: manifestPath(resolvedConfig.build.manifest, '.vite/manifest.json'),
+          ssrManifest: manifestPath(resolvedConfig.build.ssrManifest, '.vite/ssr-manifest.json'),
+        };
+        const descriptorPath = path.join(clientOutDir, 'server/pbssr-manifest.json');
+        fs.mkdirSync(path.dirname(descriptorPath), { recursive: true });
+        fs.writeFileSync(descriptorPath, JSON.stringify(descriptor, null, 2) + '\n');
       } finally {
         buildingSsr = false;
       }

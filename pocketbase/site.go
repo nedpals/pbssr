@@ -50,6 +50,7 @@ type Site struct {
 	files         fs.FS
 	template      string
 	templateErr   error
+	templatePath  string
 	dev           bool
 	privateBundle string
 }
@@ -59,7 +60,7 @@ func (s *Site) Template() (string, error) {
 	if !s.dev {
 		return s.template, s.templateErr
 	}
-	data, err := fs.ReadFile(s.files, "index.html")
+	data, err := fs.ReadFile(s.files, s.templatePath)
 	return string(data), err
 }
 
@@ -101,17 +102,33 @@ func RegisterSite(app core.App, config SiteConfig) {
 			return errors.New("pbssr/pocketbase: public path is not a directory")
 		}
 		files := os.DirFS(config.PublicDir)
-		template, err := fs.ReadFile(files, "index.html")
+		templatePath := "index.html"
+		manifest, err := pbssr.LoadBuildManifest(files)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if manifest != nil {
+			templatePath = manifest.Template
+		}
+		template, err := fs.ReadFile(files, templatePath)
 		if err != nil && !(config.AllowMissingBuild && errors.Is(err, fs.ErrNotExist)) {
-			return fmt.Errorf("pbssr/pocketbase: index.html: %w", err)
+			return fmt.Errorf("pbssr/pocketbase: template %q: %w", templatePath, err)
 		}
 		templateErr := err
 		cfg := config.Renderer
+		useManifestEntry := cfg.BundlePath == "" && cfg.BuildDir == "" && cfg.BundleFS == nil && len(cfg.BundleBytes) == 0
 		if cfg.BuildDir == "" {
 			cfg.BuildDir = config.PublicDir
 		}
 		if cfg.BundlePath == "" {
-			cfg.BundlePath = filepath.Join(cfg.BuildDir, "server", "entry-server.cjs")
+			if manifest != nil && useManifestEntry {
+				cfg.BundlePath = filepath.Join(config.PublicDir, filepath.FromSlash(manifest.Entry))
+			} else {
+				cfg.BundlePath = filepath.Join(cfg.BuildDir, "server", "entry-server.cjs")
+			}
+		}
+		if manifest != nil && useManifestEntry && cfg.GlobalName == "" {
+			cfg.GlobalName = manifest.GlobalName
 		}
 		if cfg.Handler == nil {
 			cfg.Handler = NewRouterHandler(app, e)
@@ -142,7 +159,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 		if cfg.MaxFetchCount == 0 {
 			cfg.MaxFetchCount = 32
 		}
-		site := &Site{renderer: pbssr.New(cfg), files: files, template: string(template), templateErr: templateErr, dev: app.IsDev()}
+		site := &Site{renderer: pbssr.New(cfg), files: files, template: string(template), templateErr: templateErr, templatePath: templatePath, dev: app.IsDev()}
 		if relative, err := filepath.Rel(config.PublicDir, cfg.BundlePath); err == nil && fs.ValidPath(filepath.ToSlash(relative)) {
 			site.privateBundle = filepath.ToSlash(relative)
 		}
@@ -210,7 +227,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 			clean := path.Clean(re.Request.URL.Path)
 			relative := strings.TrimPrefix(clean, "/")
 			first, _, _ := strings.Cut(relative, "/")
-			if strings.EqualFold(first, "server") || first == "api" || first == "_" ||
+			if strings.EqualFold(first, "server") || first == "api" || first == "_" || first == ".vite" ||
 				(site.privateBundle != "" && (relative == site.privateBundle || relative == site.privateBundle+".map")) {
 				return router.NewNotFoundError("", nil)
 			}
@@ -220,9 +237,9 @@ func RegisterSite(app core.App, config SiteConfig) {
 				}
 				return page(re)
 			}
-			if clean == "/index.html" {
+			if clean == "/"+site.templatePath {
 				re.Response.Header().Set("Cache-Control", "no-cache")
-				return re.FileFS(files, "index.html")
+				return re.FileFS(files, site.templatePath)
 			}
 			_, statErr := fs.Stat(files, relative)
 			isPage := strings.Contains(re.Request.Header.Get("Accept"), "text/html") || !strings.Contains(path.Base(clean), ".")

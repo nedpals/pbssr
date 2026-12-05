@@ -164,6 +164,10 @@ export function fetch(req: { url: string }) {
 
     expect(fs.existsSync(path.join(distDir, 'index.html'))).toBe(true);
     expect(fs.existsSync(ssrBundlePath)).toBe(true);
+    const descriptor = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
+    expect(descriptor).toMatchObject({ version: 1, entry: 'server/entry-server.cjs', globalName: '__PB_SSR__', template: 'index.html', base: '/', clientManifest: '.vite/manifest.json', ssrManifest: '.vite/ssr-manifest.json' });
+    expect(fs.existsSync(path.join(distDir, descriptor.clientManifest))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, descriptor.ssrManifest))).toBe(true);
     expect(fs.readFileSync(prerenderedPath, 'utf8')).toBe('{"ok":true}');
 
     const bundleCode = fs.readFileSync(ssrBundlePath, 'utf8');

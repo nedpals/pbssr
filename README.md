@@ -145,6 +145,12 @@ pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 if err := app.Start(); err != nil { log.Fatal(err) }
 ```
 
+The Vite plugin writes `server/pbssr-manifest.json`. The site reads its versioned
+entry/template/global-name settings automatically, so those paths do not have to
+be repeated in Go. Existing builds without a descriptor retain the legacy defaults.
+Vite's own `.vite/manifest.json` and `.vite/ssr-manifest.json` remain separate asset
+and preload manifests; the PBSSR descriptor does not replace their formats.
+
 `RegisterSite` owns bounded renderer configuration, in-process API routing, static
 files, private server artifacts, the `index.html` template (`context.template`),
 and shutdown. Development reloads the bundle/template and disables response caching.

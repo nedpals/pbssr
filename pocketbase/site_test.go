@@ -1,6 +1,7 @@
 package pocketbase_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -203,5 +204,45 @@ func TestSiteProtectsCustomBundleAndPartialBuild(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSiteUsesBuildDescriptorWithoutDuplicatingBuildPaths(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	dir := writeSite(t)
+	if err := os.MkdirAll(filepath.Join(dir, "compiled"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "page.html"), []byte("<main>custom template</main>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "compiled", "app.cjs"), []byte(`globalThis.CustomApp=(request,ctx)=>new Response(ctx.template);`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := pbssr.BuildManifest{Version: 1, Entry: "compiled/app.cjs", GlobalName: "CustomApp", Template: "page.html", Base: "/"}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(pbssr.BuildManifestPath)), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir})
+	mux := buildTestMux(t, app)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 200 || w.Body.String() != "<main>custom template</main>" {
+		t.Fatalf("descriptor ignored: %d %s", w.Code, w.Body)
+	}
+	for _, path := range []string{"/compiled/app.cjs", "/compiled/app.cjs.map", "/server/pbssr-manifest.json", "/.vite/manifest.json"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 404 {
+			t.Fatalf("private artifact %s: %d", path, w.Code)
+		}
 	}
 }
