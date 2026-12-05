@@ -45,6 +45,9 @@ func ensureBuilt(tb testing.TB) {
 		return
 	}
 	if _, err := os.Stat("node_modules"); err != nil {
+		if os.Getenv("PBSSR_REQUIRE_FIXTURES") == "1" {
+			tb.Fatal("SSR fixtures are required; run pnpm install && pnpm run build")
+		}
 		tb.Skip("node_modules not installed; run `pnpm install && pnpm run build` in pbssr/examples/ssr-fixtures")
 	}
 	cmd := exec.Command("node", "build.mjs")
