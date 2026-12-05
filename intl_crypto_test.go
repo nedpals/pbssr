@@ -315,3 +315,16 @@ func TestPerformanceMarkAndMeasure(t *testing.T) {
     }
 `, nil)
 }
+
+func TestIntlNumericDateLocaleOrder(t *testing.T) {
+	runWebAPIScript(t, false, `
+ const date=new Date('2026-12-05T00:00:00Z');
+ const cases={'en-US':'12/5/2026','en-GB':'05/12/2026','en-AU':'05/12/2026','en-CA':'2026-12-05','fil-PH':'12/5/2026','fr-FR':'05/12/2026','de-DE':'5.12.2026','ja-JP':'2026/12/5','zh-CN':'2026/12/5','ko-KR':'2026. 12. 5.'};
+ for(const [locale,expected] of Object.entries(cases)){
+  const fmt=new Intl.DateTimeFormat(locale,{timeZone:'UTC'});
+  const actual=fmt.format(date);
+  if(actual!==expected)throw new Error(locale+': '+actual+' expected '+expected);
+  if(fmt.formatToParts(date).map(p=>p.value).join('')!==actual)throw new Error('parts mismatch');
+ }
+ `, nil)
+}

@@ -254,6 +254,39 @@ type intlPart struct {
 	Value string
 }
 
+// numericDateLayout covers common Gregorian, Latin-digit layouts. It is not
+// a substitute for a complete CLDR date formatter (see ARCHITECTURE.md).
+func numericDateLayout(tag language.Tag) (order []string, separator, suffix string, pad bool) {
+	lang := baseLangCode(tag)
+	region, _ := tag.Region()
+	mdy, dmy, ymd := []string{"month", "day", "year"}, []string{"day", "month", "year"}, []string{"year", "month", "day"}
+	switch lang {
+	case "en":
+		switch region.String() {
+		case "CA":
+			return ymd, "-", "", true
+		case "GB", "AU", "IE", "NZ":
+			return dmy, "/", "", true
+		case "US", "PH":
+			return mdy, "/", "", false
+		default:
+			return dmy, "/", "", false
+		}
+	case "fil":
+		return mdy, "/", "", false
+	case "ja", "zh":
+		return ymd, "/", "", false
+	case "ko":
+		return ymd, ". ", ".", false
+	case "de":
+		return dmy, ".", "", false
+	case "fr":
+		return dmy, "/", "", true
+	default:
+		return dmy, "/", "", false
+	}
+}
+
 func installIntlDateTimeFormat(vm *goja.Runtime, intlObj *goja.Object) {
 	var dtfProto *goja.Object
 
@@ -387,39 +420,29 @@ func installIntlDateTimeFormat(vm *goja.Runtime, intlObj *goja.Object) {
 			}
 
 			if monthOpt != "" && dayOpt != "" && yearOpt != "" && (monthOpt == "numeric" || monthOpt == "2-digit") {
-				// Numeric date format: MM/DD/YYYY (en) or DD/MM/YYYY (others)
+				// Use region-aware field order for the supported numeric date layouts.
+				order, sep, suffix, pad := numericDateLayout(tag)
 				mStr := strconv.Itoa(int(t.Month()))
-				if monthOpt == "2-digit" && t.Month() < 10 {
+				if (monthOpt == "2-digit" || pad) && t.Month() < 10 {
 					mStr = "0" + mStr
 				}
 				dStr := strconv.Itoa(t.Day())
-				if dayOpt == "2-digit" && t.Day() < 10 {
+				if (dayOpt == "2-digit" || pad) && t.Day() < 10 {
 					dStr = "0" + dStr
 				}
 				yStr := strconv.Itoa(t.Year())
 				if yearOpt == "2-digit" {
 					yStr = fmt.Sprintf("%02d", t.Year()%100)
 				}
-				sep := "/"
-				if lang == "de" {
-					sep = "."
+				values := map[string]string{"year": yStr, "month": mStr, "day": dStr}
+				for i, field := range order {
+					if i > 0 {
+						parts = append(parts, intlPart{Type: "literal", Value: sep})
+					}
+					parts = append(parts, intlPart{Type: field, Value: values[field]})
 				}
-				if lang == "en" {
-					parts = append(parts,
-						intlPart{Type: "month", Value: mStr},
-						intlPart{Type: "literal", Value: sep},
-						intlPart{Type: "day", Value: dStr},
-						intlPart{Type: "literal", Value: sep},
-						intlPart{Type: "year", Value: yStr},
-					)
-				} else {
-					parts = append(parts,
-						intlPart{Type: "day", Value: dStr},
-						intlPart{Type: "literal", Value: sep},
-						intlPart{Type: "month", Value: mStr},
-						intlPart{Type: "literal", Value: sep},
-						intlPart{Type: "year", Value: yStr},
-					)
+				if suffix != "" {
+					parts = append(parts, intlPart{Type: "literal", Value: suffix})
 				}
 			} else {
 				if monthOpt != "" {
