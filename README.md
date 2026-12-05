@@ -2,6 +2,17 @@
 
 `pbssr` executes trusted JavaScript server-rendering bundles inside [Goja](https://github.com/dop251/goja) with no external Node.js process. The core Go module depends only on Goja, `golang.org/x/text` (already required by Goja), and the Go standard library.
 
+## Try it without React, Node, or a bundler
+
+```sh
+cd pbssr/examples/vanilla
+go run . -dev
+```
+
+Open <http://localhost:8080>, edit the JavaScript or HTML, and refresh to execute it
+in Goja. The [vanilla starter](examples/vanilla/README.md) includes a Go API, native
+forms, private server assets, and an embedded production executable.
+
 ## Layout
 
 ```text

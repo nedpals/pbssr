@@ -1,0 +1,8 @@
+:root { font: 1rem/1.6 system-ui, sans-serif; color: #202d28; background: #f5f6ef; }
+body { margin: 0; }
+main { max-width: 44rem; margin: 4rem auto; padding: 0 1.5rem; }
+h1 { line-height: 1.2; }
+li { margin-block: .7rem; overflow-wrap: anywhere; }
+form { display: grid; gap: .75rem; margin-top: 2rem; }
+input, button { font: inherit; padding: .65rem; }
+button { justify-self: start; cursor: pointer; }
