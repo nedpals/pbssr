@@ -1,0 +1,96 @@
+# Choosing an integration
+
+PBSSR executes a trusted JavaScript `fetch(Request, context) -> Response` entry in
+Goja. React and PocketBase are optional. It is an SSR runtime with adapters, not a
+replacement build system or a drop-in deployment adapter for every web framework.
+
+## What is exercised in this repository
+
+| Integration | Evidence | What you still supply |
+| --- | --- | --- |
+| Plain JS + Go | Runnable `examples/vanilla`, native form actions, binary embedding, live disk reload | Application routes and data |
+| Preact | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects | Client build and hydration if needed |
+| React 19 | String rendering, Suspense streaming, parallel subrequests, pooling | Router, document, assets, and hydration |
+| Vue 3 | Bundled `@vue/server-renderer`, escaped HTML, per-request app creation in a reused VM | Client build, router, hydration, compiler flags |
+| Other component frameworks | No integration fixture yet | A proven build/render/hydration adapter |
+| Full framework servers | No Nuxt/SvelteKit/Astro deployment adapter | Framework-specific output and runtime integration |
+
+The framework fixtures establish server rendering, not full browser hydration.
+Place App has its own React/TanStack hydration tests; these are not a portable
+framework adapter. See `examples/ssr-fixtures/src/vue-app.ts` for Vue's server entry
+and `build.mjs` for its compile-time feature flags.
+
+## Pick an onboarding path
+
+**HTML and native forms:** start with [the vanilla app](examples/vanilla/README.md).
+Run `go run . -dev`, edit the JavaScript/HTML, and refresh. It requires neither Node
+nor a frontend build. Keep mutable application data in your Go backend; create JS
+request state inside `fetch`.
+
+**A component app:** write a server entry exporting the same fetch contract, build
+it with the Vite plugin, and mount `pbssr.Handler` or `pocketbase.Handler`. You own
+HTML assembly, stylesheet/script references, request-scoped stores and routers,
+bootstrap serialization, and the browser hydration entry. The Vite plugin runs at
+build time; it does not currently provide a framework HMR/dev-server integration.
+Vite 5–8 are exercised in CI. Target ES2020 and bundle dependencies into one IIFE.
+
+**An existing Go server:** mount APIs, assets, and SSR on separate mux routes.
+`pbssr.Handler` accepts per-request `FetchOptions` and guards against recursive SSR
+subrequests. Expose only client assets through your static handler; do not publicly
+serve the server bundle or its sourcemaps. `Render` remains a compatibility API
+with head/body/dehydration conventions; use `Fetch` for new integrations.
+
+**PocketBase JS hooks:** `$ssr` requires `RegisterJSVM` registration in a custom Go
+executable. Installing an npm package does not add SSR to a stock PocketBase binary.
+`BindJSVM` exposes the supplied host app directly: fetch allowlists do not restrict
+those Go bindings, and application authorization remains the host's responsibility.
+
+## Runtime contract and limits
+
+| Surface | Contract |
+| --- | --- |
+| `fetch()` | Same-origin dispatch to the configured Go HTTP handler; no external network access. Redirect targets are also checked. Use a deliberately scoped Go API/proxy if external data is needed. |
+| Headers | Incoming headers are hidden by default. `RequestHeaders` exposes selected values to JS; `SubrequestHeaders` forwards selected values to backend calls. Forward `Content-Type` when parsing forms. |
+| Context | JSON-serializable data copied into the VM per request; not arbitrary Go objects. Use `OnInitVM` for trusted host bindings. |
+| Forms | URL-encoded and multipart bodies; multipart file bytes are preserved. Invalid/unsupported content types reject. Request bodies are buffered, not streamed uploads. |
+| Timers | Zero-delay timers run on the render loop. Positive delays and repeating intervals are not a wall-clock scheduler. Avoid timer-based retry/sleep and positive-delay `AbortSignal.timeout` in SSR code. |
+| Cancellation | Render context cancellation interrupts JS and cancels backend contexts. `AbortController` cancels individual fetch calls. Go handlers and direct host bindings must cooperate with context cancellation to stop their own work. |
+| Node APIs | Optional `nodejs` module supplies selected compatibility APIs. This is not a complete Node runtime; Node-only frameworks need an adapter or may be incompatible. |
+| Intl | Partial Gregorian/Latin-digit formatting, common numeric date layouts and localized names; not full ECMA-402/CLDR parity. Calendars, numbering systems, date-style punctuation, and unsupported locales can differ from browsers. |
+| Hydration | Serialize the same data, clock, locale, and timezone used by the server. Verify formatted output in a browser; do not assume identical Intl output for every locale/option. |
+
+Node is used to build component bundles and run frontend tests; it is not needed to
+execute a built bundle in production. The minimal plain-JS starter skips it entirely.
+
+## Pooling, caching, and resource limits
+
+- A pooled VM retains module closures and mutations to existing objects. Cleanup
+  removes newly added enumerable globals, storage, timers, and pending work; it is
+  not a full VM snapshot restore. Create request state per invocation. `FreshVM`
+  runs a single-use VM and always bypasses ResponseCache and coalescing.
+- Context-bearing requests bypass the default cache unless `CachePartition`
+  explicitly classifies shared inputs. Include tenant, locale, and build variants
+  where relevant. `BypassCache` also overrides a custom cache key. Custom `KeyFunc`
+  implementations otherwise own their request-eligibility and key policy.
+- ResponseCache is an application TTL cache, not a full HTTP caching proxy. The
+  default rejects cookies, private/no-store/no-cache responses, and `Vary: *`.
+  Numeric origin freshness directives do not automatically replace `CacheConfig.TTL`;
+  set an appropriate TTL explicitly or bypass the cache.
+- Invalidation prevents old active renders and refreshes from storing results or
+  accepting new coalesced callers. Requests already awaiting old work can still
+  receive that work's response. Background refresh errors keep stale data within
+  the configured grace window; a non-cacheable refresh removes the old entry.
+- `PoolSize` bounds idle retention. Set `MaxConcurrent` to bound active VM creation.
+  `MaxIdleTime` evicts on later acquisition, not through a background reaper.
+- `RenderTimeout` bounds VM execution and subrequests. HTTP request-body reads
+  happen before that timer; configure HTTP server read deadlines too. Buffered
+  response size checks happen after JS body collection, so they are not heap quotas.
+- Configure HTTP write deadlines for streaming. After headers are sent, failures
+  are observable through `HandlerOptions.OnError`, but a fallback cannot replace
+  the partial response. Streaming bypasses ResponseCache.
+
+## Before publishing separately
+
+Choose a license, update module/import paths and release versions, replace local
+Go/npm dependencies with published versions, and test an external consumer without
+local replacements. This repository has not yet selected those release details.

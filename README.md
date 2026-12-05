@@ -13,6 +13,9 @@ Open <http://localhost:8080>, edit the JavaScript or HTML, and refresh to execut
 in Goja. The [vanilla starter](examples/vanilla/README.md) includes a Go API, native
 forms, private server assets, and an embedded production executable.
 
+See [Compatibility and integration paths](COMPATIBILITY.md) for framework evidence,
+runtime limits, cache/isolation policy, and the remaining work toward turnkey setup.
+
 ## Layout
 
 ```text
@@ -46,7 +49,9 @@ renderer := pbssr.New(pbssr.Config{
 })
 defer renderer.Close()
 
-_ = renderer.Warmup(ctx, 2)
+if err := renderer.Warmup(ctx, 2); err != nil {
+    return err // fail startup when the bundle cannot initialize
+}
 
 // Buffered response (inspect status/headers or wrap in ResponseCache):
 res, err := renderer.Fetch(req, pbssr.FetchOptions{
@@ -233,6 +238,21 @@ Measured on Apple M3 (`go test -bench=. -benchmem -benchtime=200ms ./...`):
 Measured Go heap footprint for the React 19 `renderToString` fixture (`TestReact19MemoryPerVMAndSustainedLoad`): 4 warm pooled VMs added 5.78 MiB of `HeapAlloc` (1.45 MiB per VM), remaining flat at 7.40 MiB after 480 renders and 8 VM recycles (`MaxRendersPerVM: 50`). Larger application bundles with routers and rich-text editors will take proportionally more RAM per pooled VM.
 
 ## Running tests
+
+Run every module, plugin, and framework fixture from a checkout with Go 1.27+
+(the PocketBase adapter requires it), Node 24, and pnpm 11.9.0:
+
+```sh
+./pbssr/scripts/check.sh
+```
+
+CI runs the Go race detector, required React/Preact/Vue fixtures, and Vite 5–8
+builds whose output is executed in Goja. `PBSSR_REQUIRE_FIXTURES=1` makes missing
+fixture dependencies fail instead of silently skipping integration tests. The
+pnpm workspaces explicitly allow esbuild's install script.
+
+For individual checks:
+
 
 ```bash
 cd pbssr && go test -race ./...
