@@ -68,6 +68,10 @@ export interface PbSsrPluginOptions {
    * @default false
    */
   enableInTest?: boolean;
+  /** Framework-rendered static head for the public SPA/error shell. */
+  fallbackHead?: () => string | Promise<string>;
+  /** Head insertion marker used by the optional public shell. */
+  headMarker?: string;
 }
 
 export const DEFAULT_ENTRY_CANDIDATES = [
@@ -319,11 +323,22 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
         });
         const manifestPath = (value: boolean | string, fallback: string) =>
           typeof value === 'string' ? value : value ? fallback : undefined;
+        let template = 'index.html';
+        if (options.fallbackHead) {
+          const original = fs.readFileSync(path.join(clientOutDir, 'index.html'), 'utf8');
+          const marker = options.headMarker ?? '<!--pbssr-head-->';
+          if (original.split(marker).length !== 2) throw new Error('pb-ssr: fallback head requires one head marker');
+          template = 'server/template.html';
+          fs.mkdirSync(path.join(clientOutDir, 'server'), { recursive: true });
+          fs.writeFileSync(path.join(clientOutDir, template), original);
+          const head = await options.fallbackHead();
+          fs.writeFileSync(path.join(clientOutDir, 'index.html'), original.replace(marker, () => head));
+        }
         const descriptor = {
           version: 1,
           entry: entryRelative,
           globalName,
-          template: 'index.html',
+          template,
           base: resolvedConfig.base,
           clientManifest: manifestPath(resolvedConfig.build.manifest, '.vite/manifest.json'),
           ssrManifest: manifestPath(resolvedConfig.build.ssrManifest, '.vite/ssr-manifest.json'),

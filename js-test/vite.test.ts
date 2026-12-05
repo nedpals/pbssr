@@ -206,3 +206,16 @@ it('runs a portable default Fetch handler through the Goja host', async () => {
   });
   expect(output).toContain('PASS: Goja rendered HTTP 200');
 }, 120_000);
+
+it('builds a framework-owned public fallback separately from the SSR template', async () => {
+  const root = makeTempDir();
+  fs.writeFileSync(path.join(root, 'index.html'), '<head><!--pbssr-head--></head><div id="root"></div><script type="module" src="/client.js"></script>');
+  fs.writeFileSync(path.join(root, 'client.js'), 'console.log("client")');
+  fs.writeFileSync(path.join(root, 'handler.js'), 'export default () => new Response("ok")');
+  await build({ configFile: false, root, logLevel: 'silent', plugins: [pbSsrPlugin({ entry: 'handler.js', enableInTest: true, fallbackHead: () => '<title data-pbssr-head>Fallback</title>' })] });
+  const dir = path.join(root, 'dist');
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'server/pbssr-manifest.json'), 'utf8'));
+  expect(manifest.template).toBe('server/template.html');
+  expect(fs.readFileSync(path.join(dir, 'index.html'), 'utf8')).toContain('<title data-pbssr-head>Fallback</title>');
+  expect(fs.readFileSync(path.join(dir, manifest.template), 'utf8')).toContain('<!--pbssr-head-->');
+});
