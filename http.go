@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/dop251/goja"
 )
@@ -262,15 +261,7 @@ func (pvm *pooledVM) serveFetch(w http.ResponseWriter, req *http.Request, option
 		return err
 	}
 
-	dst := w.Header()
-	for k, vals := range header {
-		if !strings.EqualFold(k, "Set-Cookie") && !strings.EqualFold(k, "Vary") {
-			dst.Del(k)
-		}
-		for _, v := range vals {
-			dst.Add(k, v)
-		}
-	}
+	copyResponseHeaders(w.Header(), header)
 	w.WriteHeader(code)
 	flusher, hasFlusher := w.(http.Flusher)
 

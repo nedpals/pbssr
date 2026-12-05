@@ -53,6 +53,26 @@ err = renderer.ServeFetch(w, req, pbssr.FetchOptions{
 
 Always check `err` before writing the HTTP response and close `res.Body` when done. Missing bundles return `pbssr.ErrBundleNotFound`, exhausted concurrency slots return `pbssr.ErrBusy`, closed renderers return `pbssr.ErrClosed`, and oversized payloads return `pbssr.ErrRequestBodyTooLarge` or `pbssr.ErrResponseBodyTooLarge`.
 
+## Mounting a Go HTTP route
+
+Use `Handler` to add one SSR route to an existing `net/http` application. Keep APIs
+and static assets on separate routes; the adapter prevents recursive SSR subrequests.
+
+```go
+mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
+    Origin: "https://example.com",
+    Options: func(req *http.Request) (pbssr.FetchOptions, error) {
+        return pbssr.FetchOptions{Context: map[string]string{"siteName": "Example"}}, nil
+    },
+    OnError: func(req *http.Request, err error) { log.Printf("SSR %s: %v", req.URL.Path, err) },
+}))
+```
+
+`Stream: true` flushes chunks and bypasses `Cache`. `Fallback` handles failures only
+before headers are sent; `OnError` also observes failures after a stream commits.
+The default error handler hides JavaScript stacks and returns 503 for unavailable
+bundles/capacity, 413 for oversized requests, and 504 for render deadlines.
+
 ## Caching and singleflight
 
 Wrap any `Renderer` in `pbssr.ResponseCache` to coalesce concurrent requests for the same URL and serve cached public responses straight from memory:

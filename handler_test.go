@@ -1,0 +1,87 @@
+package pbssr
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHandlerRoutesDocumentsActionsAndSubrequests(t *testing.T) {
+	mux := http.NewServeMux()
+	r := New(Config{Handler: mux, BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(req,ctx){
+  if(new URL(req.url).pathname==='/loop') return fetch('/loop');
+  if(req.method==='POST') return new Response(null,{status:303,headers:{location:'/done','set-cookie':'saved=1'}});
+  return new Response(ctx.title+':'+await(await fetch('/api/message')).text(),{headers:{'content-type':'text/html','set-cookie':'rendered=1'}});
+ }};`)})
+	defer r.Close()
+	mux.HandleFunc("/api/message", func(w http.ResponseWriter, req *http.Request) { fmt.Fprint(w, "hello") })
+	mux.Handle("/", Handler(r, HandlerOptions{Options: func(*http.Request) (FetchOptions, error) {
+		return FetchOptions{Context: map[string]string{"title": "vanilla"}}, nil
+	}}))
+	for _, test := range []struct {
+		method, path string
+		status       int
+		body         string
+	}{{"GET", "/", 200, "vanilla:hello"}, {"HEAD", "/", 200, ""}, {"POST", "/save", 303, ""}, {"GET", "/loop", 404, "404 page not found\n"}} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(test.method, test.path, nil))
+		if w.Code != test.status || w.Body.String() != test.body {
+			t.Fatalf("%s %s: %d %q", test.method, test.path, w.Code, w.Body.String())
+		}
+		if test.method == "POST" && (w.Header().Get("Location") != "/done" || w.Header().Get("Set-Cookie") != "saved=1") {
+			t.Fatal(w.Header())
+		}
+	}
+}
+
+func TestHandlerErrorMappingAndFallback(t *testing.T) {
+	for _, test := range []struct {
+		err    error
+		status int
+	}{{ErrBusy, 503}, {ErrClosed, 503}, {ErrBundleNotFound, 503}, {ErrRequestBodyTooLarge, 413}, {errors.New("private stack trace"), 500}} {
+		w := httptest.NewRecorder()
+		Handler(New(Config{}), HandlerOptions{Options: func(*http.Request) (FetchOptions, error) { return FetchOptions{}, test.err }}).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.Code != test.status || strings.Contains(w.Body.String(), "private stack") {
+			t.Fatalf("%v: %d %q", test.err, w.Code, w.Body.String())
+		}
+	}
+	observed := false
+	w := httptest.NewRecorder()
+	Handler(nil, HandlerOptions{OnError: func(*http.Request, error) { observed = true }, Fallback: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(502); fmt.Fprint(w, "shell") }}).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if !observed || w.Code != 502 || w.Body.String() != "shell" {
+		t.Fatal(w)
+	}
+}
+
+func TestHandlerStreamingNeverAppendsFallbackAfterCommit(t *testing.T) {
+	r := New(Config{RenderTimeout: time.Second, BundleBytes: []byte(`globalThis.__PB_SSR__={fetch(){return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('shell'));},pull(c){c.error(new Error('stream failed'));}}));}};`)})
+	defer r.Close()
+	observed, fallback := false, false
+	w := httptest.NewRecorder()
+	Handler(r, HandlerOptions{Stream: true, OnError: func(*http.Request, error) { observed = true }, Fallback: func(http.ResponseWriter, *http.Request, error) { fallback = true }}).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if !observed || fallback {
+		t.Fatalf("observed=%v fallback=%v", observed, fallback)
+	}
+}
+
+func TestHandlerUsesResponseCache(t *testing.T) {
+	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__={fetch(){return new Response('cached')}};`)})
+	defer r.Close()
+	cache := NewResponseCache(r, CacheConfig{})
+	defer cache.Close()
+	handler := Handler(nil, HandlerOptions{Cache: cache})
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.Body.String() != "cached" {
+			t.Fatal(w.Body)
+		}
+	}
+	if cache.Stats().Hits != 1 {
+		t.Fatal(cache.Stats())
+	}
+}
