@@ -12,6 +12,9 @@ const sharedConfig = {
   conditions: ['worker', 'browser', 'module', 'import', 'default'],
   define: {
     'process.env.NODE_ENV': '"production"',
+    __VUE_OPTIONS_API__: 'true',
+    __VUE_PROD_DEVTOOLS__: 'false',
+    __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false',
   },
   footer: {
     js: "if (typeof globalThis !== 'undefined' && typeof __PB_SSR__ !== 'undefined') { globalThis.__PB_SSR__ = __PB_SSR__; }",
@@ -20,6 +23,7 @@ const sharedConfig = {
 };
 
 const entries = [
+  { entryPoints: ['src/vue-app.ts'], outfile: 'dist/vue-app.cjs' },
   {
     entryPoints: ['src/react-string.tsx'],
     outfile: 'dist/react-string.cjs',

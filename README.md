@@ -23,7 +23,7 @@ pbssr/
 ├── nodejs/                                      # optional goja_nodejs adapter (Buffer, require, util, url, console)
 ├── pocketbase/                                  # PocketBase OnServe handler, direct $app binding, pb_hooks bridge
 ├── vite-plugin/                                 # @pbssr/vite-plugin for Vite 5-8 IIFE SSR builds
-└── examples/ssr-fixtures/                       # Bundled React 19 (string + streaming) and Preact integration tests
+└── examples/ssr-fixtures/                       # Bundled React 19, Preact, and Vue 3 integration tests
 ```
 
 ## Quick start (standalone Go)

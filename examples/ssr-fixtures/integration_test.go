@@ -24,6 +24,7 @@ import (
 )
 
 var requiredBundles = []string{
+	"dist/vue-app.cjs",
 	"dist/react-string.cjs",
 	"dist/react-stream.cjs",
 	"dist/react-prod.cjs",
@@ -917,10 +918,10 @@ type discardResponseWriter struct {
 	header http.Header
 }
 
-func (d *discardResponseWriter) Header() http.Header        { return d.header }
+func (d *discardResponseWriter) Header() http.Header         { return d.header }
 func (d *discardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
-func (d *discardResponseWriter) WriteHeader(int)            {}
-func (d *discardResponseWriter) Flush()                     {}
+func (d *discardResponseWriter) WriteHeader(int)             {}
+func (d *discardResponseWriter) Flush()                      {}
 
 func BenchmarkReact19ServeFetchStreamingWarm(b *testing.B) {
 	ensureBuilt(b)
@@ -977,5 +978,28 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 		}
 		_, _ = io.Copy(io.Discard, res.Body)
 		_ = res.Body.Close()
+	}
+}
+
+func TestVueSSRInPooledVM(t *testing.T) {
+	ensureBuilt(t)
+	var count atomic.Int64
+	renderer := pbssr.New(pbssr.Config{BundlePath: "dist/vue-app.cjs", PoolSize: 1, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": fmt.Sprintf("<message %d>", count.Add(1))})
+	})})
+	defer renderer.Close()
+	for i := 1; i <= 2; i++ {
+		response, err := renderer.Fetch(httptest.NewRequest("GET", fmt.Sprintf("/vue/%d", i), nil), pbssr.FetchOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(readBody(t, response))
+		if !strings.Contains(body, fmt.Sprintf(`data-path="/vue/%d"`, i)) || !strings.Contains(body, fmt.Sprintf("&lt;message %d&gt;", i)) {
+			t.Fatalf("unexpected Vue output: %s", body)
+		}
+	}
+	if renderer.Stats().VMCreations != 1 {
+		t.Fatalf("pooled VM was not reused: %+v", renderer.Stats())
 	}
 }

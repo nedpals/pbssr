@@ -6,10 +6,12 @@
     "build": "node build.mjs"
   },
   "dependencies": {
+    "@vue/server-renderer": "^3.5.47",
     "preact": "^10.25.0",
     "preact-render-to-string": "^6.5.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "vue": "^3.5.47"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
