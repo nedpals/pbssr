@@ -198,6 +198,14 @@ func RegisterSite(app core.App, config SiteConfig) {
 		app.OnTerminate().BindFunc(func(event *core.TerminateEvent) error { _ = site.Close(); return event.Next() })
 		options := config.Handler
 		options.Cache = site.cache
+		if options.RequestHeaders == nil {
+			options.RequestHeaders = func(re *core.RequestEvent) http.Header {
+				if value := re.Request.Header.Get("Content-Type"); value != "" {
+					return http.Header{"Content-Type": {value}}
+				}
+				return nil
+			}
+		}
 		if options.FreshVMFunc == nil {
 			options.FreshVMFunc = FreshOnAuth
 		}

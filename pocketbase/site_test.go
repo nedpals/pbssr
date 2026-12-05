@@ -25,7 +25,7 @@ func writeSite(t *testing.T) string {
 		"assets/app.js": "console.log('client');",
 		"sw.js":         "// worker",
 		"server/entry-server.cjs": `globalThis.__PB_SSR__={async fetch(request,context){
-   if(request.method==='POST')return new Response(null,{status:303,headers:{location:'/'}});
+   if(request.method==='POST'){const form=await request.formData();return new Response(null,{status:303,headers:{location:'/?saved='+form.get('name')}});}
    if(new URL(request.url).pathname==='/loop')return fetch('/loop');
    const data=await(await fetch('/api/collections/posts/records')).json();
    return new Response(context.template.replace('<div id="root"></div>','<div id="root">posts='+data.totalItems+'</div>'),{headers:{'content-type':'text/html'}});
@@ -97,8 +97,10 @@ func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
 		t.Fatalf("bare shell: %d %s", res.Code, res.Body)
 	}
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("POST", "/submit", strings.NewReader("name=one")))
-	if w.Code != 303 || w.Header().Get("Location") != "/" {
+	formRequest := httptest.NewRequest("POST", "/submit", strings.NewReader("name=one"))
+	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mux.ServeHTTP(w, formRequest)
+	if w.Code != 303 || w.Header().Get("Location") != "/?saved=one" {
 		t.Fatalf("action: %d %v", w.Code, w.Header())
 	}
 }
