@@ -10,14 +10,14 @@ replacement build system or a drop-in deployment adapter for every web framework
 | --- | --- | --- |
 | Plain JS + Go | Runnable `examples/vanilla`, native form actions, binary embedding, live disk reload | Application routes and data |
 | Preact | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects | Client build and hydration if needed |
-| React 19 | String rendering, Suspense streaming, parallel subrequests, pooling | Router, document, assets, and hydration |
+| React 19 | String rendering, Suspense streaming, pooling, shared hydration tests and Place App browser checks | Application router/state policy and client assets |
 | Vue 3 | Bundled `@vue/server-renderer`, escaped HTML, per-request app creation in a reused VM | Client build, router, hydration, compiler flags |
 | Other component frameworks | No integration fixture yet | A proven build/render/hydration adapter |
 | Full framework servers | No Nuxt/SvelteKit/Astro deployment adapter | Framework-specific output and runtime integration |
 
-The framework fixtures establish server rendering, not full browser hydration.
-Place App has its own React/TanStack hydration tests; these are not a portable
-framework adapter. See `examples/ssr-fixtures/src/vue-app.ts` for Vue's server entry
+The framework fixtures establish server rendering. `@pbssr/web/react` adds a shared
+React mount/hydration lifecycle exercised by package tests and Place App's React/
+TanStack hydration tests. Application router and state policy remain app-owned. See `examples/ssr-fixtures/src/vue-app.ts` for Vue's server entry
 and `build.mjs` for its compile-time feature flags.
 
 ## Pick an onboarding path
@@ -28,9 +28,11 @@ nor a frontend build. Keep mutable application data in your Go backend; create J
 request state inside `fetch`.
 
 **A component app:** write a server entry exporting the same fetch contract, build
-it with the Vite plugin, and mount `pbssr.Handler` or `pocketbase.Handler`. You own
-HTML assembly, stylesheet/script references, request-scoped stores and routers,
-bootstrap serialization, and the browser hydration entry. The Vite plugin runs at
+it with the Vite plugin, and mount `pbssr.Handler` or `pocketbase.RegisterSite`.
+`@pbssr/web/server` provides document assembly, head extraction, and safe bootstrap
+serialization. `@pbssr/web/react` mounts React apps; `@pbssr/web/client` supports
+other frameworks through render/hydrate callbacks. You still own asset references,
+request-scoped stores, routing, and which data is safe to serialize. The Vite plugin runs at
 build time; it does not currently provide a framework HMR/dev-server integration.
 Vite 5–8 are exercised in CI. Target ES2020 and bundle dependencies into one IIFE.
 
@@ -39,6 +41,12 @@ Vite 5–8 are exercised in CI. Target ES2020 and bundle dependencies into one I
 subrequests. Expose only client assets through your static handler; do not publicly
 serve the server bundle or its sourcemaps. `Render` remains a compatibility API
 with head/body/dehydration conventions; use `Fetch` for new integrations.
+
+**PocketBase hosting:** `RegisterSite` owns static/document routing, private server
+artifacts, template loading, bounded rendering, optional collection-change cache
+invalidation, and shutdown. Override `Page` only for application-specific policy;
+`Site.Fetch` retains the shared cache/isolation behavior. See the README's complete
+hosting example.
 
 **PocketBase JS hooks:** `$ssr` requires `RegisterJSVM` registration in a custom Go
 executable. Installing an npm package does not add SSR to a stock PocketBase binary.

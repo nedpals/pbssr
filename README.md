@@ -25,6 +25,7 @@ pbssr/
 ├── intl.go, crypto.go, cache.go                 # Go-backed Intl + IANA TZ, crypto.subtle, ResponseCache
 ├── nodejs/                                      # optional goja_nodejs adapter (Buffer, require, util, url, console)
 ├── pocketbase/                                  # PocketBase OnServe handler, direct $app binding, pb_hooks bridge
+├── web/                                         # shared document/bootstrap + optional React hydration
 ├── vite-plugin/                                 # @pbssr/vite-plugin for Vite 5-8 IIFE SSR builds
 └── examples/ssr-fixtures/                       # Bundled React 19, Preact, and Vue 3 integration tests
 ```
@@ -228,6 +229,14 @@ export default defineConfig({
   ],
 });
 ```
+
+## Shared document and hydration helpers
+
+[`@pbssr/web`](web/README.md) assembles documents, serializes bootstrap data safely,
+extracts hoisted head tags, and coordinates browser mounting. Its server/client
+entries have no framework dependency. The optional React adapter selects hydration
+or client rendering after application state preparation, then notifies the app
+when the root commits. Place App uses it while retaining auth/router/query policy.
 
 ## Check a built bundle in Goja
 
