@@ -58,7 +58,7 @@ those Go bindings, and application authorization remains the host's responsibili
 | Surface | Contract |
 | --- | --- |
 | `fetch()` | Same-origin dispatch to the configured Go HTTP handler; no external network access. Redirect targets are also checked. Use a deliberately scoped Go API/proxy if external data is needed. |
-| Headers | Incoming headers are hidden by default. `RequestHeaders` exposes selected values to JS; `SubrequestHeaders` forwards selected values to backend calls. Forward `Content-Type` when parsing forms. |
+| Headers | Incoming headers are hidden by default. `RequestHeaders` exposes selected values to JS; `SubrequestHeaders` forwards selected values to backend calls. `RegisterSite` exposes Content-Type for native forms by default; lower-level callers select it explicitly. |
 | Context | JSON-serializable data copied into the VM per request; not arbitrary Go objects. Use `OnInitVM` for trusted host bindings. |
 | Forms | URL-encoded and multipart bodies; multipart file bytes are preserved. Invalid/unsupported content types reject. Request bodies are buffered, not streamed uploads. |
 | Timers | Zero-delay timers run on the render loop. Positive delays and repeating intervals are not a wall-clock scheduler. Avoid timer-based retry/sleep and positive-delay `AbortSignal.timeout` in SSR code. |

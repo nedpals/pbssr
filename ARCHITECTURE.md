@@ -57,3 +57,33 @@ Goja is a pure-Go ECMAScript interpreter without a JIT compiler. Several constra
 - Direct `$app` cancellation: Subrequests through `fetch()` receive the render `context.Context` and cancel promptly on `RenderTimeout`, while direct `$app` queries bound via `pocketbase.BindJSVM` run synchronously in Go until the query returns because PocketBase's `core.App` query helpers do not accept a per-call context.
 - ES2020 target and partial Web/Node surface: Bundles must target ES2020 (or earlier) as self-contained IIFEs without Node-only built-ins (`fs`, `net`, `node:stream`, `AsyncLocalStorage`). Browser APIs like `WeakRef`, `CompressionStream`, and `Intl.Segmenter` are not implemented, and `Intl.DateTimeFormat` ships localized month/weekday names for common languages with English fallback.
 - Trusted bundles only: Goja is not a security sandbox for untrusted code. `RenderTimeout`, `MaxConcurrent`, `AllowFetch`, `HostCredentialsOnly`, `MaxFetchCount`, and buffer limits bound accidental bugs and runaway renders in first-party bundles.
+
+## Public integration contract
+
+The JavaScript integrations now ship as one root npm package, `pbssr`, with isolated
+`/vite`, `/server`, `/client`, `/react`, and `/query` entry points. Only `/vite`
+loads Node build APIs, and only `/react` loads React. The Go runtime and optional
+PocketBase/Node compatibility modules remain Go dependencies.
+
+The runtime accepts callable Fetch handlers as well as fetch-export objects. An
+existing framework can own its complete Response; document assembly and PBSSR's
+bootstrap envelope are optional helpers. `createRequestHandler` assembles returned
+page objects but passes framework-owned Responses through. Templates support
+Vite's `<!--ssr-outlet-->` convention as well as the older empty-root div. Browser
+mounting supports stateless native hydration, validated application bootstrap, and
+explicit hydration/client-render modes.
+
+The build generates standard Vite asset/preload manifests plus a separate versioned
+PBSSR host descriptor. PocketBase sites consume the descriptor rather than repeating
+bundle/template/global names. `PublicFS` allows a complete build to be embedded in
+a Go binary, while disk builds retain development reloads. Application-specific
+auth, serialization allowlists, routing, and privacy policies stay explicit.
+
+This is interoperability at the Fetch/build/hydration seams, not emulation of every
+metaframework. Framework-owned route manifests, serialization, server functions,
+Node APIs, worker execution contexts, and lifecycle hooks need actual adapters and
+versioned Goja fixtures. In particular, TanStack Router's official SSR facilities
+are a better future seam than extending Place App's manual router glue, but their
+transitive Node/serialization dependencies must be validated first. See
+[FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md) for primary sources and the migration
+assessment. PBSSR does not claim drop-in Nitro, SvelteKit, or TanStack Start support.
