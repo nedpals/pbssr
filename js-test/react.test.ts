@@ -80,3 +80,11 @@ it('preserves root StrictMode effect replay and useId hydration identity', async
   expect(setups).toBe(2);
   expect(committed).toHaveBeenCalledOnce();
 });
+
+it('hydrates stateless server markup without a PBSSR bootstrap element', async () => {
+  const app = createElement('button', null, 'stateless');
+  document.body.innerHTML = '<div id="root">' + renderToString(app) + '</div>';
+  const original = document.querySelector('button');
+  await act(async () => { mounted = await mountReact(app); });
+  expect(document.querySelector('button')).toBe(original);
+});

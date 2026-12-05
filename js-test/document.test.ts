@@ -69,3 +69,10 @@ describe('document and bootstrap contract', () => {
     expect(state.queries[0]!.state.dataUpdatedAt).toBe(100);
   });
 });
+
+it('keeps explicit hydration and rendering modes observable', async () => {
+  document.body.innerHTML = '<div id="root"></div>';
+  await expect(mountDocument({ mode: 'hydrate', hydrate: () => 'hydrate', render: () => 'render' })).rejects.toThrow('explicit hydration');
+  document.getElementById('root')!.innerHTML = '<p>server</p>';
+  expect(await mountDocument({ mode: 'render', hydrate: () => 'hydrate', render: () => 'render' })).toBe('render');
+});

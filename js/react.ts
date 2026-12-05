@@ -17,7 +17,7 @@ function Commit({ children, onMounted }: { children: ReactNode; onMounted: () =>
 }
 
 /** Hydrate SSR markup or render a fresh app after application preparation completes. */
-export function mountReact<T>(app: ReactNode, options: MountReactOptions<T>): Promise<Root> {
+export function mountReact<T = unknown>(app: ReactNode, options: MountReactOptions<T> = {}): Promise<Root> {
   const tree = (hydrated: boolean) => {
     const onMounted = () => options.onMounted?.({ hydrated });
     // Keep StrictMode at the root: moving it below our effect observer changes
