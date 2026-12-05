@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -131,10 +133,7 @@ describe('pbSsrPlugin integration', () => {
 import { customHelper } from 'custom-browser-lib';
 
 export function fetch(req: { url: string }) {
-  return {
-    status: 200,
-    body: \`hello:\${customHelper()}:\${typeof browserOnly}:\${req.url}\`,
-  };
+  return new Response(\`hello:\${customHelper()}:\${typeof browserOnly}:\${req.url}\`);
 }
 `,
     );
@@ -166,18 +165,25 @@ export function fetch(req: { url: string }) {
     expect(fs.readFileSync(prerenderedPath, 'utf8')).toBe('{"ok":true}');
 
     const bundleCode = fs.readFileSync(ssrBundlePath, 'utf8');
-    const sandbox: Record<string, unknown> = {};
+    const sandbox: Record<string, unknown> = { Response };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(bundleCode, sandbox);
 
     const ssrGlobal = sandbox.__PB_SSR__ as {
-      fetch: (req: { url: string }) => { status: number; body: string };
+      fetch: (req: { url: string }) => Response;
     };
     expect(ssrGlobal).toBeDefined();
     expect(typeof ssrGlobal.fetch).toBe('function');
-    expect(ssrGlobal.fetch({ url: '/about' })).toEqual({
-      status: 200,
-      body: 'hello:stubbed:object:/about',
+    const response = ssrGlobal.fetch({ url: '/about' });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('hello:stubbed:object:/about');
+
+    // Test the actual Vite output in Goja, not only Node's vm implementation.
+    const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-bundle', ssrBundlePath], {
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
+      encoding: 'utf8',
+      timeout: 120_000,
     });
-  });
+    expect(checked).toContain('PASS: Goja rendered HTTP 200');
+  }, 120_000);
 });

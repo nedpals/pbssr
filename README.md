@@ -196,6 +196,21 @@ export default defineConfig({
 });
 ```
 
+## Check a built bundle in Goja
+
+From `pbssr/`, smoke-test a trusted bundle before deployment:
+
+```sh
+go run ./cmd/pbssr-check -bundle /absolute/path/to/dist/server/entry-server.cjs -url https://example.com/health
+```
+
+The command executes a GET request, checks that the entry returns a real `Response`,
+and expects HTTP 200 within three seconds. Use `-status` or `-timeout` to override
+those checks. It provides an empty JSON context and no backend handler; choose a
+self-contained health route. Apps needing backend data should use integration tests
+with their actual Go handler. Vite plugin tests use this command to execute their
+built bundle in Goja.
+
 ## Benchmarks and memory
 
 Measured on Apple M3 (`go test -bench=. -benchmem -benchtime=200ms ./...`):
