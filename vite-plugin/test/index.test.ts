@@ -94,6 +94,8 @@ describe('filterInheritedPlugins', () => {
   it('removes vite internal plugins and excluded plugin names', () => {
     const plugins: Plugin[] = [
       { name: 'vite:resolve' },
+      { name: 'native:manifest-compatible' },
+      { name: 'builtin:vite-json' },
       { name: 'pb-ssr' },
       { name: 'vite-plugin-pwa' },
       { name: 'custom-user-plugin' },

@@ -147,14 +147,14 @@ function flattenPlugins(plugins: readonly PluginOption[]): Plugin[] {
 
 /**
  * Filter client plugins for inheritance into the SSR sub-build, excluding
- * Vite internal plugins (`vite:*`) and any plugins matching `excludePlugins`.
+ * Vite internal plugins (`vite:*`, `native:*`, `builtin:*`) and any plugins matching `excludePlugins`.
  */
 export function filterInheritedPlugins(
   plugins: readonly PluginOption[],
   excludePlugins: Array<string | RegExp> = DEFAULT_EXCLUDE_PLUGINS,
 ): Plugin[] {
   return flattenPlugins(plugins).filter(
-    (plugin) => !plugin.name.startsWith('vite:') && !matchesPattern(plugin.name, excludePlugins),
+    (plugin) => !/^(vite|native|builtin):/.test(plugin.name) && !matchesPattern(plugin.name, excludePlugins),
   );
 }
 
@@ -187,13 +187,15 @@ export function resolveEntryPath(root: string, entry?: string): string {
  * Detect whether the active Vite version uses Rolldown (Vite 8+) vs Rollup (Vite 5/6/7).
  */
 export function usesRolldown(config?: ResolvedConfig): boolean {
+  // Read the version before feature detection: Vite 8 declares rolldownVersion,
+  // so TypeScript narrows the module namespace to never in the opposite branch.
+  const major = Number.parseInt(vite.version.split('.')[0] ?? '0', 10);
   if ('rolldownVersion' in vite) {
     return true;
   }
   if (config && 'rolldownOptions' in config.build) {
     return true;
   }
-  const major = Number.parseInt(vite.version.split('.')[0] ?? '0', 10);
   return Number.isFinite(major) && major >= 8;
 }
 
@@ -253,7 +255,9 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
           entryFileNames: fileName,
           format: 'iife' as const,
           name: globalName,
-          inlineDynamicImports: true,
+          ...(usesRolldown(resolvedConfig)
+            ? { codeSplitting: false as const }
+            : { inlineDynamicImports: true }),
           footer: `if (typeof globalThis !== 'undefined' && typeof ${globalName} !== 'undefined') { globalThis.${globalName} = ${globalName}; }`,
         },
       };
