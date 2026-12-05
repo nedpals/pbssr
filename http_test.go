@@ -538,3 +538,20 @@ func TestFetchAbortDoesNotWaitForUncooperativeHandler(t *testing.T) {
 		t.Fatal("abort waited for handler completion")
 	}
 }
+
+func TestFetchAcceptsPortableFunctionEntries(t *testing.T) {
+	for _, source := range []string{
+		`globalThis.__PB_SSR__={default:async function(request,context){return new Response(context.message+':'+new URL(request.url).pathname)}};`,
+		`globalThis.__PB_SSR__=function(request,context){return Promise.resolve(new Response(context.message+':'+new URL(request.url).pathname))};`,
+	} {
+		r := New(Config{BundleBytes: []byte(source)})
+		res, err := r.Fetch(httptest.NewRequest("GET", "/portable", nil), FetchOptions{Context: map[string]string{"message": "hello"}})
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readBodyString(t, res); got != "hello:/portable" {
+			t.Fatal(got)
+		}
+	}
+}

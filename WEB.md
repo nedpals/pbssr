@@ -6,7 +6,7 @@ do not need to import or install React.
 
 ## Server document
 
-Use a template containing `<div id="root"></div>` and `<!--pbssr-head-->` once each:
+Use a template containing `<div id="root"><!--ssr-outlet--></div>` and `<!--pbssr-head-->` once each. Existing empty-root div templates remain supported:
 
 ```ts
 import { extractHoistedHeadTags, renderDocument } from 'pbssr/server';
@@ -72,3 +72,12 @@ or compiler adapter.
 `dataUpdatedAt` values onto the browser clock before router loading. It preserves
 other state and query fields without mutating the original. It has no TanStack
 runtime dependency; apps still choose which data to dehydrate and hydrate.
+
+## Existing framework handlers
+
+Export a native `(request, context) => Response` handler directly. PBSSR also
+accepts `createRequestHandler(renderPage)` from `pbssr/server`: it assembles returned
+page objects using `context.template`, while returning framework-owned Responses
+unchanged. The outlet follows Vite's conventional `<!--ssr-outlet-->`; it is not a
+framework router or hydration protocol. Full metaframework bundles still require
+compatibility proof for their runtime dependencies.

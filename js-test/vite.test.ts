@@ -189,3 +189,16 @@ export function fetch(req: { url: string }) {
     expect(checked).toContain('PASS: Goja rendered HTTP 200');
   }, 120_000);
 });
+
+it('runs a portable default Fetch handler through the Goja host', async () => {
+  const root = makeTempDir();
+  fs.writeFileSync(path.join(root, 'index.html'), '<div></div><script type="module" src="/client.js"></script>');
+  fs.writeFileSync(path.join(root, 'client.js'), 'console.log("client")');
+  const helper = fileURLToPath(new URL('../js/server.ts', import.meta.url));
+  fs.writeFileSync(path.join(root, 'handler.ts'), `import { createRequestHandler } from ${JSON.stringify(helper)}; export default createRequestHandler(() => new Response('portable'));`);
+  await build({ configFile: false, root, logLevel: 'silent', plugins: [pbSsrPlugin({ entry: 'handler.ts', enableInTest: true })] });
+  const output = execFileSync('go', ['run', './cmd/pbssr-check', '-bundle', path.join(root, 'dist/server/entry-server.cjs')], {
+    cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8', timeout: 120_000,
+  });
+  expect(output).toContain('PASS: Goja rendered HTTP 200');
+}, 120_000);

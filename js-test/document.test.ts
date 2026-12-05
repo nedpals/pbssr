@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderDocument, serializeBootstrap, extractHoistedHeadTags } from '../js/server.js';
+import { createRequestHandler, renderDocument, serializeBootstrap, extractHoistedHeadTags } from '../js/server.js';
 import { mountDocument } from '../js/client.js';
 import { normalizeQueryTimestamps } from '../js/query.js';
 
@@ -75,4 +75,21 @@ it('keeps explicit hydration and rendering modes observable', async () => {
   await expect(mountDocument({ mode: 'hydrate', hydrate: () => 'hydrate', render: () => 'render' })).rejects.toThrow('explicit hydration');
   document.getElementById('root')!.innerHTML = '<p>server</p>';
   expect(await mountDocument({ mode: 'render', hydrate: () => 'hydrate', render: () => 'render' })).toBe('render');
+});
+
+it('supports the Vite SSR outlet without putting bootstrap inside the hydration root', async () => {
+  const handler = createRequestHandler(() => ({ html: '<p>rendered</p>', bootstrap: { value: 1 } }));
+  const response = await handler(new Request('https://example.test'), { template: '<html><head><!--pbssr-head--></head><body><main id="app"><!--ssr-outlet--></main></body></html>' });
+  const parsed = new DOMParser().parseFromString(await response.text(), 'text/html');
+  expect(parsed.getElementById('app')!.innerHTML).toBe('<p>rendered</p>');
+  expect(parsed.getElementById('app')!.querySelector('script')).toBeNull();
+  expect(parsed.getElementById('__PB_SSR_DATA__')!.parentElement).toBe(parsed.body);
+});
+
+it('preserves a framework-owned Response and its streaming body by identity', async () => {
+  const response = new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('framework')); controller.close(); } }), { status: 302, headers: { location: '/next' } });
+  const handler = createRequestHandler(() => response);
+  expect(await handler(new Request('https://example.test'), undefined)).toBe(response);
+  expect(response.status).toBe(302);
+  expect(await response.text()).toBe('framework');
 });

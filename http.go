@@ -171,12 +171,26 @@ func (pvm *pooledVM) invokeFetchEntry(req *http.Request, options FetchOptions, r
 		return nil, 0, nil, fmt.Errorf("pbssr: create request: %w", err)
 	}
 	entry := pvm.entry
-	if exported, ok := entry.Get("default").(*goja.Object); ok {
-		if _, callable := goja.AssertFunction(exported.Get("fetch")); callable {
-			entry = exported
+	exported := entry.Get("default")
+	var value goja.Value
+	if fn, ok := goja.AssertFunction(exported); ok {
+		value, err = fn(goja.Undefined(), request, data)
+		if err == nil {
+			value, err = pvm.await(value)
 		}
+	} else if fn, ok := goja.AssertFunction(entry); ok {
+		value, err = fn(goja.Undefined(), request, data)
+		if err == nil {
+			value, err = pvm.await(value)
+		}
+	} else {
+		if object, ok := exported.(*goja.Object); ok {
+			if _, callable := goja.AssertFunction(object.Get("fetch")); callable {
+				entry = object
+			}
+		}
+		value, err = pvm.call(entry, "fetch", request, data)
 	}
-	value, err := pvm.call(entry, "fetch", request, data)
 	if err != nil {
 		return nil, 0, nil, err
 	}

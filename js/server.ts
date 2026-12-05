@@ -1,6 +1,8 @@
 export interface DocumentOptions {
   rootId?: string;
   bootstrapId?: string;
+  /** Vite's conventional SSR outlet. Empty-root div templates remain supported. */
+  outlet?: string;
   /** Defaults to <!--pbssr-head-->. The template must contain this once. */
   headMarker?: string;
 }
@@ -34,17 +36,25 @@ export function renderDocument<T>(
   options: DocumentOptions = {},
 ): Response {
   const rootId = escapeHtml(options.rootId ?? 'root');
-  const root = `<div id="${rootId}"></div>`;
+  const emptyRoot = `<div id="${rootId}"></div>`;
+  const outlet = options.outlet ?? '<!--ssr-outlet-->';
+  const usingOutlet = options.outlet !== undefined || template.includes(outlet);
+  const root = usingOutlet ? outlet : emptyRoot;
   const head = options.headMarker ?? '<!--pbssr-head-->';
-  if (!head || head === root || template.split(root).length !== 2 || template.split(head).length !== 2) {
-    throw new Error('pbssr: document template requires exactly one root and head marker');
+  if (!head || !root || head === root || template.split(root).length !== 2 || template.split(head).length !== 2) {
+    throw new Error('pbssr: document template requires exactly one root/outlet and head marker');
   }
   const bootstrap = page.bootstrap === undefined ? '' :
     `\n<script id="${escapeHtml(options.bootstrapId ?? '__PB_SSR_DATA__')}" type="application/json">${serializeBootstrap(page.bootstrap)}</script>`;
   const replacements = [
-    { index: template.indexOf(root), marker: root, value: `<div id="${rootId}">${page.html}</div>${bootstrap}` },
+    { index: template.indexOf(root), marker: root, value: usingOutlet ? page.html : `<div id="${rootId}">${page.html}</div>${bootstrap}` },
     { index: template.indexOf(head), marker: head, value: page.headHtml ?? '' },
-  ].sort((a, b) => b.index - a.index);
+  ];
+  if (usingOutlet && bootstrap) {
+    const closingBody = template.toLowerCase().lastIndexOf('</body>');
+    replacements.push({ index: closingBody < 0 ? template.length : closingBody, marker: '', value: bootstrap });
+  }
+  replacements.sort((a, b) => b.index - a.index);
   let html = template;
   for (const replacement of replacements) {
     html = html.slice(0, replacement.index) + replacement.value + html.slice(replacement.index + replacement.marker.length);
@@ -72,4 +82,20 @@ export function extractHoistedHeadTags(rawHtml: string, markerAttribute = 'data-
     rest = rest.slice(match[0].length);
   }
   return { headHtml: tags.join('\n'), bodyHtml: rest };
+}
+
+export type RequestHandler<Context = unknown> = (request: Request, context: Context) => Response | Promise<Response>;
+
+/** Adapt page renderers while preserving framework-owned Responses without modification. */
+export function createRequestHandler<Context = unknown, State = unknown>(
+  render: (request: Request, context: Context) => Response | DocumentPage<State> | Promise<Response | DocumentPage<State>>,
+  options: DocumentOptions = {},
+): RequestHandler<Context> {
+  return async (request, context) => {
+    const result = await render(request, context);
+    if (result instanceof Response) return result;
+    const template = context && typeof context === 'object' && 'template' in context ? context.template : undefined;
+    if (typeof template !== 'string') throw new TypeError('pbssr: page rendering requires context.template');
+    return renderDocument(template, result, options);
+  };
 }

@@ -110,7 +110,7 @@ By default, `ResponseCache` caches only anonymous `GET` and `HEAD` requests (byp
 
 ## JavaScript bundle contract
 
-Package the server entry and its dependencies into a single IIFE assigned to `globalThis.__PB_SSR__` (configurable via `Config.GlobalName`) targeting `es2020`. The bundle exports either a default object with a `fetch` method or a top-level `fetch` function:
+Package the server entry and its dependencies into a single IIFE assigned to `globalThis.__PB_SSR__` (configurable via `Config.GlobalName`) targeting `es2020`. The bundle may export a default request-handler function, a default object with a `fetch` method, or a named `fetch` function. Existing framework request handlers can own the entire `Response`:
 
 ```ts
 export default {
