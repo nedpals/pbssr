@@ -1,4 +1,4 @@
-import { createElement, Fragment, useEffect, useRef, type ReactNode } from 'react';
+import { cloneElement, createElement, Fragment, isValidElement, StrictMode, useEffect, useRef, type ReactNode } from 'react';
 import { createRoot, hydrateRoot, type Root, type RootOptions } from 'react-dom/client';
 import { mountDocument, type MountDocumentOptions } from './client.js';
 
@@ -18,10 +18,15 @@ function Commit({ children, onMounted }: { children: ReactNode; onMounted: () =>
 
 /** Hydrate SSR markup or render a fresh app after application preparation completes. */
 export function mountReact<T>(app: ReactNode, options: MountReactOptions<T>): Promise<Root> {
-  const tree = (hydrated: boolean) => createElement(Commit, {
-    onMounted: () => options.onMounted?.({ hydrated }),
-    children: app,
-  });
+  const tree = (hydrated: boolean) => {
+    const onMounted = () => options.onMounted?.({ hydrated });
+    // Keep StrictMode at the root: moving it below our effect observer changes
+    // React's initial effect replay semantics. Single-child wrappers preserve useId.
+    if (isValidElement<{ children?: ReactNode }>(app) && app.type === StrictMode) {
+      return cloneElement(app, undefined, createElement(Commit, { onMounted, children: app.props.children }));
+    }
+    return createElement(Commit, { onMounted, children: app });
+  };
   return mountDocument({
     ...options,
     hydrate: (root) => hydrateRoot(root, tree(true), options.reactOptions),

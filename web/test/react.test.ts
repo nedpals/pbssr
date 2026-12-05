@@ -1,4 +1,4 @@
-import { act, createElement, StrictMode, useState } from 'react';
+import { act, createElement, StrictMode, useEffect, useId, useState } from 'react';
 import { renderToString } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -54,4 +54,28 @@ it('renders a client-only shell after preparation and reports the committed mode
   });
   expect(document.querySelector('p')?.textContent).toBe('ready');
   expect(committed).toHaveBeenCalledWith({ hydrated: false });
+});
+
+it('preserves root StrictMode effect replay and useId hydration identity', async () => {
+  let setups = 0;
+  function App() {
+    const id = useId();
+    useEffect(() => { setups++; }, []);
+    return createElement('label', { htmlFor: id }, createElement('input', { id }));
+  }
+  const tree = createElement(StrictMode, null, createElement(App));
+  document.body.innerHTML = '<div id="root">' + renderToString(tree) + '</div><script id="__PB_SSR_DATA__" type="application/json">{}</script>';
+  const id = document.querySelector('input')!.id;
+  const errors = vi.fn();
+  await act(async () => { mounted = await mountReact(tree, { parse: JSON.parse, reactOptions: { onRecoverableError: errors } }); });
+  expect(document.querySelector('input')!.id).toBe(id);
+  expect(errors).not.toHaveBeenCalled();
+  // Check a fresh client root as well as hydration.
+  await act(async () => { mounted?.unmount(); mounted = undefined; });
+  setups = 0;
+  document.body.innerHTML = '<div id="root"></div>';
+  const committed = vi.fn();
+  await act(async () => { mounted = await mountReact(tree, { parse: JSON.parse, onMounted: committed }); });
+  expect(setups).toBe(2);
+  expect(committed).toHaveBeenCalledOnce();
 });
