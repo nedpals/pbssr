@@ -89,7 +89,7 @@ defer cache.Close()
 res, status, err := cache.FetchWithStatus(req, opts)
 ```
 
-By default, `ResponseCache` caches only anonymous `GET` and `HEAD` requests (bypassing requests with `Cookie`, `Authorization`, `RequestHeaders`, or `SubrequestHeaders`) and skips responses with `Set-Cookie`, `Cache-Control: no-store`, or `Cache-Control: private`. Requests with `FreshVM`, `BypassCache`, or a per-request `Handler` bypass the default cache. Context-bearing requests also bypass it unless `CachePartition` explicitly identifies shared public render inputs. Use a distinct partition for each tenant, locale, or build variant; never put personalized context in a shared public partition. `BypassCache` and `FreshVM` also bypass custom cache keys and request coalescing.
+By default, `ResponseCache` caches only anonymous `GET` and `HEAD` requests (bypassing requests with `Cookie`, `Authorization`, `RequestHeaders`, or `SubrequestHeaders`) and skips responses with `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary: *`. Requests with `FreshVM`, `BypassCache`, or a per-request `Handler` bypass the default cache. Context-bearing requests also bypass it unless `CachePartition` explicitly identifies shared public render inputs. Use a distinct partition for each tenant, locale, or build variant; never put personalized context in a shared public partition. `BypassCache` and `FreshVM` also bypass custom cache keys and request coalescing.
 
 ## JavaScript bundle contract
 

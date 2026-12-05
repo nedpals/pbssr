@@ -85,6 +85,9 @@ func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 	if req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" {
 		return "", false
 	}
+	if hasCacheDirective(req.Header, "no-cache", "no-store") {
+		return "", false
+	}
 	key := req.Method + "|" + opts.Origin + "|" + req.URL.RequestURI()
 	if opts.CachePartition != "" {
 		key = "partition=" + url.QueryEscape(opts.CachePartition) + "|" + key
@@ -93,7 +96,7 @@ func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 }
 
 // DefaultCacheableResponse caches 200, 301, 308, and 404 responses that do not
-// set cookies or specify no-store/private Cache-Control directives.
+// set cookies, require revalidation, specify no-store/private, or carry Vary: *.
 func DefaultCacheableResponse(res *http.Response) bool {
 	if res == nil {
 		return false
@@ -106,18 +109,31 @@ func DefaultCacheableResponse(res *http.Response) bool {
 	if len(res.Header.Values("Set-Cookie")) > 0 {
 		return false
 	}
-	for _, cc := range res.Header.Values("Cache-Control") {
-		for _, part := range strings.Split(cc, ",") {
-			token := strings.TrimSpace(part)
-			if idx := strings.IndexByte(token, '='); idx >= 0 {
-				token = strings.TrimSpace(token[:idx])
-			}
-			if strings.EqualFold(token, "no-store") || strings.EqualFold(token, "private") {
+	if hasCacheDirective(res.Header, "no-cache", "no-store", "private") {
+		return false
+	}
+	for _, value := range res.Header.Values("Vary") {
+		for _, field := range strings.Split(value, ",") {
+			if strings.TrimSpace(field) == "*" {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func hasCacheDirective(header http.Header, names ...string) bool {
+	for _, value := range header.Values("Cache-Control") {
+		for _, part := range strings.Split(value, ",") {
+			token, _, _ := strings.Cut(part, "=")
+			for _, name := range names {
+				if strings.EqualFold(strings.TrimSpace(token), name) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 type cacheEntry struct {

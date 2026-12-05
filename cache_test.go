@@ -734,3 +734,18 @@ func TestResponseCacheDropsStaleWhenRefreshBecomesPrivate(t *testing.T) {
 		t.Fatalf("private refresh left %d stale entries", got)
 	}
 }
+
+func TestDefaultCachePolicyRejectsRevalidationAndWildcardVary(t *testing.T) {
+	for _, header := range []http.Header{{"Cache-Control": {"no-cache"}}, {"Cache-Control": {"public, no-cache=\"set-cookie\""}}, {"Vary": {"Accept-Encoding", "*"}}} {
+		if DefaultCacheableResponse(&http.Response{StatusCode: 200, Header: header}) {
+			t.Fatalf("unsafe response accepted: %v", header)
+		}
+	}
+	for _, directive := range []string{"no-cache", "no-store"} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("Cache-Control", directive)
+		if _, ok := DefaultCacheKey(req, FetchOptions{}); ok {
+			t.Fatalf("request %s ignored", directive)
+		}
+	}
+}
