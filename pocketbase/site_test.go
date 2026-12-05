@@ -1,0 +1,207 @@
+package pocketbase_test
+
+import (
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/nedpals/playground/pbssr"
+	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
+)
+
+func writeSite(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"index.html":    "<html><body><div id=\"root\"></div></body></html>",
+		"assets/app.js": "console.log('client');",
+		"sw.js":         "// worker",
+		"server/entry-server.cjs": `globalThis.__PB_SSR__={async fetch(request,context){
+   if(request.method==='POST')return new Response(null,{status:303,headers:{location:'/'}});
+   if(new URL(request.url).pathname==='/loop')return fetch('/loop');
+   const data=await(await fetch('/api/collections/posts/records')).json();
+   return new Response(context.template.replace('<div id="root"></div>','<div id="root">posts='+data.totalItems+'</div>'),{headers:{'content-type':'text/html'}});
+  }};`,
+	} {
+		filename := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	seedPostsCollection(t, app)
+	var renders atomic.Int64
+	app.OnRecordsListRequest("posts").BindFunc(func(e *core.RecordsListRequestEvent) error {
+		if pbssr.IsSubrequest(e.Request) {
+			renders.Add(1)
+		}
+		return e.Next()
+	})
+	dir := writeSite(t)
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}})
+	mux := buildTestMux(t, app)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w
+	}
+	for _, path := range []string{"/", "/articles"} {
+		res := get(path)
+		if res.Code != 200 || !strings.Contains(res.Body.String(), "posts=2") {
+			t.Fatalf("%s: %d %s", path, res.Code, res.Body)
+		}
+	}
+	_ = get("/")
+	if got := renders.Load(); got != 2 {
+		t.Fatalf("cache did not coalesce public template context: %d renders", got)
+	}
+	// Save after cache population: collection hooks must invalidate the old document.
+	post, err := app.FindFirstRecordByData("posts", "title", "First Post")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Delete(post); err != nil {
+		t.Fatal(err)
+	}
+	if body := get("/").Body.String(); !strings.Contains(body, "posts=1") {
+		t.Fatalf("invalidation failed: %s", body)
+	}
+	for _, path := range []string{"/server/entry-server.cjs", "/SERVER/entry-server.cjs", "/missing.js", "/loop", "/api/missing"} {
+		if res := get(path); res.Code != 404 {
+			t.Fatalf("private/missing route %s: %d %s", path, res.Code, res.Body)
+		}
+	}
+	if res := get("/assets/app.js"); res.Code != 200 || !strings.Contains(res.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("static: %d %v", res.Code, res.Header())
+	}
+	if res := get("/index.html"); res.Code != 200 || strings.Contains(res.Body.String(), "posts=") || res.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("bare shell: %d %s", res.Code, res.Body)
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/submit", strings.NewReader("name=one")))
+	if w.Code != 303 || w.Header().Get("Location") != "/" {
+		t.Fatalf("action: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestSiteCustomPageAndTermination(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	var site *pbadapter.Site
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: writeSite(t), Page: func(re *core.RequestEvent, current *pbadapter.Site) error {
+		site = current
+		template, err := site.Template()
+		if err != nil {
+			return err
+		}
+		return re.String(200, fmt.Sprintf("custom %d", len(template)))
+	}})
+	mux := buildTestMux(t, app)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 200 || site == nil {
+		t.Fatal(w)
+	}
+	if err := app.OnTerminate().Trigger(&core.TerminateEvent{App: app}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := site.Fetch(httptest.NewRequest("GET", "/", nil), pbssr.FetchOptions{}); err != pbssr.ErrClosed {
+		t.Fatalf("renderer not closed: %v", err)
+	}
+}
+
+func TestSiteCanSkipMissingDevelopmentBuild(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: filepath.Join(t.TempDir(), "not-built"), AllowMissingBuild: true})
+	_ = buildTestMux(t, app)
+	// API startup is sufficient; no frontend renderer was created.
+}
+
+func TestSiteDevelopmentReloadsTemplateAndBundleWithoutCaching(t *testing.T) {
+	app, err := tests.NewTestAppWithConfig(core.BaseAppConfig{IsDev: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	seedPostsCollection(t, app)
+	dir := writeSite(t)
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Cache: &pbssr.CacheConfig{}})
+	mux := buildTestMux(t, app)
+	fetch := func() string {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.Code != 200 {
+			t.Fatalf("status=%d %s", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	if body := fetch(); !strings.Contains(body, "posts=2") {
+		t.Fatal(body)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(`<html><body><h1>Updated template</h1><div id="root"></div></body></html>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if body := fetch(); !strings.Contains(body, "Updated template") {
+		t.Fatalf("template not reloaded: %s", body)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__={fetch(req,ctx){return new Response(ctx.template+'updated bundle')}};`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if body := fetch(); !strings.Contains(body, "updated bundle") {
+		t.Fatalf("bundle not reloaded: %s", body)
+	}
+}
+
+func TestSiteProtectsCustomBundleAndPartialBuild(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprint(partial), func(t *testing.T) {
+			app, err := tests.NewTestApp()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Cleanup()
+			dir := writeSite(t)
+			if partial {
+				if err := os.Remove(filepath.Join(dir, "index.html")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "custom.cjs"), []byte("private server code"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, AllowMissingBuild: partial, Renderer: pbssr.Config{BundlePath: filepath.Join(dir, "custom.cjs")}})
+			mux := buildTestMux(t, app)
+			for _, path := range []string{"/custom.cjs", "/custom.cjs.map", "/server/entry-server.cjs"} {
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+				if w.Code != 404 {
+					t.Fatalf("%s exposed: %d %s", path, w.Code, w.Body)
+				}
+			}
+		})
+	}
+}

@@ -133,6 +133,34 @@ Incoming `req.Header` values are never exposed to JavaScript automatically. Pass
 
 ## PocketBase integration
 
+For a frontend using `@pbssr/web/server`, the complete hosting setup can be:
+
+```go
+app := pocketbase.New()
+pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+    PublicDir: "./web/dist",
+    Handler: pbadapter.HandlerOptions{Origin: "http://localhost:8090"},
+})
+if err := app.Start(); err != nil { log.Fatal(err) }
+```
+
+`RegisterSite` owns bounded renderer configuration, in-process API routing, static
+files, private server artifacts, the `index.html` template (`context.template`),
+and shutdown. Development reloads the bundle/template and disables response caching.
+Production keeps them fixed. Optional `Cache` and `InvalidateCollections` configure
+cache lifecycle; the default template-only context can be publicly cached, while
+custom context needs an explicit partition. Authenticated request events use fresh
+VMs by default. `AllowMissingBuild` allows API/static development before a full build.
+
+Use `Page` for application-specific auth/SEO decisions and `Site.Fetch` to keep the
+shared cache/isolation policy. `Handler.Context` may return a `map[string]any`; the
+site inserts its own template. `IsPage` can customize document route detection.
+`/api`, `/_`, `/server`, and the configured server bundle/sourcemap are protected
+from the static frontend handler. Existing API routes remain on PocketBase's router.
+
+For custom integration at a lower level:
+
+
 The `pbssr/pocketbase` sub-module integrates `pbssr` with PocketBase in three ways without adding PocketBase to the core `pbssr` dependency tree:
 
 1. In-process `OnServe` SSR handler using `pocketbase.NewRouterHandler(app, e)` and `pocketbase.Handler(renderer, opts)` with automatic `pbssr.IsSubrequest` recursion protection, optional `Cache: responseCache`, optional `Stream: true` incremental streaming, and `FreshVMFunc: pocketbase.FreshOnAuth` to isolate authenticated requests in a single-use VM.
