@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -29,6 +27,10 @@ type SiteConfig struct {
 	PublicFS fs.FS
 	// AllowMissingBuild allows API/static development before the directory or index.html exists.
 	AllowMissingBuild bool
+	// Warmup pre-initializes up to Warmup VMs on serve when Warmup > 0 and app.IsDev() is false.
+	Warmup int
+	// OnReady is called with the initialized *Site inside OnServe after routes and hooks are prepared.
+	OnReady func(*Site)
 	// Renderer overrides bounded site defaults. Source defaults to PublicDir/server/entry-server.cjs.
 	// Logger defaults to forwarding error/warn to app.Logger().
 	Renderer pbssr.Config
@@ -55,12 +57,10 @@ type SiteConfig struct {
 // Site wraps a core *pbssr.Site with PocketBase-aware helpers.
 // Use Close only when managing a Site outside RegisterSite.
 type Site struct {
-	core          *pbssr.Site
-	origin        string
-	privateBundle string
-	onError       func(*core.RequestEvent, error)
-	fallback      func(*core.RequestEvent, error) error
-	fallbackOn5xx bool
+	core     *pbssr.Site
+	origin   string
+	onError  func(*core.RequestEvent, error)
+	fallback func(*core.RequestEvent, error) error
 }
 
 // Renderer returns the underlying SSR Renderer.
@@ -117,46 +117,9 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 		}
 	}
 
-	tpl, err := s.Template()
+	opts, err := s.core.PreparePageOptions(re.Request, opts)
 	if err != nil {
 		return s.handlePageError(re, err)
-	}
-
-	switch ctx := opts.Context.(type) {
-	case nil:
-		opts.Context = map[string]any{"template": tpl}
-		if s.Cache() != nil && opts.CachePartition == "" {
-			opts.CachePartition = "site-template"
-		}
-	case map[string]any:
-		cloned := maps.Clone(ctx)
-		if _, exists := cloned["template"]; !exists {
-			cloned["template"] = tpl
-		}
-		opts.Context = cloned
-	case map[string]string:
-		cloned := make(map[string]any, len(ctx)+1)
-		for k, v := range ctx {
-			cloned[k] = v
-		}
-		if _, exists := cloned["template"]; !exists {
-			cloned["template"] = tpl
-		}
-		opts.Context = cloned
-	}
-
-	// Forward Content-Type only on body-bearing methods so GET/HEAD cache keys are never polluted.
-	if isBodyBearingMethod(re.Request.Method) {
-		if ct := re.Request.Header.Get("Content-Type"); ct != "" {
-			headers := opts.RequestHeaders.Clone()
-			if headers == nil {
-				headers = make(http.Header, 1)
-			}
-			if headers.Get("Content-Type") == "" {
-				headers.Set("Content-Type", ct)
-			}
-			opts.RequestHeaders = headers
-		}
 	}
 
 	res, err := s.Fetch(re.Request, opts)
@@ -165,13 +128,9 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	}
 	defer res.Body.Close()
 
-	if s.fallbackOn5xx {
-		nonHTML := res.StatusCode >= 200 && res.StatusCode < 300 && res.StatusCode != http.StatusNoContent &&
-			res.Header.Get("Content-Type") != "" && !isHTMLContentType(res.Header.Get("Content-Type"))
-		if res.StatusCode >= 500 || nonHTML {
-			fbErr := fmt.Errorf("pbssr/pocketbase: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
-			return s.handlePageError(re, fbErr)
-		}
+	if s.core.ShouldFallback(res) {
+		fbErr := fmt.Errorf("pbssr/pocketbase: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
+		return s.handlePageError(re, fbErr)
 	}
 
 	return writeSSRResponse(re, res)
@@ -209,20 +168,6 @@ func logSSRError(app core.App, req *http.Request, err error) {
 	app.Logger().Error("pbssr render failed", "path", reqPath, "error", err)
 }
 
-func isBodyBearingMethod(method string) bool {
-	switch method {
-	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		return true
-	default:
-		return false
-	}
-}
-
-func isHTMLContentType(ct string) bool {
-	ct = strings.ToLower(ct)
-	return strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml")
-}
-
 func resolveAppOrigin(app core.App) string {
 	if app == nil || app.Settings() == nil {
 		return ""
@@ -257,8 +202,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 			return e.Next()
 		}
 
-		files := config.PublicFS
-		if files == nil {
+		if config.PublicFS == nil {
 			info, err := os.Stat(config.PublicDir)
 			if err != nil {
 				if config.AllowMissingBuild && errors.Is(err, fs.ErrNotExist) {
@@ -269,7 +213,6 @@ func RegisterSite(app core.App, config SiteConfig) {
 			if !info.IsDir() {
 				return errors.New("pbssr/pocketbase: public path is not a directory")
 			}
-			files = os.DirFS(config.PublicDir)
 		}
 
 		rcfg := config.Renderer
@@ -300,6 +243,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 			PublicFS:          config.PublicFS,
 			Dev:               app.IsDev(),
 			AllowMissingBuild: config.AllowMissingBuild,
+			Warmup:            config.Warmup,
 			Renderer:          rcfg,
 			Cache:             config.Cache,
 			Origin:            origin,
@@ -308,14 +252,14 @@ func RegisterSite(app core.App, config SiteConfig) {
 			return err
 		}
 
-		privateBundle := detectPrivateBundle(files, config)
 		site := &Site{
-			core:          coreSite,
-			origin:        origin,
-			privateBundle: privateBundle,
-			onError:       config.Handler.OnError,
-			fallback:      config.Handler.Fallback,
-			fallbackOn5xx: true,
+			core:     coreSite,
+			origin:   origin,
+			onError:  config.Handler.OnError,
+			fallback: config.Handler.Fallback,
+		}
+		if config.OnReady != nil {
+			config.OnReady(site)
 		}
 
 		if cache := site.Cache(); cache != nil && len(config.InvalidateCollections) > 0 {
@@ -352,33 +296,32 @@ func RegisterSite(app core.App, config SiteConfig) {
 			return defaultPage(re)
 		}
 
-		static := apis.Static(files, false)
+		staticFS := site.core.StaticFS()
+		var static func(*core.RequestEvent) error
+		if staticFS != nil {
+			static = apis.Static(staticFS, false)
+		}
 		e.Router.Any("/{path...}", func(re *core.RequestEvent) error {
 			if pbssr.IsSubrequest(re.Request) {
 				return router.NewNotFoundError("", nil)
 			}
 			clean := path.Clean(re.Request.URL.Path)
-			relative := strings.TrimPrefix(clean, "/")
-			first, _, _ := strings.Cut(relative, "/")
-			if strings.EqualFold(first, "server") || first == "api" || first == "_" || first == ".vite" ||
-				(site.privateBundle != "" && (relative == site.privateBundle || relative == site.privateBundle+".map")) {
+			if site.core.IsPrivatePath(clean) {
 				return router.NewNotFoundError("", nil)
 			}
-			if clean == "/index.html" && (re.Request.Method == http.MethodGet || re.Request.Method == http.MethodHead) {
-				re.Response.Header().Set("Cache-Control", "no-cache")
-				return re.FileFS(files, "index.html")
+			if staticFS != nil && clean == "/index.html" && (re.Request.Method == http.MethodGet || re.Request.Method == http.MethodHead) {
+				re.Response.Header().Set("Cache-Control", site.core.StaticCacheControl("/index.html"))
+				return re.FileFS(staticFS, "index.html")
 			}
 
-			if relative != "" && fs.ValidPath(relative) {
-				if info, statErr := fs.Stat(files, relative); statErr == nil && !info.IsDir() {
+			relative := strings.TrimPrefix(clean, "/")
+			if staticFS != nil && relative != "" && fs.ValidPath(relative) {
+				if info, statErr := fs.Stat(staticFS, relative); statErr == nil && !info.IsDir() {
 					if re.Request.Method != http.MethodGet && re.Request.Method != http.MethodHead {
 						return router.NewApiError(http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed), nil)
 					}
-					switch {
-					case clean == "/sw.js" || clean == "/manifest.webmanifest":
-						re.Response.Header().Set("Cache-Control", "no-cache")
-					case strings.HasPrefix(clean, "/assets/"):
-						re.Response.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					if cc := site.core.StaticCacheControl(clean); cc != "" {
+						re.Response.Header().Set("Cache-Control", cc)
 					}
 					return static(re)
 				}
@@ -431,21 +374,7 @@ func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.Request
 			if fetchOpts.Origin == "" {
 				fetchOpts.Origin = site.origin
 			}
-			tpl, err := site.Template()
-			if err != nil {
-				return pbssr.FetchOptions{}, err
-			}
-			switch ctx := fetchOpts.Context.(type) {
-			case nil:
-				fetchOpts.Context = map[string]any{"template": tpl}
-			case map[string]any:
-				cloned := maps.Clone(ctx)
-				if _, exists := cloned["template"]; !exists {
-					cloned["template"] = tpl
-				}
-				fetchOpts.Context = cloned
-			}
-			return fetchOpts, nil
+			return site.core.PreparePageOptions(re.Request, fetchOpts)
 		}
 		return Handler(site.Renderer(), streamOpts)
 	}
@@ -467,33 +396,4 @@ func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.Request
 		}
 		return site.ServePage(re, fetchOpts)
 	}
-}
-
-func detectPrivateBundle(files fs.FS, config SiteConfig) string {
-	bundlePath := config.Renderer.BundlePath
-	if bundlePath == "" && config.Renderer.BundleFS == nil && len(config.Renderer.BundleBytes) == 0 && files != nil {
-		if manifest, err := pbssr.LoadBuildManifest(files); err == nil && manifest != nil {
-			if config.PublicFS != nil {
-				bundlePath = manifest.Entry
-			} else if config.PublicDir != "" {
-				bundlePath = filepath.Join(config.PublicDir, filepath.FromSlash(manifest.Entry))
-			}
-		}
-	}
-	if config.PublicFS != nil {
-		rel := strings.TrimPrefix(filepath.ToSlash(bundlePath), "/")
-		if fs.ValidPath(rel) {
-			return rel
-		}
-		return ""
-	}
-	if config.PublicDir != "" && bundlePath != "" {
-		if rel, err := filepath.Rel(config.PublicDir, bundlePath); err == nil {
-			relSlash := filepath.ToSlash(rel)
-			if fs.ValidPath(relSlash) {
-				return relSlash
-			}
-		}
-	}
-	return ""
 }

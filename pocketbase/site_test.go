@@ -688,3 +688,64 @@ globalThis.__PB_SSR__ = {
 		t.Fatalf("GET /: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	files := fstest.MapFS{
+		"client/index.html":          {Data: []byte("<html><body>SPLIT_SHELL<!--ssr--></body></html>")},
+		"client/assets/app.js":       {Data: []byte("console.log('split-pb')")},
+		"server/secret.txt":          {Data: []byte("secret")},
+		"server/entry-server.cjs":    {Data: []byte(`globalThis.__SPLIT_PB__={fetch(req,ctx){return new Response(ctx.template.replace('<!--ssr-->','SSR:'+new URL(req.url).pathname),{headers:{'content-type':'text/html'}})}};`)},
+		pbssr.BuildManifestPath:      {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
+	}
+
+	var readySite *pbadapter.Site
+	var readyIdle int
+	var readyCache *pbssr.ResponseCache
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		PublicFS: files,
+		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
+		Warmup:   2,
+		Renderer: pbssr.Config{PoolSize: 2},
+		OnReady: func(s *pbadapter.Site) {
+			readySite = s
+			readyIdle = s.Renderer().Stats().IdleVMs
+			readyCache = s.Cache()
+		},
+	})
+	mux := buildTestMux(t, app)
+
+	if readySite == nil || readyIdle != 2 || readyCache == nil {
+		t.Fatalf("OnReady not properly called: site=%v idle=%d cache=%v", readySite, readyIdle, readyCache)
+	}
+
+	for path, want := range map[string]struct {
+		code int
+		body string
+		cc   string
+	}{
+		"/":                   {200, "SPLIT_SHELLSSR:/", ""},
+		"/index.html":         {200, "SPLIT_SHELL", "no-cache"},
+		"/assets/app.js":      {200, "console.log('split-pb')", "public, max-age=31536000, immutable"},
+		"/server/secret.txt":  {404, "", ""},
+		"/client/index.html":  {404, "", ""},
+		"/server/entry-server.cjs": {404, "", ""},
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != want.code {
+			t.Fatalf("%s: got %d, want %d (%s)", path, w.Code, want.code, w.Body.String())
+		}
+		if want.body != "" && !strings.Contains(w.Body.String(), want.body) {
+			t.Fatalf("%s: body=%q, want substring %q", path, w.Body.String(), want.body)
+		}
+		if want.cc != "" && w.Header().Get("Cache-Control") != want.cc {
+			t.Fatalf("%s: Cache-Control=%q, want %q", path, w.Header().Get("Cache-Control"), want.cc)
+		}
+	}
+}
