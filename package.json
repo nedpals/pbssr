@@ -1,6 +1,7 @@
 {
   "name": "pbssr",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Go-hosted SSR: Vite builds, Fetch handlers, documents, and optional framework hydration",
   "type": "module",
   "files": [

@@ -162,3 +162,15 @@ From a checkout with Go 1.27+, Node 24, and pnpm 11.9.0:
 ```
 
 This runs `go vet` and `go test -race` across all Go modules, builds and tests the `pbssr` npm package (including executing Vite output in real Goja via `pbssr-check`), and verifies the React 19, Preact, and Vue 3 fixtures.
+
+## Contributing
+
+Bug reports, Web Platform API tests, framework fixtures, and PRs are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, module boundaries, and test commands.
+
+## License
+
+[MIT](LICENSE)
+
+---
+
+Built by [Ned Palacios](https://github.com/nedpals). Spread smoothly onto Go and PocketBase.

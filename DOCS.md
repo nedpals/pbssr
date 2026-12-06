@@ -405,3 +405,7 @@ pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 ```
 
 Compile with `CGO_ENABLED=0 go build -tags timetzdata .` so Go-backed `Intl` timezones work even in minimal Alpine or scratch containers.
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and test guidelines. `pbssr` is released under the [MIT License](LICENSE).

@@ -107,6 +107,6 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
 
 ## Before publishing separately
 
-Choose a license, update module/import paths and release versions, replace local
+Update module/import paths and release versions, replace local
 Go/npm dependencies with published versions, and test an external consumer without
-local replacements. This repository has not yet selected those release details.
+local replacements before publishing standalone releases.
