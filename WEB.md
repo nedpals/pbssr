@@ -96,7 +96,7 @@ await mountReact(
 Pass a `(bootstrap) => ReactNode` factory so the initial client tree receives the parsed server bootstrap on hydration (and `undefined` on a client-only fallback). When a parser is supplied, PBSSR hydrates only when the root contains server markup and the parser accepts its bootstrap. Stateless apps can still pass a static `ReactNode` element (`mountReact(<App />)`) without a PBSSR JSON envelope; existing markup is hydrated with React's native API.
 Use `mode: 'hydrate'` to require hydration (invalid markup/state rejects), or
 `mode: 'render'` to force a client render. Auto mode falls back to `createRoot` when
-markup or required state is missing. Preparation
+markup or required state is missing; when server markup is present but bootstrap JSON is invalid or rejected by `parse`, `mountDocument` invokes `onBootstrapError(error, raw)` (or logs a `console.warn` by default) so unexpected client-only fallbacks stay visible. Preparation
 failures reject without mounting or removing server head tags. `onMounted` runs
 once after the root commits, including under StrictMode; it does not wait for every
 Suspense boundary to resolve. Keep offline restoration and other mutations that

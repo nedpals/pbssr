@@ -348,12 +348,13 @@ export default defineConfig({
       },
       devSsr: true,                            // live SSR middleware in vite dev
       devContext: (req) => ({ requestId: req.headers['x-request-id'] }),
+      enforceBoundaries: true,                 // reject server imports in browser and Node built-ins in SSR
     }),
   ],
 });
 ```
 
-During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle to `dist/server/entry-server.cjs` (supporting both Vite 5-7 Rollup and Vite 8 Rolldown), and writes `dist/server/pbssr-manifest.json`. Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files.
+During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle to `dist/server/entry-server.cjs` (supporting both Vite 5-7 Rollup and Vite 8 Rolldown), and writes `dist/server/pbssr-manifest.json`. Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, or `server-only`, and SSR builds fail fast if an unstubbed Node.js built-in is imported.
 
 During `vite dev`, the plugin intercepts HTML navigations, runs `server.transformIndexHtml` and `server.ssrLoadModule`, merges `devContext(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the dev server origin (through Vite's `server.proxy`) with same-origin cookies, and falls back to the SPA shell on errors.
 
@@ -369,7 +370,7 @@ Because `vite dev` runs your server entry in Node while production runs the comp
 | Timers | Real wall-clock `setTimeout` and `setInterval` | Microtasks and `delay <= 0` drain; `delay > 0` timers are ignored |
 | `Intl` / CLDR | Full ICU data from Node | Go-backed `Intl` with common locales and English month/weekday fallback |
 | `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | In-process `http.Handler` for same-origin; SSRF-safe transport for outbound |
-| Error behavior | Logs error and falls back to the SPA shell | `Fallback` / `ServeShell` (or 5xx if disabled), plus `OnError` hook |
+| Error behavior | Logs error and falls back to the SPA shell | `Fallback` / `ServeShell` (with `X-PBSSR-Fallback: 1` when `Dev: true`), plus `OnError` hook |
 
 Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020 bundle in real Goja rather than relying on `vite dev` alone. See [Checking bundles and deploying](#checking-bundles-and-deploying).
 
@@ -400,7 +401,7 @@ export default createRequestHandler(async () => ({
 
 ### `pbssr/client` and `pbssr/react`
 
-- `mountReact(app, options?)` (`pbssr/react`): accepts either a static `ReactNode` or a `(bootstrap) => ReactNode` factory, checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__`, awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted.
+- `mountReact(app, options?)` (`pbssr/react`): accepts either a static `ReactNode` or a `(bootstrap) => ReactNode` factory, checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__` (calling `onBootstrapError` or `console.warn` when rejected in `auto` mode), awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted.
 - `mountDocument(options)` (`pbssr/client`): framework-agnostic version accepting `hydrate(root, bootstrap)` and `render(root)` callbacks for Vue, Preact, or custom renderers.
 
 ## Selective SSR and PWA integration
@@ -433,7 +434,7 @@ Smoke-test any built `dist/` directory inside real Goja before shipping:
 go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health -fixture ./fixtures.json
 ```
 
-`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes a `GET` request in Goja, and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`).
+`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes one or more `GET` requests in Goja (repeatable or comma-separated `-url`), and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`). Pass `-compile-only` to validate the manifest and initialize the bundle in Goja without rendering a route.
 
 `pbssr-check` reports:
 
