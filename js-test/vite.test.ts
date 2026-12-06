@@ -609,14 +609,15 @@ export function fetch(req: { url: string }) {
       `import fs from 'node:fs'; export default () => new Response(String(typeof fs));\n`,
     );
 
-    const resolveVirtualServerOnly: Plugin = {
-      name: 'test-virtual-server-only',
+    const resolveVirtualModules: Plugin = {
+      name: 'test-virtual-modules',
       resolveId(id) {
         if (id === 'server-only') return '\0virtual-server-only';
+        if (id === 'node:fs') return '\0virtual-node-fs';
         return null;
       },
       load(id) {
-        if (id === '\0virtual-server-only') return 'export default {};';
+        if (id === '\0virtual-server-only' || id === '\0virtual-node-fs') return 'export default {};';
         return null;
       },
     };
@@ -625,14 +626,9 @@ export function fetch(req: { url: string }) {
       configFile: false,
       root,
       logLevel: 'silent',
-      build: {
-        rollupOptions: {
-          external: ['node:fs'],
-        },
-      },
       plugins: [
         pbssr({ enableInTest: true, enforceBoundaries: false }),
-        resolveVirtualServerOnly,
+        resolveVirtualModules,
       ],
     });
 
