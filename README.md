@@ -55,9 +55,11 @@ Mount on the client in `src/main.tsx`. `mountReact` hydrates server-rendered mar
 ```tsx
 // src/main.tsx
 import { mountReact } from 'pbssr/react';
-import { App } from './App';
+import { App, type Post } from './App';
 
-await mountReact(<App />);
+await mountReact((posts) => <App posts={posts ?? []} />, {
+  parse: (raw) => JSON.parse(raw) as Post[],
+});
 ```
 
 Host the built output from PocketBase:
@@ -95,7 +97,7 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 	PublicDir: "./web/dist", // or PublicFS: embeddedDist
 	Origin:    "https://example.com",
 	Warmup:    2,
-	Renderer:  pbssr.Config{Handler: apiMux},
+	Handler:   apiMux,
 })
 if err != nil {
 	log.Fatal(err)
@@ -112,7 +114,7 @@ mux.Handle("/", site)
 - Web Platform APIs in Goja: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`/`URL.canParse`, `ReadableStream`/`WritableStream`/`TransformStream`, `TextEncoderStream`/`TextDecoderStream`, `crypto.subtle`, and Go-backed `Intl` with IANA timezones.
 - Streaming SSR: incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` to stream React 19 `<Suspense>` directly into Vite's `index.html`.
 - In-memory `ResponseCache` with singleflight coalescing, stale-while-revalidate, cookie/private-response safety, and PocketBase collection invalidation hooks.
-- One npm package (`pbssr`) with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`) and `pbssr-check -dir ./dist` to smoke-test bundles in real Goja before deploying.
+- One npm package (`pbssr`) with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`) and `pbssr-check -dir ./dist` (with optional `-fixture ./fixtures.json`) to smoke-test bundles in real Goja before deploying.
 
 ## Benchmarks and memory
 
@@ -134,9 +136,11 @@ In `TestReact19MemoryPerVMAndSustainedLoad`, 4 warm pooled React 19 VMs add 5.78
 
 ```text
 pbssr/
-├── context.go, renderer.go, http.go, fetch.go   # VM pool, parallel fetch(), ServeFetch streaming
+├── context.go, renderer.go, http.go              # VM pool, ServeFetch streaming
+├── fetch.go, fetch_transport.go, fetch_body.go  # parallel fetch(), SSRF transport, body helpers
 ├── site.go, handler.go, cache.go, manifest.go   # net/http Site, Handler, ResponseCache, build manifest
-├── url.go, webapi.go, webapi_shims.go           # Web Platform APIs, Web Streams, Blob/File, structuredClone
+├── url.go, webapi.go, webapi_shims.go           # Web Platform APIs, shims/*.js embed loader
+├── shims/*.js                                   # Web Streams, Blob/File, Headers, Fetch, clone, Intl fallback
 ├── intl.go, crypto.go                           # Go-backed Intl + IANA TZ, crypto.subtle
 ├── cmd/pbssr-check/                             # CLI to smoke-test built bundles in Goja
 ├── pocketbase/                                  # RegisterSite, Handler, BindJSVM ($app), RegisterJSVM ($ssr)

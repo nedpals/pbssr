@@ -79,20 +79,21 @@ URLs remain owned by the framework and require successful SSR.
 ```tsx
 import { mountReact } from 'pbssr/react';
 
-await mountReact(<App />, {
-  parse: parseAppBootstrap, // validate JSON; return undefined for unusable data
-  prepare: async (state) => {
-    if (state) restoreAppState(state);
-    await router.load();
+await mountReact(
+  (bootstrap) => <App initialState={bootstrap} />,
+  {
+    parse: parseAppBootstrap, // validate JSON; return undefined for unusable data
+    prepare: async (state) => {
+      if (state) restoreAppState(state);
+      await router.load();
+    },
+    onMounted: ({ hydrated }) => startBackgroundWork({ hydrated }),
+    reactOptions: { onRecoverableError: reportHydrationError },
   },
-  onMounted: ({ hydrated }) => startBackgroundWork({ hydrated }),
-  reactOptions: { onRecoverableError: reportHydrationError },
-});
+);
 ```
 
-When a parser is supplied, PBSSR hydrates only when the root contains server markup
-and the parser accepts its bootstrap. Stateless apps can call `mountReact(<App />)`
-without a PBSSR JSON envelope; existing markup is hydrated with React's native API.
+Pass a `(bootstrap) => ReactNode` factory so the initial client tree receives the parsed server bootstrap on hydration (and `undefined` on a client-only fallback). When a parser is supplied, PBSSR hydrates only when the root contains server markup and the parser accepts its bootstrap. Stateless apps can still pass a static `ReactNode` element (`mountReact(<App />)`) without a PBSSR JSON envelope; existing markup is hydrated with React's native API.
 Use `mode: 'hydrate'` to require hydration (invalid markup/state rejects), or
 `mode: 'render'` to force a client render. Auto mode falls back to `createRoot` when
 markup or required state is missing. Preparation

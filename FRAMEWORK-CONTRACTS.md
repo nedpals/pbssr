@@ -30,8 +30,7 @@ and hydration remain React Router APIs, not Web standards.
 
 **SvelteKit:** adapters implement `name` and `adapt(builder)`. They write client,
 server, and prerendered output, initialize the generated server, then call
-`server.respond(request, options)`. This is a framework build/runtime integration,
-not merely choosing a similarly named entry file.
+`server.respond(request, options)`. This is a framework build and runtime integration; choosing a similarly named entry file is not enough.
 [Writing adapters](https://svelte.dev/docs/kit/writing-adapters).
 
 **Nitro:** current documentation describes an SSR service exporting a `fetch`
@@ -166,7 +165,7 @@ inside real Goja (`pbssr.Renderer.Fetch` and `pbssr-check`) using `esbuild`
   itself reads `router._serverResult`. Because Place App's
   `place-app/web/src/entry-server.tsx` uses `pbssr/server`'s template-fragment
   contract (`{ status, headHtml, html, bootstrap }`) and intentionally follows
-  same-origin `validateSearch` redirects once in SSR (returning `200` rather than
+  same-origin `validateSearch` redirects once in SSR (returning `200` instead of
   `307`), `_serverResult` cannot be replaced by a public TanStack Router API in
   v1.170.46 without restructuring `entry-server.tsx` around
   `@tanstack/react-router/ssr/server` and stubbing `node:stream` in Vite's SSR

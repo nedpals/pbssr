@@ -41,11 +41,40 @@ cd pbssr/examples/ssr-fixtures && pnpm install --frozen-lockfile && pnpm run bui
 
 ## Guidelines
 
-1. Test JS shims and Vite build changes in real Goja, not only Node or JSDOM. `pbssr/js-test/vite.test.ts` runs `go run ./cmd/pbssr-check -dir <dist>` to catch Goja ES2020 and runtime regressions.
+1. Test JS shims and Vite build changes in real Goja in addition to Node or JSDOM. `pbssr/js-test/vite.test.ts` runs `go run ./cmd/pbssr-check -dir <dist>` to catch Goja ES2020 and runtime regressions.
 2. Run Go tests with `-race`. Pooled VM reuse, parallel `fetch()` subrequests, and `ResponseCache` invalidation are concurrent paths.
 3. Preserve security defaults: keep `AllowJSCredentials` off by default, keep SSRF dial filtering on the default outbound transport, and never forward host `SubrequestHeaders` cross-origin.
 4. Use conventional commit messages (`feat(pbssr): ...`, `fix(pocketbase): ...`, `docs(pbssr): ...`) in focused, atomic commits.
 5. Update [DOCS.md](DOCS.md), [README.md](README.md), or [COMPATIBILITY.md](COMPATIBILITY.md) when public options or runtime guarantees change.
+
+## Release and standalone distribution
+
+Before extracting `pbssr` into its own repository, module and package targets are:
+
+- Go core module: `github.com/nedpals/pbssr` (including `cmd/pbssr-check`)
+- Go PocketBase adapter: `github.com/nedpals/pbssr/pocketbase`
+- Go Node compatibility adapter: `github.com/nedpals/pbssr/nodejs`
+- npm package: `pbssr`
+
+These targets are verified available and are pending explicit repository creation and publish.
+
+### Validation commands
+
+Run the full workspace suite and the clean tarball consumer check before tagging a release:
+
+```sh
+./pbssr/scripts/check.sh
+./pbssr/scripts/verify-pack.sh
+```
+
+`check.sh` runs `go vet` and `go test -race` across all Go modules, builds and tests the `pbssr` npm package, and runs `examples/ssr-fixtures` with `PBSSR_REQUIRE_FIXTURES=1`. `verify-pack.sh` packs the npm tarball, verifies no Go or source/test files leaked into it, installs it into a temporary external consumer project, and runs `tsc`, `vite build`, and `pbssr-check`.
+
+### Coordinated v0.1.0 release checklist
+
+1. Switch Go module and import paths from `github.com/nedpals/playground/pbssr` to `github.com/nedpals/pbssr` (and sub-modules).
+2. Remove local Go `replace` directives and npm `file:` dependencies, replacing them with the published `v0.1.0` versions.
+3. Run `./pbssr/scripts/check.sh` and `./pbssr/scripts/verify-pack.sh` after the path updates.
+4. Tag `v0.1.0`, `pocketbase/v0.1.0`, and `nodejs/v0.1.0` in Go, and publish `pbssr@0.1.0` to npm.
 
 ## License
 

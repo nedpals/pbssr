@@ -4,6 +4,30 @@ PBSSR executes a trusted JavaScript `fetch(Request, context) -> Response` entry 
 Goja. React and PocketBase are optional. It is an SSR runtime with adapters, not a
 replacement build system or a drop-in deployment adapter for every web framework.
 
+## Compatibility matrix
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Standalone Go (`net/http` `Site` & `Handler`) | Tested | Static FS isolation, `Warmup`, `Stream`, `Fallback`, and `SiteConfig.Handler` |
+| PocketBase adapter (`RegisterSite`, `Handler`, `NewRouterHandler`) | Tested | Catch-all route guard, `FreshOnAuth`, collection invalidation, shutdown |
+| Plain JS SSR | Tested | Zero-bundler `examples/vanilla`, native form actions, live disk reload |
+| React 19 (`renderToString` & `renderToReadableStream` + `mountReact`) | Tested | `<Suspense>` streaming, head hoisting, and bootstrap hydration |
+| Preact SSR | Tested | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects |
+| Vue 3 SSR | Tested | `@vue/server-renderer`, escaped HTML, per-request app creation |
+| Vite 5-8 build + dev SSR | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), `devSsr` middleware, `server.proxy` |
+| `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
+| Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
+| `pbssr-check` CLI | Tested | Bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
+| Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`) | Experimental | Shared `require.Registry` with `FS`/`SourceLoader` sandboxing |
+| TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + `defaultRenderHandler`/`defaultStreamHandler` with bundle-time `node:stream` stub; browser hydration not yet proved in fixtures |
+| PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | Experimental | Custom Go binary required; `$app` queries run synchronously without per-call context |
+| Full TanStack Start / Nuxt / SvelteKit / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
+| React Server Components (RSC) | Unsupported | Deferred for v0.1.0 |
+| Custom PBSSR routing or server-functions RPC | Unsupported | Deferred for v0.1.0; routing remains app-owned |
+| Full Node.js compatibility (`fs`, `net`, `AsyncLocalStorage`, `node:stream`) | Unsupported | Deferred for v0.1.0; Goja is not a Node runtime |
+| Full browser DOM / ECMA-402 CLDR parity | Unsupported | Deferred for v0.1.0; verify locale-sensitive formatting in a browser |
+| Executing untrusted third-party JavaScript | Unsupported | Goja is not a security sandbox for untrusted code |
+
 ## What is exercised in this repository
 
 | Integration | Evidence | What you still supply |
@@ -37,7 +61,7 @@ outputs client assets to `dist/client/` and private server artifacts to `dist/se
 includes dev SSR middleware (`devSsr: true` by default via `configureServer`, with optional
 `devContext(req)` and automatic resolution of root-relative `fetch('/api/...')` + same-origin
 cookies through Vite's `server.proxy`) for executing the server entry during `vite dev`,
-though it is not a framework HMR/router adapter. Vite 5–8 are exercised in CI. Target
+though it is not a framework HMR/router adapter. Vite 5-8 are exercised in CI. Target
 ES2020 and bundle dependencies into one IIFE.
 
 **An existing Go server:** mount APIs, assets, and SSR on separate mux routes using
@@ -89,7 +113,10 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   where relevant. `BypassCache` also overrides a custom cache key. Custom `KeyFunc`
   implementations otherwise own their request-eligibility and key policy.
 - ResponseCache is an application TTL cache, not a full HTTP caching proxy. The
-  default rejects cookies, private/no-store/no-cache responses, and `Vary: *`.
+  default rejects cookies, `private`/`no-store`/`no-cache` responses, and any
+  `Vary` header outside `Accept-Encoding`, `Cookie`, and `Authorization` (such as
+  `Vary: *`, `Accept-Language`, or `Origin`) so shared cache entries cannot leak
+  across variants.
   Numeric origin freshness directives do not automatically replace `CacheConfig.TTL`;
   set an appropriate TTL explicitly or bypass the cache.
 - Invalidation prevents old active renders and refreshes from storing results or

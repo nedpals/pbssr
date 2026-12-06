@@ -12,7 +12,9 @@ Reference guide for **pbssr** (Peanut Butter Sandwich Spread Renderer, aka Pocke
 6. [Caching and singleflight](#caching-and-singleflight)
 7. [PocketBase integration](#pocketbase-integration)
 8. [JavaScript and Vite integration](#javascript-and-vite-integration)
-9. [Checking bundles and deploying](#checking-bundles-and-deploying)
+9. [Selective SSR and PWA integration](#selective-ssr-and-pwa-integration)
+10. [Deterministic hydration](#deterministic-hydration)
+11. [Checking bundles and deploying](#checking-bundles-and-deploying)
 
 ## How pbssr works
 
@@ -205,9 +207,10 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 	Dev:          devMode,
 	Origin:       "https://example.com",
 	Warmup:       2,
+	Handler:      apiMux, // same-origin fetch() target when Renderer.Handler is nil
+	Stream:       false,  // set true to stream ReadableStream chunks (bypasses Cache)
 	Cache:        &pbssr.CacheConfig{TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
 	AllowMethods: []string{"GET", "HEAD"}, // add "POST" for native HTML form actions
-	Renderer:     pbssr.Config{Handler: apiMux},
 })
 if err != nil {
 	log.Fatal(err)
@@ -217,9 +220,11 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
+`SiteConfig.Handler` sets the in-process `fetch()` target; if `Renderer.Handler` is also set, `Renderer.Handler` takes precedence. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. If a streamed render fails before headers are sent, `Site` runs `Fallback` (or `ServeShell`); once the stream commits, `Site` reports the error through `OnError` because the partial response cannot be replaced. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
+
 `Site` exposes `ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
 
-Static asset defaults: `/index.html`, `/sw.js`, and `/manifest.webmanifest` are served with `Cache-Control: no-cache`; `/assets/*` is served with `Cache-Control: public, max-age=31536000, immutable`. Directory paths in `StaticFS` fall through to SSR rather than shadowing frontend routes.
+Static asset defaults: `/index.html`, `/sw.js`, and `/manifest.webmanifest` are served with `Cache-Control: no-cache`; `/assets/*` is served with `Cache-Control: public, max-age=31536000, immutable`. Directory paths in `StaticFS` fall through to SSR so they do not shadow frontend routes.
 
 ### Single-route adapter (`pbssr.Handler`)
 
@@ -258,7 +263,7 @@ res, status, err := cache.FetchWithStatus(req, opts) // HIT, STALE, MISS, COALES
 Default safety rules:
 
 - Caches only anonymous `GET` and `HEAD` requests without `Cookie`, `Authorization`, `RequestHeaders`, or `SubrequestHeaders`.
-- Bypasses responses carrying `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary: *`.
+- Bypasses responses carrying `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary` headers outside the permitted set (`Accept-Encoding`, `Cookie`, `Authorization`). `Vary: *` and other headers such as `Accept-Language` or `Origin` are rejected so shared cache entries cannot leak across variants.
 - `FreshVM`, `BypassCache`, and per-request `Handler` overrides always bypass caching and coalescing.
 - Requests with non-nil `Context` bypass the cache unless `CachePartition` explicitly names a shared public cache partition (for example `"site-template"` or `"tenant-a:en"`).
 - `cache.Purge()` invalidates entries and prevents older in-flight renders from writing stale results back.
@@ -291,6 +296,7 @@ Defaults handled automatically by `RegisterSite`:
 - Allows `GET` and `HEAD` for page routes by default (configure `AllowMethods` to include `POST` for native HTML forms).
 - Falls back to `site.ServeShell(re, 200)` on SSR errors, 5xx responses, or non-HTML 2xx bodies.
 - Closes the cache and VM pool cleanly on `app.OnTerminate()`.
+- Logs a warning and skips registration if `GET /{path...}` is already registered on the PocketBase router; register API routes before `RegisterSite` and register `RegisterSite` before any other catch-all route.
 
 ### Custom route policy with `Site.ServePage`
 
@@ -378,18 +384,47 @@ export default createRequestHandler(async () => ({
 
 ### `pbssr/client` and `pbssr/react`
 
-- `mountReact(app, options?)` (`pbssr/react`): checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__`, awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted.
+- `mountReact(app, options?)` (`pbssr/react`): accepts either a static `ReactNode` or a `(bootstrap) => ReactNode` factory, checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__`, awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted.
 - `mountDocument(options)` (`pbssr/client`): framework-agnostic version accepting `hydrate(root, bootstrap)` and `render(root)` callbacks for Vue, Preact, or custom renderers.
+
+## Selective SSR and PWA integration
+
+Applications often mix rendering modes across routes while sharing one build and service worker:
+
+- **Public SSR:** anonymous `GET`/`HEAD` routes render full HTML and use `ResponseCache` with `CachePartition` when `Context` is shared.
+- **Authenticated SSR:** routes with a user session set `FreshVM: true` and `BypassCache: true` (for example via `pocketbase.FreshOnAuth(re)`) so each request runs in an isolated VM and never enters the shared cache.
+- **Metadata-only (`headOnly`) rendering:** private or interactive routes can pass a flag in `Context` (or handle the route in `entry-server.tsx`) to emit `<title>` and `<meta>` tags with an empty root shell, letting the client mount the full UI.
+- **Client-only SPA shells:** `site.ServeShell` (or `SiteConfig.IsPage` / `SiteConfig.Fallback`) serves `client/index.html` with `Cache-Control: no-store` when SSR is skipped or fails.
+- **Native HTML form actions:** add `"POST"` to `AllowMethods` so non-JS form submissions reach `entry-server.tsx` and return redirects or validation HTML.
+- **Offline PWA navigation:** configure your service worker to use `NetworkOnly` for navigation requests with an offline fallback to precached `/index.html`. Never cache private SSR HTML in the service worker; `pbssr` serves `/index.html` with `Cache-Control: no-cache` and SSR fallbacks with `Cache-Control: no-store`.
+
+## Deterministic hydration
+
+React and other client hydrators compare the server-rendered DOM against the first client render. Keep these sources of drift aligned:
+
+- **Clock skew and relative timestamps:** capture a single server `now` timestamp in `bootstrap` and pass it into relative-time formatters and dehydrated query timestamps (`dataUpdatedAt`) so SSR and the initial client pass compute the same strings and staleness.
+- **Locale and `Intl` differences:** `pbssr` uses Go-backed `Intl` for common Gregorian/Latin formatting, but unsupported locales or specialized options can still differ from browsers. Pass the resolved locale and timezone explicitly and verify formatted output in a browser.
+- **Auth session handoff:** serialize only the sanitized session fields needed for the first render into `bootstrap`, and use the same fields when initializing the client store before hydration.
+- **Query cache freshness:** dehydrate query results into `bootstrap` and hydrate the query client inside `prepare` before `hydrateRoot` runs so the first client render sees the same data without triggering an immediate refetch mismatch.
+- **Offline and browser storage restoration:** defer reading IndexedDB, `localStorage`, or offline queues until `onMounted` when hydrating, because those values do not exist on the server.
+- **Module-level request state:** pooled VMs keep module-level variables across renders. Create stores, routers, and query clients inside `fetch()`, never at module scope.
 
 ## Checking bundles and deploying
 
 Smoke-test any built `dist/` directory inside real Goja before shipping:
 
 ```sh
-go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health
+go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health -fixture ./fixtures.json
 ```
 
 `-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes a `GET` request in Goja, and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`).
+
+`pbssr-check` reports:
+
+- Render duration and response byte count on success (`PASS: Goja rendered HTTP 200 (... bytes, ...ms)`).
+- Stage-labeled failures (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) so CI logs pinpoint where a check failed.
+- Console `error` and `warn` messages forwarded to stderr as `[console.error]` and `[console.warn]`.
+- Optional `-fixture <path>` JSON mapping of URL paths (exact request URI or path) to `{ "status", "headers", "body" }` responses for in-process `fetch()` subrequests, with outbound fetch disabled when a fixture file is active.
 
 To ship a single static binary with zero runtime files on disk, embed `dist/` in Go:
 
