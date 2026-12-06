@@ -611,6 +611,7 @@ export function fetch(req: { url: string }) {
 
     const resolveVirtualModules: Plugin = {
       name: 'test-virtual-modules',
+      enforce: 'pre',
       resolveId(id) {
         if (id === 'server-only') return '\0virtual-server-only';
         if (id === 'node:fs') return '\0virtual-node-fs';
