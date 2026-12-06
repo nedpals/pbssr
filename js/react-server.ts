@@ -1,6 +1,4 @@
-import {
-  renderToReadableStream,
-  renderToString,
+import ReactDOMServer, {
   type RenderToReadableStreamOptions,
   type ServerOptions,
 } from 'react-dom/server';
@@ -15,7 +13,7 @@ export interface RenderReactStreamOptions extends RenderToReadableStreamOptions 
 
 /** Render React's own head elements and body for the document handler. */
 export function renderReactPage<State = unknown>(app: ReactNode, options?: ServerOptions): DocumentPage<State> {
-  const { headHtml, bodyHtml } = extractHoistedHeadTags(renderToString(app, options));
+  const { headHtml, bodyHtml } = extractHoistedHeadTags(ReactDOMServer.renderToString(app, options));
   return { html: bodyHtml, headHtml };
 }
 
@@ -25,7 +23,7 @@ export async function renderReactPageStream<State = unknown>(
   options: RenderReactStreamOptions = {},
 ): Promise<StreamDocumentPage<State>> {
   const { status, headers, allReady, ...reactOptions } = options;
-  const stream = await renderToReadableStream(app, reactOptions);
+  const stream = await ReactDOMServer.renderToReadableStream(app, reactOptions);
   if (allReady) {
     await stream.allReady;
   }
@@ -38,7 +36,7 @@ export async function renderReactStream(
   options: RenderReactStreamOptions = {},
 ): Promise<Response> {
   const { status, headers: initHeaders, allReady, ...reactOptions } = options;
-  const stream = await renderToReadableStream(app, reactOptions);
+  const stream = await ReactDOMServer.renderToReadableStream(app, reactOptions);
   if (allReady) {
     await stream.allReady;
   }

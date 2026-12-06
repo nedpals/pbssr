@@ -133,16 +133,21 @@ function flattenPlugins(plugins: readonly PluginOption[]): Plugin[] {
   return flat;
 }
 
+const INTERNAL_VITE_PLUGINS = new Set(['alias', 'commonjs', 'data-uri', 'dynamic-import-vars']);
+
 /**
  * Filter client plugins for inheritance into the SSR sub-build, excluding
- * Vite internal plugins (`vite:*`, `native:*`, `builtin:*`) and any plugins matching `excludePlugins`.
+ * Vite/Rollup internal plugins and any plugins matching `excludePlugins`.
  */
 export function filterInheritedPlugins(
   plugins: readonly PluginOption[],
   excludePlugins: Array<string | RegExp> = DEFAULT_EXCLUDE_PLUGINS,
 ): Plugin[] {
   return flattenPlugins(plugins).filter(
-    (plugin) => !/^(vite|native|builtin):/.test(plugin.name) && !matchesPattern(plugin.name, excludePlugins),
+    (plugin) =>
+      !/^(vite|native|builtin):/.test(plugin.name) &&
+      !INTERNAL_VITE_PLUGINS.has(plugin.name) &&
+      !matchesPattern(plugin.name, excludePlugins),
   );
 }
 
