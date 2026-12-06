@@ -2,6 +2,8 @@ package pbssr
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -241,4 +243,109 @@ func TestSiteDevReloadsTemplateAndAllowMissingBuild(t *testing.T) {
 	if err != nil || !strings.Contains(tpl2, "UPDATED") {
 		t.Fatalf("Template 2 = %q, %v", tpl2, err)
 	}
+}
+
+func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"client/assets", "server"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<html><body>CLIENT_SHELL<!--ssr--></body></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client", "assets", "main.js"), []byte("console.log('split')"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server", "secret.txt"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":1,"entry":"server/app.cjs","globalName":"__SPLIT_SSR__","template":"client/index.html","clientDir":"client"}`
+	if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundle := `globalThis.__SPLIT_SSR__ = {
+  fetch(req, ctx) {
+    const u = new URL(req.url);
+    if (u.pathname === '/err500') {
+      return new Response('err', { status: 500, headers: { 'content-type': 'text/html' } });
+    }
+    return new Response(ctx.template.replace('<!--ssr-->', 'SPLIT:' + u.pathname), {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
+  }
+};`
+	if err := os.WriteFile(filepath.Join(dir, "server", "app.cjs"), []byte(bundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	site, err := NewSite(SiteConfig{
+		PublicDir: dir,
+		Warmup:    2,
+		Renderer:  Config{PoolSize: 2},
+	})
+	if err != nil {
+		t.Fatalf("NewSite(split): %v", err)
+	}
+	defer site.Close()
+
+	// Warmup pre-initialized 2 VMs.
+	if st := site.Renderer().Stats(); st.IdleVMs != 2 {
+		t.Fatalf("Warmup idle VMs = %d, want 2", st.IdleVMs)
+	}
+
+	// StaticFS is physically isolated to client/.
+	if _, err := fs.Stat(site.StaticFS(), "index.html"); err != nil {
+		t.Fatalf("StaticFS index.html: %v", err)
+	}
+	if _, err := fs.Stat(site.StaticFS(), "server/app.cjs"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("StaticFS exposed server/app.cjs: %v", err)
+	}
+	if _, err := fs.Stat(site.StaticFS(), "server/secret.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("StaticFS exposed server/secret.txt: %v", err)
+	}
+
+	// /index.html serves client/index.html, /assets/main.js serves client/assets/main.js, /server/... is 404.
+	wIdx := httptest.NewRecorder()
+	site.ServeHTTP(wIdx, httptest.NewRequest(http.MethodGet, "/index.html", nil))
+	if wIdx.Code != http.StatusOK || !strings.Contains(wIdx.Body.String(), "CLIENT_SHELL") {
+		t.Fatalf("/index.html = %d %q", wIdx.Code, wIdx.Body.String())
+	}
+	wAsset := httptest.NewRecorder()
+	site.ServeHTTP(wAsset, httptest.NewRequest(http.MethodGet, "/assets/main.js", nil))
+	if wAsset.Code != http.StatusOK || wAsset.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("/assets/main.js = %d cc=%q", wAsset.Code, wAsset.Header().Get("Cache-Control"))
+	}
+	wSrv := httptest.NewRecorder()
+	site.ServeHTTP(wSrv, httptest.NewRequest(http.MethodGet, "/server/secret.txt", nil))
+	if wSrv.Code != http.StatusNotFound {
+		t.Fatalf("/server/secret.txt = %d, want 404", wSrv.Code)
+	}
+
+	// SSR receives client/index.html template.
+	wSSR := httptest.NewRecorder()
+	site.ServeHTTP(wSSR, httptest.NewRequest(http.MethodGet, "/about", nil))
+	if wSSR.Code != http.StatusOK || !strings.Contains(wSSR.Body.String(), "CLIENT_SHELLSPLIT:/about") {
+		t.Fatalf("SSR /about = %d %q", wSSR.Code, wSSR.Body.String())
+	}
+
+	// Fallback serves client/index.html shell.
+	wFB := httptest.NewRecorder()
+	site.ServeHTTP(wFB, httptest.NewRequest(http.MethodGet, "/err500", nil))
+	if wFB.Code != http.StatusOK || !strings.Contains(wFB.Body.String(), "CLIENT_SHELL") {
+		t.Fatalf("fallback /err500 = %d %q", wFB.Code, wFB.Body.String())
+	}
+
+	// Warmup with AllowMissingBuild ignores missing bundle cleanly.
+	missingSite, err := NewSite(SiteConfig{
+		PublicDir:         filepath.Join(dir, "client"), // has index.html, no server/entry-server.cjs
+		AllowMissingBuild: true,
+		Warmup:            1,
+	})
+	if err != nil {
+		t.Fatalf("NewSite(AllowMissingBuild, Warmup): %v", err)
+	}
+	defer missingSite.Close()
 }

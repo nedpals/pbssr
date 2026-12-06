@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // SiteConfig configures a framework-agnostic net/http Site hosting a built frontend.
@@ -27,6 +28,8 @@ type SiteConfig struct {
 	Dev bool
 	// AllowMissingBuild allows NewSite to succeed before the build directory or index.html exists.
 	AllowMissingBuild bool
+	// Warmup pre-initializes up to Warmup VMs in NewSite when Warmup > 0 and Dev is false.
+	Warmup int
 	// Renderer overrides bounded defaults for the underlying SSR Renderer.
 	// FixedBundle is forced to PublicFS != nil || !Dev, and BuildDir is never set when PublicFS != nil.
 	Renderer Config
@@ -58,11 +61,13 @@ type Site struct {
 	renderer      *Renderer
 	cache         *ResponseCache
 	files         fs.FS
+	staticFS      fs.FS
 	template      string
 	templateErr   error
 	templatePath  string
 	shell         string
 	shellErr      error
+	shellPath     string
 	privateBundle string
 	allowMethods  []string
 	fallbackOn5xx bool
@@ -91,6 +96,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 
 	templatePath := "index.html"
+	clientDir := ""
 	var manifest *BuildManifest
 	if files != nil {
 		var err error
@@ -100,6 +106,22 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		}
 		if manifest != nil {
 			templatePath = manifest.Template
+			if manifest.ClientDir != "" && manifest.ClientDir != "." {
+				clientDir = manifest.ClientDir
+			}
+		}
+	}
+
+	staticFS := files
+	if files != nil && clientDir != "" {
+		sub, err := fs.Sub(files, clientDir)
+		if err != nil {
+			if !cfg.AllowMissingBuild || !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("pbssr: client directory %q: %w", clientDir, err)
+			}
+			staticFS = nil
+		} else {
+			staticFS = sub
 		}
 	}
 
@@ -114,10 +136,19 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		templateErr = fs.ErrNotExist
 	}
 
+	shellPath := "index.html"
+	if clientDir != "" {
+		shellPath = path.Join(clientDir, "index.html")
+	}
 	var shellBytes []byte
 	shellErr := fs.ErrNotExist
 	if files != nil {
-		shellBytes, shellErr = fs.ReadFile(files, "index.html")
+		shellBytes, shellErr = fs.ReadFile(files, shellPath)
+		if shellErr != nil && templateErr == nil {
+			shellBytes = templateBytes
+			shellErr = nil
+			shellPath = templatePath
+		}
 	}
 
 	rcfg := cfg.Renderer
@@ -163,6 +194,16 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 
 	renderer := New(rcfg)
+	if cfg.Warmup > 0 && !cfg.Dev {
+		warmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		warmErr := renderer.Warmup(warmCtx, cfg.Warmup)
+		cancel()
+		if warmErr != nil && !(cfg.AllowMissingBuild && errors.Is(warmErr, ErrBundleNotFound)) {
+			_ = renderer.Close()
+			return nil, warmErr
+		}
+	}
+
 	var cache *ResponseCache
 	if cfg.Cache != nil && !cfg.Dev {
 		cache = NewResponseCache(renderer, *cfg.Cache)
@@ -182,11 +223,13 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		renderer:      renderer,
 		cache:         cache,
 		files:         files,
+		staticFS:      staticFS,
 		template:      string(templateBytes),
 		templateErr:   templateErr,
 		templatePath:  templatePath,
 		shell:         string(shellBytes),
 		shellErr:      shellErr,
+		shellPath:     shellPath,
 		privateBundle: privateBundle,
 		allowMethods:  allowMethods,
 		fallbackOn5xx: fallbackOn5xx,
@@ -201,6 +244,11 @@ func (s *Site) Renderer() *Renderer {
 // Cache returns the site's ResponseCache, or nil when caching is disabled or in Dev mode.
 func (s *Site) Cache() *ResponseCache {
 	return s.cache
+}
+
+// StaticFS returns the filesystem exposed for public static assets (isolated to clientDir when configured).
+func (s *Site) StaticFS() fs.FS {
+	return s.staticFS
 }
 
 // Close cancels cached work and closes the underlying Renderer.
@@ -223,7 +271,7 @@ func (s *Site) Template() (string, error) {
 // Shell returns index.html, reloading from disk only when Dev && PublicFS == nil.
 func (s *Site) Shell() (string, error) {
 	if s.cfg.Dev && s.cfg.PublicFS == nil && s.files != nil {
-		data, err := fs.ReadFile(s.files, "index.html")
+		data, err := fs.ReadFile(s.files, s.shellPath)
 		return string(data), err
 	}
 	return s.shell, s.shellErr
@@ -311,17 +359,37 @@ func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) 
 	http.Error(w, http.StatusText(code), code)
 }
 
-// ServePage renders an SSR page request, injecting the HTML template into opts.Context,
-// forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
-func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOptions) error {
+// IsPrivatePath reports whether a cleaned URL path targets private server/build artifacts or API routes.
+func (s *Site) IsPrivatePath(cleanPath string) bool {
+	relative := strings.TrimPrefix(cleanPath, "/")
+	first, _, _ := strings.Cut(relative, "/")
+	return strings.EqualFold(first, "server") || first == "api" || first == "_" || first == ".vite" ||
+		(s.privateBundle != "" && (relative == s.privateBundle || relative == s.privateBundle+".map"))
+}
+
+// StaticCacheControl returns the Cache-Control header value for a cleaned static asset path, or "".
+func (s *Site) StaticCacheControl(cleanPath string) string {
+	switch {
+	case cleanPath == "/index.html" || cleanPath == "/sw.js" || cleanPath == "/manifest.webmanifest":
+		return "no-cache"
+	case strings.HasPrefix(cleanPath, "/assets/"):
+		return "public, max-age=31536000, immutable"
+	default:
+		return ""
+	}
+}
+
+// PreparePageOptions resolves default Origin, injects the HTML template into Context
+// (plus the "site-template" CachePartition when Context is nil), and forwards Content-Type
+// only on body-bearing HTTP methods.
+func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOptions, error) {
 	if opts.Origin == "" {
 		opts.Origin = s.cfg.Origin
 	}
 
 	tpl, err := s.Template()
 	if err != nil {
-		s.handleError(w, req, err)
-		return err
+		return opts, err
 	}
 
 	switch ctx := opts.Context.(type) {
@@ -348,7 +416,7 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	}
 
 	// Forward Content-Type only on body-bearing methods so GET/HEAD cache keys are never polluted.
-	if isBodyBearingMethod(req.Method) {
+	if req != nil && isBodyBearingMethod(req.Method) {
 		if ct := req.Header.Get("Content-Type"); ct != "" {
 			headers := opts.RequestHeaders.Clone()
 			if headers == nil {
@@ -360,6 +428,27 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 			opts.RequestHeaders = headers
 		}
 	}
+	return opts, nil
+}
+
+// ShouldFallback reports whether an SSR response should trigger the site's error/shell fallback.
+func (s *Site) ShouldFallback(res *http.Response) bool {
+	if !s.fallbackOn5xx || res == nil {
+		return false
+	}
+	nonHTML := res.StatusCode >= 200 && res.StatusCode < 300 && res.StatusCode != http.StatusNoContent &&
+		res.Header.Get("Content-Type") != "" && !isHTMLContentType(res.Header.Get("Content-Type"))
+	return res.StatusCode >= 500 || nonHTML
+}
+
+// ServePage renders an SSR page request, injecting the HTML template into opts.Context,
+// forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
+func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOptions) error {
+	opts, err := s.PreparePageOptions(req, opts)
+	if err != nil {
+		s.handleError(w, req, err)
+		return err
+	}
 
 	res, err := s.Fetch(req, opts)
 	if err != nil {
@@ -368,14 +457,10 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	}
 	defer res.Body.Close()
 
-	if s.fallbackOn5xx {
-		nonHTML := res.StatusCode >= 200 && res.StatusCode < 300 && res.StatusCode != http.StatusNoContent &&
-			res.Header.Get("Content-Type") != "" && !isHTMLContentType(res.Header.Get("Content-Type"))
-		if res.StatusCode >= 500 || nonHTML {
-			fbErr := fmt.Errorf("pbssr: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
-			s.handleError(w, req, fbErr)
-			return fbErr
-		}
+	if s.ShouldFallback(res) {
+		fbErr := fmt.Errorf("pbssr: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
+		s.handleError(w, req, fbErr)
+		return fbErr
 	}
 
 	preserveCacheControl := w.Header().Get("Cache-Control") != ""
@@ -410,19 +495,16 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clean := path.Clean(r.URL.Path)
-	relative := strings.TrimPrefix(clean, "/")
-	first, _, _ := strings.Cut(relative, "/")
-	if strings.EqualFold(first, "server") || first == "api" || first == "_" || first == ".vite" ||
-		(s.privateBundle != "" && (relative == s.privateBundle || relative == s.privateBundle+".map")) {
+	if s.IsPrivatePath(clean) {
 		http.NotFound(w, r)
 		return
 	}
 
-	if clean == "/index.html" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.files != nil {
-		if f, err := s.files.Open("index.html"); err == nil {
+	if clean == "/index.html" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.staticFS != nil {
+		if f, err := s.staticFS.Open("index.html"); err == nil {
 			defer f.Close()
 			if info, err := f.Stat(); err == nil && !info.IsDir() {
-				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("Cache-Control", s.StaticCacheControl("/index.html"))
 				if rs, ok := f.(io.ReadSeeker); ok {
 					http.ServeContent(w, r, "index.html", info.ModTime(), rs)
 				} else if data, err := io.ReadAll(f); err == nil {
@@ -437,19 +519,17 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.files != nil && relative != "" && fs.ValidPath(relative) {
-		if info, err := fs.Stat(s.files, relative); err == nil && !info.IsDir() {
+	relative := strings.TrimPrefix(clean, "/")
+	if s.staticFS != nil && relative != "" && fs.ValidPath(relative) {
+		if info, err := fs.Stat(s.staticFS, relative); err == nil && !info.IsDir() {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 				return
 			}
-			switch {
-			case clean == "/sw.js" || clean == "/manifest.webmanifest":
-				w.Header().Set("Cache-Control", "no-cache")
-			case strings.HasPrefix(clean, "/assets/"):
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if cc := s.StaticCacheControl(clean); cc != "" {
+				w.Header().Set("Cache-Control", cc)
 			}
-			http.ServeFileFS(w, r, s.files, relative)
+			http.ServeFileFS(w, r, s.staticFS, relative)
 			return
 		}
 	}

@@ -44,7 +44,11 @@ func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, 
 			templateRequired = true
 		} else {
 			bundlePath = filepath.Join(opts.dir, "server", "entry-server.cjs")
-			templatePath = filepath.Join(opts.dir, "index.html")
+			if _, sErr := os.Stat(filepath.Join(opts.dir, "client", "index.html")); sErr == nil {
+				templatePath = filepath.Join(opts.dir, "client", "index.html")
+			} else {
+				templatePath = filepath.Join(opts.dir, "index.html")
+			}
 		}
 	} else {
 		bundlePath = opts.bundle
@@ -58,6 +62,8 @@ func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, 
 			templatePath = filepath.Join(parentDir, filepath.FromSlash(manifest.Template))
 		} else if _, sErr := os.Stat(filepath.Join(bundleDir, "index.html")); sErr == nil {
 			templatePath = filepath.Join(bundleDir, "index.html")
+		} else if _, sErr := os.Stat(filepath.Join(parentDir, "client", "index.html")); sErr == nil {
+			templatePath = filepath.Join(parentDir, "client", "index.html")
 		} else if _, sErr := os.Stat(filepath.Join(parentDir, "index.html")); sErr == nil {
 			templatePath = filepath.Join(parentDir, "index.html")
 		}

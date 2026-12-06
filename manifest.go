@@ -15,6 +15,7 @@ type BuildManifest struct {
 	Entry      string `json:"entry"`
 	GlobalName string `json:"globalName"`
 	Template   string `json:"template"`
+	ClientDir  string `json:"clientDir,omitempty"`
 }
 
 // LoadBuildManifest reads and validates the versioned descriptor in a build FS.
@@ -35,6 +36,9 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 		if path != "" && (!fs.ValidPath(path) || path == ".") {
 			return nil, fmt.Errorf("pbssr: invalid build manifest path %q", path)
 		}
+	}
+	if manifest.ClientDir != "" && manifest.ClientDir != "." && !fs.ValidPath(manifest.ClientDir) {
+		return nil, fmt.Errorf("pbssr: invalid build manifest path %q", manifest.ClientDir)
 	}
 	if manifest.Entry == "" || manifest.Template == "" || manifest.GlobalName == "" {
 		return nil, fmt.Errorf("pbssr: incomplete build manifest")
