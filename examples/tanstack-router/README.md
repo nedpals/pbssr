@@ -70,7 +70,9 @@ SSR; a shell restores its cache before route loaders run.
   dehydration hooks. It uses code-defined routes to keep this example small.
 - `web/src/cache.ts` selects public note queries, adjusts query timestamps, and
   persists the browser cache. Mutation state is excluded.
-- `web/src/main.tsx` hydrates the complete document or mounts an empty shell.
+- `web/src/main.tsx` hydrates the complete document or renders the same document
+  layout from an empty shell. React replaces stale head metadata in the latter
+  case and preserves the existing scripts and stylesheets.
 
 The public note cache contains JSON data. Its router payload carries that state
 as a JSON string because Query's general `DehydratedState` type contains unknown

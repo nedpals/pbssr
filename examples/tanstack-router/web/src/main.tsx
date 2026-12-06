@@ -19,11 +19,7 @@ if (window.$_TSR) {
   if (location.pathname === "/index.html") history.replaceState(null, "", "/");
   const router = createAppRouter();
   restoreNotes(router.options.context.queryClient);
-  // A metadata-only response has head tags but no tree to hydrate.
-  document.head
-    .querySelectorAll('[data-pbssr-head], title, meta[name="description"]')
-    .forEach((tag) => tag.remove());
-  createRoot(document.getElementById("root")!).render(
+  createRoot(document).render(
     <StrictMode>
       <RouterProvider router={router} />
     </StrictMode>,

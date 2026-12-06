@@ -56,9 +56,18 @@ in the head and `<Scripts />` in the body. `HeadContent` supplies route metadata
 hydrateRoot(document, <RouterClient router={router} />);
 ```
 
-PBSSR's current `mountReact` helper targets an element by ID. Use React's native
-document hydration for this layout. The example keeps the document and empty-root
-mount paths explicit in [`main.tsx`](examples/tanstack-router/web/src/main.tsx).
+Use the same document layout for client rendering. After restoring cached data,
+an empty-shell response starts with:
+
+```tsx
+createRoot(document).render(<RouterProvider router={router} />);
+```
+
+React owns the head and body in both branches. During a fresh document mount,
+React replaces old metadata and retains existing scripts and stylesheets. The
+client entry needs no head selectors, tag removal, or HTML string replacement.
+[`main.tsx`](examples/tanstack-router/web/src/main.tsx) shows both paths. PBSSR's
+`mountReact` helper targets an element by ID and remains useful for fragment apps.
 
 ## Restore query data before rendering
 
@@ -116,12 +125,14 @@ The client chooses between these sequences:
 1. For an SSR document, `RouterClient` restores router and Query state before
    hydration. Browser storage effects run after the tree commits.
 2. For an empty shell, restore cached public queries before `RouterProvider`
-   starts its loaders. Remove the shell's route metadata before the client router
-   installs its own head tags.
+   starts its loaders, then render the full document with `createRoot(document)`.
 
-The metadata selectors belong to the application's head policy. The example
-owns title and description tags. RouteTwelve also owns canonical links, social
-metadata, and oEmbed discovery links.
+The root layout owns metadata in both cases. An element-only fallback mount
+would leave the previous document's metadata outside that tree, requiring a
+separate cleanup policy. Both the example and RouteTwelve render the complete
+document for fallback responses, including metadata-only pages. The regression
+check adds unfamiliar meta tags and a canonical link to a shell. It verifies that
+React replaces them while retaining the Vite stylesheet.
 
 The counter restores its saved value in a browser effect. Query persistence
 subscribes after mounting and returns an unsubscribe function for Strict Mode's

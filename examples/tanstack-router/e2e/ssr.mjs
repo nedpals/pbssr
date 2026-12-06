@@ -146,6 +146,12 @@ async function main() {
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+      // Old page metadata must disappear even when it is not in a selector allowlist.
+      await page.route(`${baseUrl}/notes/1?headOnly=1`, async (route) => {
+        const response = await route.fetch();
+        const html = await response.text();
+        await route.fulfill({ response, body: html.replace('</head>', '<meta data-stale-head name="previous-page" content="old"><meta data-stale-head property="og:title" content="Old page"><link data-stale-head rel="canonical" href="https://old.example/"></head>') });
+      });
       const response = await page.goto(`${baseUrl}/notes/1?headOnly=1`, { waitUntil: 'networkidle' });
       const metadataHtml = await response.text();
       assert.ok(metadataHtml.includes('<div id="root"></div>'));
@@ -153,6 +159,7 @@ async function main() {
       await page.getByRole('heading', { name: 'Walk to the river', exact: true }).waitFor();
       assert.equal(await page.locator('head title').count(), 1);
       assert.equal(await page.locator('head meta[name="description"]').count(), 1);
+      assert.equal(await page.locator('head [data-stale-head]').count(), 0, 'A shell mount must replace stale head metadata without a manual selector list');
       await page.waitForFunction(() => Boolean(localStorage.getItem('pbssr.notes.v1')));
       const shellResponse = await fetch(`${baseUrl}/index.html`);
       const shell = await shellResponse.text();
@@ -164,6 +171,8 @@ async function main() {
       await page.goto(`${baseUrl}/notes/1`, { waitUntil: 'networkidle' });
       await page.getByRole('heading', { name: 'Walk to the river', exact: true }).waitFor();
       assert.equal(await page.title(), 'Walk to the river | PBSSR');
+      assert.equal(await page.locator('head meta[name="robots"]').count(), 0, 'The bare shell noindex metadata must be replaced');
+      assert.match(await page.locator('main').evaluate((el) => getComputedStyle(el).maxWidth), /640px/, 'React must retain the Vite stylesheet when mounting the document');
       assert.deepEqual(errors, [], 'The cached note should load without making a blocked API request');
       console.log('PASS: metadata-only mount and cached shell mount with API access blocked');
     } finally { await fallback.close(); }

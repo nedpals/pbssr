@@ -30,7 +30,6 @@ interface Note {
 interface Runtime {
   assets: TemplateAssets;
   now: number;
-  document: boolean;
 }
 interface RouterContext {
   queryClient: QueryClient;
@@ -139,18 +138,11 @@ export function SiteDocument({
 
 function RootShell({ children }: { children: ReactNode }) {
   const { runtime } = useRouter().options.context;
-  if (runtime.document)
-    return (
-      <SiteDocument assets={runtime.assets}>
-        {children}
-        <Scripts />
-      </SiteDocument>
-    );
   return (
-    <>
-      <HeadContent />
+    <SiteDocument assets={runtime.assets}>
       {children}
-    </>
+      <Scripts />
+    </SiteDocument>
   );
 }
 
@@ -259,7 +251,6 @@ export function createAppRouter(
     assets?: TemplateAssets;
     now?: number;
     isServer?: boolean;
-    document?: boolean;
   } = {},
 ) {
   const queryClient = new QueryClient({
@@ -270,7 +261,6 @@ export function createAppRouter(
   const runtime: Runtime = {
     assets: options.assets ?? emptyAssets(),
     now: options.now ?? Date.now(),
-    document: options.document ?? false,
   };
   return createRouter({
     routeTree,
@@ -284,7 +274,6 @@ export function createAppRouter(
     hydrate: (data: Bootstrap) => {
       runtime.assets = data.assets;
       runtime.now = data.now;
-      runtime.document = true;
       hydrate(
         queryClient,
         rebaseTimestamps(JSON.parse(data.queries) as DehydratedState, data.now),

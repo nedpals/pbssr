@@ -18,7 +18,7 @@ export default async function fetch(
     return await createRequestHandler({
       request,
       createRouter: () =>
-        (router = createAppRouter({ assets, isServer: true, document: true })),
+        (router = createAppRouter({ assets, isServer: true })),
     })(
       new URL(request.url).searchParams.has("headOnly")
         ? ({ router, responseHeaders }) =>
