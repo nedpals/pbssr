@@ -3,6 +3,7 @@ package pbssr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -23,6 +24,9 @@ type HandlerOptions struct {
 	// Fallback handles failures before response headers are sent. When nil,
 	// failures produce a generic HTTP error without exposing JavaScript stacks.
 	Fallback func(http.ResponseWriter, *http.Request, error)
+	// FallbackOn5xx invokes OnError and Fallback when the buffered SSR response
+	// status code is >= 500.
+	FallbackOn5xx bool
 }
 
 // Handler serves the bundle's fetch entry. Mount APIs and static assets separately
@@ -92,6 +96,10 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			return
 		}
 		defer res.Body.Close()
+		if opts.FallbackOn5xx && res.StatusCode >= http.StatusInternalServerError {
+			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false)
+			return
+		}
 		copyResponseHeaders(w.Header(), res.Header)
 		w.WriteHeader(res.StatusCode)
 		if req.Method != http.MethodHead {

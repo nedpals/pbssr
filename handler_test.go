@@ -85,3 +85,57 @@ func TestHandlerUsesResponseCache(t *testing.T) {
 		t.Fatal(cache.Stats())
 	}
 }
+
+func TestHandlerFallbackOn5xx(t *testing.T) {
+	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__={fetch(req){
+		const path = new URL(req.url).pathname;
+		if (path === '/boom') return new Response('upstream boom', {status: 500});
+		if (path === '/missing') return new Response('not found', {status: 404});
+		return new Response('ok', {status: 200});
+	}};`)})
+	defer r.Close()
+
+	// FallbackOn5xx: true triggers OnError + Fallback on 500, passes through 404 and 200.
+	var onErrCount int
+	var fallbackCount int
+	hTrue := Handler(r, HandlerOptions{
+		FallbackOn5xx: true,
+		OnError:       func(*http.Request, error) { onErrCount++ },
+		Fallback: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			fallbackCount++
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, "fallback-shell")
+		},
+	})
+
+	for _, tc := range []struct {
+		path   string
+		status int
+		body   string
+	}{
+		{"/boom", 503, "fallback-shell"},
+		{"/missing", 404, "not found"},
+		{"/ok", 200, "ok"},
+	} {
+		w := httptest.NewRecorder()
+		hTrue.ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		if w.Code != tc.status || w.Body.String() != tc.body {
+			t.Fatalf("FallbackOn5xx=true %s: got %d %q, want %d %q", tc.path, w.Code, w.Body.String(), tc.status, tc.body)
+		}
+	}
+	if onErrCount != 1 || fallbackCount != 1 {
+		t.Fatalf("expected 1 OnError and 1 Fallback call, got onErr=%d fallback=%d", onErrCount, fallbackCount)
+	}
+
+	// FallbackOn5xx: false (default) passes 500 through without invoking OnError or Fallback.
+	onErrCount, fallbackCount = 0, 0
+	hFalse := Handler(r, HandlerOptions{
+		OnError:  func(*http.Request, error) { onErrCount++ },
+		Fallback: func(w http.ResponseWriter, _ *http.Request, _ error) { fallbackCount++ },
+	})
+	w := httptest.NewRecorder()
+	hFalse.ServeHTTP(w, httptest.NewRequest("GET", "/boom", nil))
+	if w.Code != 500 || w.Body.String() != "upstream boom" || onErrCount != 0 || fallbackCount != 0 {
+		t.Fatalf("FallbackOn5xx=false: got %d %q (onErr=%d fallback=%d)", w.Code, w.Body.String(), onErrCount, fallbackCount)
+	}
+}

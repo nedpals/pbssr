@@ -232,9 +232,10 @@ Mount SSR on one prefix alongside existing `net/http` handlers:
 
 ```go
 mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
-	Origin: "https://example.com",
-	Cache:  cache,
-	Stream: false, // set true to stream ReadableStream chunks incrementally (bypasses Cache)
+	Origin:        "https://example.com",
+	Cache:         cache,
+	Stream:        false, // set true to stream ReadableStream chunks incrementally (bypasses Cache)
+	FallbackOn5xx: true,  // set true to invoke OnError and Fallback on buffered 5xx responses
 	Options: func(req *http.Request) (pbssr.FetchOptions, error) {
 		return pbssr.FetchOptions{Context: map[string]any{"template": tpl}}, nil
 	},
@@ -243,6 +244,8 @@ mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
 	},
 }))
 ```
+
+Set `FallbackOn5xx: true` in buffered mode when you want 5xx SSR responses to route through `OnError` and `Fallback` instead of passing through directly.
 
 ## Caching and singleflight
 
