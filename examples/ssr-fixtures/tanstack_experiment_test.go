@@ -107,6 +107,12 @@ func TestTanStackRouterInGoja(t *testing.T) {
 	if !strings.Contains(body, `$_TSR.router=`) || !strings.Contains(body, `"from-go-api"`) {
 		t.Fatalf("expected dehydrated router state in body, got:\n%s", body)
 	}
+	if !strings.Contains(body, "queryClientState") {
+		t.Fatalf("expected dehydrated queryClientState in $_TSR.router, got:\n%s", body)
+	}
+
+	// 1b. Verify real browser hydration via JSDOM + React 19 hydrateRoot + <RouterClient />.
+	verifyTanStackJSDOMHydration(t, body)
 
 	// 2. Explicit redirect route (/old -> /).
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1/old", nil)
@@ -148,5 +154,174 @@ func TestTanStackRouterInGoja(t *testing.T) {
 	}
 	if !strings.Contains(mBody, "404 Not Found") {
 		t.Fatalf("expected 404 Not Found component in body, got:\n%s", mBody)
+	}
+}
+
+func verifyTanStackJSDOMHydration(t *testing.T, ssrHTML string) {
+	t.Helper()
+
+	placeAppModules := filepath.Join("..", "..", "..", "place-app", "web", "node_modules")
+	if _, err := os.Stat(filepath.Join(placeAppModules, "jsdom")); err != nil {
+		t.Skip("jsdom not installed in place-app/web/node_modules")
+	}
+
+	absPlaceAppModules, err := filepath.Abs(placeAppModules)
+	if err != nil {
+		t.Fatalf("abs placeAppModules: %v", err)
+	}
+
+	clientBundlePath := filepath.Join(t.TempDir(), "tanstack-client.cjs")
+	buildScript := `
+const esbuild = require('./node_modules/esbuild');
+const stubNodeStream = {
+  name: 'stub-node-stream',
+  setup(build) {
+    build.onResolve({ filter: /^node:stream$/ }, (args) => ({
+      path: args.path,
+      namespace: 'stub-node-stream',
+    }));
+    build.onLoad({ filter: /.*/, namespace: 'stub-node-stream' }, () => ({
+      contents: 'export const Readable = {}; export const PassThrough = {};',
+      loader: 'js',
+    }));
+  },
+};
+esbuild.build({
+  stdin: {
+    contents: [
+      "import React from 'react';",
+      "import { hydrateRoot } from 'react-dom/client';",
+      "import { RouterClient } from '@tanstack/react-router/ssr/client';",
+      "import { createAppRouter } from './src/tanstack-app';",
+      "const router = createAppRouter();",
+      "const hydrationErrors = [];",
+      "window.__PB_HYDRATION__ = { router, errors: hydrationErrors };",
+      "hydrateRoot(document, React.createElement(RouterClient, { router }), {",
+      "  onRecoverableError(error) {",
+      "    hydrationErrors.push(error instanceof Error ? (error.stack || error.message) : String(error));",
+      "  },",
+      "});",
+    ].join('\n'),
+    resolveDir: process.cwd(),
+    loader: 'tsx',
+  },
+  outfile: process.argv[1],
+  bundle: true,
+  format: 'iife',
+  target: 'es2020',
+  platform: 'browser',
+  conditions: ['browser', 'module', 'import', 'default'],
+  nodePaths: [process.argv[2]],
+  define: { 'process.env.NODE_ENV': '"production"' },
+  plugins: [
+    stubNodeStream,
+    {
+      name: 'single-react',
+      setup(build) {
+        build.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, (args) => {
+          if (args.pluginData && args.pluginData.singleReact) return null;
+          return build.resolve(args.path, {
+            resolveDir: process.argv[2],
+            kind: args.kind,
+            pluginData: { singleReact: true },
+          });
+        });
+      },
+    },
+  ],
+}).catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+	buildCmd := exec.Command("node", "-e", buildScript, clientBundlePath, absPlaceAppModules)
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to bundle tanstack client hydration entry: %v\n%s", err, string(out))
+	}
+
+	htmlPath := filepath.Join(t.TempDir(), "ssr.html")
+	if err := os.WriteFile(htmlPath, []byte(ssrHTML), 0o600); err != nil {
+		t.Fatalf("write ssr.html: %v", err)
+	}
+
+	jsdomScript := `
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require(path.join(process.argv[3], 'jsdom'));
+
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const clientBundle = fs.readFileSync(process.argv[2], 'utf8');
+
+const dom = new JSDOM(html, {
+  url: 'http://127.0.0.1/',
+  runScripts: 'dangerously',
+});
+
+const fetchCalls = [];
+dom.window.fetch = async (input) => {
+  const url = typeof input === 'string' ? input : input.url;
+  fetchCalls.push(url);
+  throw new Error('Unexpected fetch during hydration: ' + url);
+};
+if (!dom.window.TextEncoder) dom.window.TextEncoder = globalThis.TextEncoder;
+if (!dom.window.TextDecoder) dom.window.TextDecoder = globalThis.TextDecoder;
+if (!dom.window.MessageChannel) dom.window.MessageChannel = globalThis.MessageChannel;
+if (!dom.window.structuredClone) dom.window.structuredClone = globalThis.structuredClone;
+dom.window.scrollTo = () => {};
+
+async function main() {
+  if (!dom.window.$_TSR || !dom.window.$_TSR.router) {
+    throw new Error('$_TSR.router was not initialized by SSR inline scripts');
+  }
+  dom.window.eval(clientBundle);
+
+  // Wait for RouterClient hydrationPromise ($_TSR.h() deletes $_TSR) and React 19 hydrateRoot commit.
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    const h = dom.window.__PB_HYDRATION__;
+    const qc = h?.router?.options?.context?.queryClient;
+    const cached = qc?.getQueryData(['hello']);
+    const h1 = dom.window.document.querySelector('h1');
+    if (!dom.window.$_TSR && cached && cached.message === 'from-go-api' && h1 && h1.textContent.includes('from-go-api')) {
+      // Give React one extra macrotask turn to surface any recoverable hydration errors.
+      await new Promise((r) => setTimeout(r, 50));
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  const h = dom.window.__PB_HYDRATION__;
+  if (!h) throw new Error('__PB_HYDRATION__ missing');
+  if (dom.window.$_TSR) {
+    throw new Error('$_TSR was not cleaned up; RouterClient hydration did not finish');
+  }
+  if (h.errors.length > 0) {
+    throw new Error('Hydration errors detected:\n' + h.errors.join('\n---\n'));
+  }
+  if (fetchCalls.length > 0) {
+    throw new Error('Unexpected duplicate fetch calls during hydration: ' + JSON.stringify(fetchCalls));
+  }
+  const qc = h.router.options.context.queryClient;
+  const cached = qc.getQueryData(['hello']);
+  if (!cached || cached.message !== 'from-go-api') {
+    throw new Error('Query cache not restored from $_TSR.router: ' + JSON.stringify(cached));
+  }
+  const h1 = dom.window.document.querySelector('h1');
+  if (!h1 || !h1.textContent.includes('from-go-api')) {
+    throw new Error('Hydrated DOM missing from-go-api: ' + (h1 ? h1.textContent : 'no h1'));
+  }
+  qc.clear();
+  dom.window.close();
+  process.exit(0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+	runCmd := exec.Command("node", "-e", jsdomScript, htmlPath, clientBundlePath, absPlaceAppModules)
+	if out, err := runCmd.CombinedOutput(); err != nil {
+		t.Fatalf("JSDOM hydration verification failed: %v\n%s", err, string(out))
 	}
 }

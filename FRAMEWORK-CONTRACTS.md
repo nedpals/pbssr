@@ -153,9 +153,34 @@ inside real Goja (`pbssr.Renderer.Fetch` and `pbssr-check`) using `esbuild`
      `PassThrough`/`Readable` fallback branch.
 - **Framework-owned `fetch` handler status:** A framework-owned
   `fetch(request) -> Response` handler using `@tanstack/react-router/ssr/server`
-  executes in PBSSR **only** when the bundler stubs `node:stream`. Browser
-  hydration of `$_TSR.router` and full TanStack Start compatibility were not
-  tested and remain unverified.
+  executes in PBSSR **only** when the bundler stubs `node:stream`. Full TanStack
+  Start compatibility was not tested and remains unverified.
+- **TanStack Query `dehydrate`/`hydrate` and `<RouterClient />` hydration (verified 2026-12-06):**
+  Extended `examples/ssr-fixtures/src/tanstack-app.tsx` and
+  `examples/ssr-fixtures/tanstack_experiment_test.go` with
+  `@tanstack/react-query@5.104.1` and `@tanstack/react-router/ssr/client`
+  (`RouterClient`) against JSDOM `30.1.2` and React `19.3.0`:
+  1. **Goja SSR with Query:** `createRootRouteWithContext` passes `queryClient`
+     (`staleTime: 60_000`) in router context, `Wrap` provides
+     `QueryClientProvider`, and router `dehydrate`/`hydrate` options serialize
+     `queryClientState` into `$_TSR.router`. The home route loader prefetches
+     via `queryClient.ensureQueryData` (hitting Go's `Handler` at `/api/hello`)
+     and `useSuspenseQuery` renders the data into SSR HTML while keeping
+     `/old`, `/search?q=bad`, head tags, and `/missing` checks passing.
+  2. **JSDOM `<RouterClient />` hydration:** Feeding the Goja-rendered HTML into
+     JSDOM (`runScripts: 'dangerously'`) executes the inline `$_TSR` bootstrap
+     scripts. `hydrateRoot(document, <RouterClient router={router} />)`
+     restores the `['hello']` Query cache from `$_TSR.router.dehydratedData`,
+     keeps `Home: from-go-api` in the DOM, finishes with `$_TSR.h()` cleaning
+     up `window.$_TSR`, records zero `onRecoverableError` calls, and issues
+     zero duplicate `/api/hello` fetches.
+  3. **Observed caveats:** `QueryClient` needs a positive `staleTime` so
+     `useSuspenseQuery` does not refetch immediately on mount. `RouterClient`
+     calls `window.scrollTo()` during hydration (unimplemented in JSDOM unless
+     stubbed) and deletes `window.$_TSR` on completion. Bundling must also
+     deduplicate `react` and `react-dom` to a single version; mismatched copies
+     (`19.3.0` vs `19.3.1`) leave React's `use()` dispatcher `null` inside
+     `RouterClient`'s `<Await>`.
 - **Place App `_serverResult` check:** Inspected `@tanstack/router-core@1.171.39`
   (`load-server.js`, `router.d.ts`, `stores.js`, `createRequestHandler.js`).
   `router.state.redirect` does not exist; when `isServer` is `true`,

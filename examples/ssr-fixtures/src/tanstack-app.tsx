@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  createRootRoute,
+  createRootRouteWithContext,
   createRoute,
   createRouter,
   HeadContent,
@@ -13,8 +13,17 @@ import {
   createRequestHandler,
   defaultRenderHandler,
 } from '@tanstack/react-router/ssr/server';
+import {
+  QueryClient,
+  QueryClientProvider,
+  dehydrate,
+  hydrate,
+  queryOptions,
+  useSuspenseQuery,
+  type DehydratedState,
+} from '@tanstack/react-query';
 
-const rootRoute = createRootRoute({
+const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
     meta: [{ title: 'TanStack Goja Test' }],
   }),
@@ -34,21 +43,26 @@ const rootRoute = createRootRoute({
   notFoundComponent: () => <div>404 Not Found</div>,
 });
 
-const indexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/',
-  loader: async () => {
+const helloQueryOptions = queryOptions({
+  queryKey: ['hello'],
+  queryFn: async () => {
     const res = await fetch('/api/hello');
     if (!res.ok) {
       throw new Error(`API error: ${res.status}`);
     }
     return (await res.json()) as { message: string };
   },
+});
+
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/',
+  loader: ({ context }) => context.queryClient.ensureQueryData(helloQueryOptions),
   head: () => ({
     meta: [{ title: 'Home - TanStack Goja' }],
   }),
   component: function Home() {
-    const data = indexRoute.useLoaderData();
+    const { data } = useSuspenseQuery(helloQueryOptions);
     return <h1>Home: {data.message}</h1>;
   },
 });
@@ -83,10 +97,28 @@ const missingRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([indexRoute, searchRoute, redirectRoute, missingRoute]);
 
-function createAppRouter() {
+export function createAppRouter() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 60_000,
+      },
+    },
+  });
+
   return createRouter({
     routeTree,
+    context: { queryClient },
     defaultPreload: 'intent',
+    dehydrate: () => ({
+      queryClientState: dehydrate(queryClient),
+    }),
+    hydrate: (dehydrated: { queryClientState: DehydratedState }) => {
+      hydrate(queryClient, dehydrated.queryClientState);
+    },
+    Wrap: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
   });
 }
 
