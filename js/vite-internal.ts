@@ -123,12 +123,14 @@ export function resolveEntryPath(root: string, entry?: string): string {
   if (resolved) return resolved;
 
   if (entry !== undefined) {
-    throw new Error(`pb-ssr: server entry is missing: ${path.resolve(root, entry)}`);
+    throw new Error(
+      `pb-ssr: server entry is missing: ${path.resolve(root, entry)}. Create it exporting a default fetch(request, context) handler, or update pbssr({ entry: '...' }) in your Vite config.`,
+    );
   }
 
   const fallbackAbs = path.resolve(root, DEFAULT_ENTRY_CANDIDATES[0]);
   throw new Error(
-    `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')})`,
+    `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting a default fetch(request, context) handler, or set pbssr({ entry: '...' }) in your Vite config.`,
   );
 }
 

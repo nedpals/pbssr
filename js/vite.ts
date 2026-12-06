@@ -242,6 +242,9 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
             const mod = await server.ssrLoadModule(entryAbs);
             const handler = extractFetchHandler(mod);
             if (!handler) {
+              server.config.logger.warn(
+                `[pb-ssr] SSR entry ${path.relative(server.config.root, entryAbs)} does not export a Fetch handler (expected a default function, default.fetch, or named fetch export). Falling back to client-only HTML.`,
+              );
               return next();
             }
 
@@ -258,6 +261,9 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
               () => handler(request, context),
             );
             if (!(response instanceof Response)) {
+              server.config.logger.warn(
+                `[pb-ssr] SSR entry ${path.relative(server.config.root, entryAbs)} returned ${response === null ? 'null' : typeof response} instead of a Response. Falling back to client-only HTML.`,
+              );
               return next();
             }
 

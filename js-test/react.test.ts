@@ -2,7 +2,7 @@
 import { act, createElement, StrictMode, Suspense, use, useEffect, useId, useState } from 'react';
 import { renderToString } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountReact } from '../js/react.js';
 import { createRequestHandler, renderDocument } from '../js/server.js';
 
@@ -180,4 +180,185 @@ it('streams React Suspense into Vite index.html via renderReactPageStream and cr
   expect(html).toContain('hello from suspense');
   expect(html).toContain('<script id="__PB_SSR_DATA__" type="application/json">{"ready":true}</script>');
   expect(html.endsWith('</body></html>')).toBe(true);
+});
+
+describe('mountReact factory input', () => {
+  it('hydrates stateless markup without a bootstrap script', async () => {
+    function App({ label }: { label: string }) {
+      return createElement('button', null, label);
+    }
+    document.body.innerHTML = '<div id="root">' + renderToString(createElement(App, { label: 'stateless' })) + '</div>';
+    const original = document.querySelector('button');
+    const factory = vi.fn((bootstrap: unknown) => {
+      expect(bootstrap).toBeUndefined();
+      return createElement(App, { label: 'stateless' });
+    });
+    const onMounted = vi.fn();
+    await act(async () => {
+      mounted = await mountReact(factory, { onMounted });
+    });
+    expect(factory).toHaveBeenCalledOnce();
+    expect(document.querySelector('button')).toBe(original);
+    expect(onMounted).toHaveBeenCalledWith({ hydrated: true });
+  });
+
+  it('passes validated bootstrap to factory after prepare resolves without mutable module state', async () => {
+    type State = { count: number };
+    const order: string[] = [];
+    function Counter({ initialCount }: { initialCount: number }) {
+      const [count, setCount] = useState(initialCount);
+      return createElement('button', { onClick: () => setCount(count + 1) }, String(count));
+    }
+    const response = renderDocument('<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>', {
+      html: renderToString(createElement(Counter, { initialCount: 5 })),
+      bootstrap: { count: 5 },
+    });
+    const parsed = new DOMParser().parseFromString(await response.text(), 'text/html');
+    document.body.innerHTML = parsed.body.innerHTML;
+    const original = document.querySelector('button');
+    const errors = vi.fn();
+
+    await act(async () => {
+      mounted = await mountReact<State>(
+        (bootstrap) => {
+          order.push(`factory:${bootstrap?.count ?? 'none'}`);
+          return createElement(Counter, { initialCount: bootstrap?.count ?? 0 });
+        },
+        {
+          parse: (raw) => JSON.parse(raw) as State,
+          prepare: async (state) => {
+            order.push(`prepare:${state?.count ?? 'none'}`);
+          },
+          reactOptions: { onRecoverableError: errors },
+        },
+      );
+    });
+
+    expect(order).toEqual(['prepare:5', 'factory:5']);
+    expect(document.querySelector('button')).toBe(original);
+    expect(errors).not.toHaveBeenCalled();
+    await act(async () => document.querySelector('button')!.click());
+    expect(document.querySelector('button')?.textContent).toBe('6');
+  });
+
+  it('falls back to client render with app(undefined) when bootstrap is missing or invalid', async () => {
+    type State = { label: string };
+    function App({ label }: { label: string }) {
+      return createElement('p', null, label);
+    }
+
+    // Invalid JSON bootstrap
+    document.body.innerHTML =
+      '<div id="root"><p>stale</p></div><script id="__PB_SSR_DATA__" type="application/json">{invalid</script>';
+    const onMountedInvalid = vi.fn();
+    await act(async () => {
+      mounted = await mountReact<State>(
+        (bootstrap) => createElement(App, { label: bootstrap?.label ?? 'fallback-invalid' }),
+        {
+          parse: (raw) => JSON.parse(raw) as State,
+          onMounted: onMountedInvalid,
+        },
+      );
+    });
+    expect(document.querySelector('p')?.textContent).toBe('fallback-invalid');
+    expect(onMountedInvalid).toHaveBeenCalledWith({ hydrated: false });
+
+    // Missing bootstrap when parse is provided
+    await act(async () => { mounted?.unmount(); mounted = undefined; });
+    document.body.innerHTML = '<div id="root"><p>stale</p></div>';
+    const onMountedMissing = vi.fn();
+    await act(async () => {
+      mounted = await mountReact<State>(
+        (bootstrap) => createElement(App, { label: bootstrap?.label ?? 'fallback-missing' }),
+        {
+          parse: (raw) => JSON.parse(raw) as State,
+          onMounted: onMountedMissing,
+        },
+      );
+    });
+    expect(document.querySelector('p')?.textContent).toBe('fallback-missing');
+    expect(onMountedMissing).toHaveBeenCalledWith({ hydrated: false });
+  });
+
+  it('renders client-only shell with app(undefined) when root div is empty', async () => {
+    document.body.innerHTML = '<div id="root"></div>';
+    const factory = vi.fn((bootstrap: { name: string } | undefined) =>
+      createElement('p', null, bootstrap ? bootstrap.name : 'client-only'),
+    );
+    const onMounted = vi.fn();
+    await act(async () => {
+      mounted = await mountReact(factory, { onMounted });
+    });
+    expect(factory).toHaveBeenCalledWith(undefined);
+    expect(document.querySelector('p')?.textContent).toBe('client-only');
+    expect(onMounted).toHaveBeenCalledWith({ hydrated: false });
+  });
+
+  it('preserves StrictMode root, useId parity, and fires onMounted once under StrictMode', async () => {
+    let setups = 0;
+    function App({ tag }: { tag: string }) {
+      const id = useId();
+      useEffect(() => { setups++; }, []);
+      return createElement('label', { htmlFor: id, 'data-tag': tag }, createElement('input', { id }));
+    }
+    const serverTree = createElement(StrictMode, null, createElement(App, { tag: 'ok' }));
+    document.body.innerHTML =
+      '<div id="root">' + renderToString(serverTree) + '</div>' +
+      '<script id="__PB_SSR_DATA__" type="application/json">{"tag":"ok"}</script>';
+    const serverId = document.querySelector('input')!.id;
+    const errors = vi.fn();
+    const onMounted = vi.fn();
+
+    await act(async () => {
+      mounted = await mountReact<{ tag: string }>(
+        (bootstrap) => createElement(StrictMode, null, createElement(App, { tag: bootstrap?.tag ?? 'fallback' })),
+        {
+          parse: (raw) => JSON.parse(raw) as { tag: string },
+          onMounted,
+          reactOptions: { onRecoverableError: errors },
+        },
+      );
+    });
+
+    expect(document.querySelector('input')!.id).toBe(serverId);
+    expect(errors).not.toHaveBeenCalled();
+    expect(onMounted).toHaveBeenCalledTimes(1);
+    expect(onMounted).toHaveBeenCalledWith({ hydrated: true });
+    expect(setups).toBe(2);
+    const rootFiber = (mounted as unknown as { _internalRoot?: { current?: { child?: { elementType?: unknown } } } })._internalRoot?.current;
+    expect(rootFiber?.child?.elementType).toBe(StrictMode);
+  });
+
+  it('rejects without calling factory, mounting, or removing [data-pbssr-head] tags when prepare fails', async () => {
+    document.head.innerHTML = '<title data-pbssr-head>Keep me</title>';
+    document.body.innerHTML = '<div id="root"><p>server</p></div>';
+    const factory = vi.fn(() => createElement('p', null, 'client'));
+    const onMounted = vi.fn();
+
+    await expect(
+      mountReact(factory, {
+        prepare: async () => { throw new Error('prepare failed'); },
+        onMounted,
+      }),
+    ).rejects.toThrow('prepare failed');
+
+    expect(factory).not.toHaveBeenCalled();
+    expect(onMounted).not.toHaveBeenCalled();
+    expect(document.head.querySelector('[data-pbssr-head]')?.textContent).toBe('Keep me');
+    expect(document.querySelector('p')?.textContent).toBe('server');
+  });
+
+  it('forwards hydration errors to reactOptions.onRecoverableError', async () => {
+    document.body.innerHTML = '<div id="root"><span>server-mismatch</span></div>';
+    const onRecoverableError = vi.fn();
+
+    await act(async () => {
+      mounted = await mountReact(
+        () => createElement('div', null, 'client-mismatch'),
+        { reactOptions: { onRecoverableError } },
+      );
+    });
+
+    expect(onRecoverableError).toHaveBeenCalled();
+  });
 });

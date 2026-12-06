@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { build, createServer, type Plugin } from 'vite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { build, createLogger, createServer, type Plugin } from 'vite';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import pbssrDefault, { pbssr } from '../js/vite.js';
 import {
   createClientStubPlugin,
@@ -89,7 +89,10 @@ describe('resolveEntryPath', () => {
   it('throws a clear error when explicit or default entry is missing', () => {
     const root = makeTempDir();
     expect(() => resolveEntryPath(root)).toThrow(/server entry is missing/);
+    expect(() => resolveEntryPath(root)).toThrow(/fetch\(request, context\)/);
+    expect(() => resolveEntryPath(root)).toThrow(/pbssr\(\{ entry: '\.\.\.' \}\)/);
     expect(() => resolveEntryPath(root, 'src/custom-ssr.ts')).toThrow(/custom-ssr\.ts/);
+    expect(() => resolveEntryPath(root, 'src/custom-ssr.ts')).toThrow(/pbssr\(\{ entry: '\.\.\.' \}\)/);
   });
 });
 
@@ -410,6 +413,59 @@ export function fetch(req: { url: string }) {
       expect(html).toContain('<p>cookie=pb_auth=secret123:req-42</p>');
     } finally {
       await server.close();
+    }
+  }, 120_000);
+
+  it('warns with actionable diagnostics when dev SSR entry lacks a handler or returns a non-Response', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<!doctype html><html><head><title>App</title></head><body><div id="root"><!--ssr-outlet--></div></body></html>',
+    );
+
+    // 1. Entry exists without a valid fetch export.
+    fs.writeFileSync(path.join(root, 'src/entry-server.ts'), 'export const notAHandler = 123;\n');
+    const logger1 = createLogger('warn', { allowClearScreen: false });
+    const warn1 = vi.spyOn(logger1, 'warn').mockImplementation(() => {});
+    const server1 = await createServer({
+      configFile: false,
+      root,
+      customLogger: logger1,
+      server: { host: '127.0.0.1', port: 0 },
+      plugins: [pbssr()],
+    });
+    await server1.listen();
+    try {
+      const base = server1.resolvedUrls!.local[0]!.replace(/\/$/, '');
+      const res = await fetch(`${base}/`, { headers: { accept: 'text/html' } });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain('<!--ssr-outlet-->');
+      expect(warn1).toHaveBeenCalledWith(expect.stringMatching(/default function.*default\.fetch.*named fetch/));
+    } finally {
+      await server1.close();
+    }
+
+    // 2. Entry exports a handler that returns a non-Response value.
+    fs.writeFileSync(path.join(root, 'src/entry-server.ts'), 'export default () => "not a response";\n');
+    const logger2 = createLogger('warn', { allowClearScreen: false });
+    const warn2 = vi.spyOn(logger2, 'warn').mockImplementation(() => {});
+    const server2 = await createServer({
+      configFile: false,
+      root,
+      customLogger: logger2,
+      server: { host: '127.0.0.1', port: 0 },
+      plugins: [pbssr()],
+    });
+    await server2.listen();
+    try {
+      const base = server2.resolvedUrls!.local[0]!.replace(/\/$/, '');
+      const res = await fetch(`${base}/`, { headers: { accept: 'text/html' } });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain('<!--ssr-outlet-->');
+      expect(warn2).toHaveBeenCalledWith(expect.stringMatching(/instead of a Response/));
+    } finally {
+      await server2.close();
     }
   }, 120_000);
 });

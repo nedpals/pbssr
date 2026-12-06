@@ -16,24 +16,27 @@ function Commit({ children, onMounted }: { children: ReactNode; onMounted: () =>
   return createElement(Fragment, null, children);
 }
 
+export type ReactAppInput<T = unknown> = ReactNode | ((bootstrap: T | undefined) => ReactNode);
+
 /** Hydrate SSR markup or render a fresh app after application preparation completes. */
-export function mountReact<T = unknown>(app: ReactNode, options: MountReactOptions<T> = {}): Promise<Root> {
-  const tree = (hydrated: boolean) => {
-    if (!options.onMounted) return app;
+export function mountReact<T = unknown>(app: ReactAppInput<T>, options: MountReactOptions<T> = {}): Promise<Root> {
+  const resolveTree = (hydrated: boolean, bootstrap: T | undefined): ReactNode => {
+    const node = typeof app === 'function' ? app(bootstrap) : app;
+    if (!options.onMounted) return node;
     const onMounted = () => options.onMounted?.({ hydrated });
     // Keep StrictMode at the root: moving it below our effect observer changes
     // React's initial effect replay semantics. Single-child wrappers preserve useId.
-    if (isValidElement<{ children?: ReactNode }>(app) && app.type === StrictMode) {
-      return cloneElement(app, undefined, createElement(Commit, { onMounted, children: app.props.children }));
+    if (isValidElement<{ children?: ReactNode }>(node) && node.type === StrictMode) {
+      return cloneElement(node, undefined, createElement(Commit, { onMounted, children: node.props.children }));
     }
-    return createElement(Commit, { onMounted, children: app });
+    return createElement(Commit, { onMounted, children: node });
   };
   return mountDocument({
     ...options,
-    hydrate: (root) => hydrateRoot(root, tree(true), options.reactOptions),
+    hydrate: (root, bootstrap) => hydrateRoot(root, resolveTree(true, bootstrap), options.reactOptions),
     render: (element) => {
       const root = createRoot(element, options.reactOptions);
-      root.render(tree(false));
+      root.render(resolveTree(false, undefined));
       return root;
     },
   });

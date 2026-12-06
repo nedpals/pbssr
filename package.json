@@ -2,7 +2,28 @@
   "name": "pbssr",
   "version": "0.1.0",
   "license": "MIT",
+  "author": "Ned Palacios",
   "description": "Go-hosted SSR: Vite builds, Fetch handlers, documents, and optional framework hydration",
+  "keywords": [
+    "ssr",
+    "goja",
+    "pocketbase",
+    "golang",
+    "vite",
+    "react"
+  ],
+  "homepage": "https://github.com/nedpals/pbssr#readme",
+  "bugs": {
+    "url": "https://github.com/nedpals/pbssr/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nedpals/pbssr.git"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
   "files": [
     "dist"
