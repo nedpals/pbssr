@@ -32,7 +32,7 @@ func TestTanStackRouter(t *testing.T) {
 		status       int
 		want, absent []string
 	}{
-		{"/", 200, []string{"<!DOCTYPE html><html", "<title>Field notes | PBSSR</title>", "Walk to the river", "Market shortcut", "$_TSR.router=", "queryHash", "/assets/"}, []string{"data-pbssr-head", "__PB_SSR_DATA__"}},
+		{"/", 200, []string{"<!DOCTYPE html><html", "<title>Field notes | PBSSR</title>", "Walk to the river", "Market shortcut", "$_TSR.router=", "queryHash", "/assets/"}, []string{"data-pbssr-head", "__PB_SSR_DATA__", "PBSSR_EXCLUDED_QUERY_SENTINEL"}},
 		{"/notes/1", 200, []string{"<title>Walk to the river | PBSSR</title>", "Take the footbridge beside the market.", "$_TSR.router=", "Rendered at", "Clicks: "}, []string{"data-pbssr-head"}},
 		{"/old", 307, nil, nil},
 		{"/notes/missing", 404, []string{"Note not found", "$_TSR.router="}, nil},

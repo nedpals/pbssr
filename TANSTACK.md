@@ -2,8 +2,9 @@
 
 The [standalone example](examples/tanstack-router/README.md) runs TanStack Router
 and Query inside Goja, serves the result through Go, and hydrates it in Chromium.
-It pins `@tanstack/react-router` 1.170.46 and `@tanstack/react-query` 5.104.1;
-the lockfile resolves router-core 1.171.39. TanStack Start has separate runtime
+It pins `@tanstack/react-router` 1.170.46, `@tanstack/react-query` 5.104.1,
+and `@tanstack/react-router-ssr-query` 1.167.3. The lockfile resolves router-core
+1.171.39 and router-ssr-query-core 1.169.3. TanStack Start has separate runtime
 requirements and is not covered by this example.
 
 From `pbssr/examples/tanstack-router`, run:
@@ -25,7 +26,8 @@ stay at module scope; request data must not survive in a pooled VM.
 Vite assets from `context.template`, creates the router through
 `createRequestHandler`, and returns `defaultRenderHandler`'s `Response`.
 The handler owns route loading, redirect responses, route headers, serialization,
-and router cleanup. The entry clears its query client when rendering finishes.
+and router cleanup. The official Query integration registers query-cache cleanup
+with the router's server lifecycle, so the entry has no separate cleanup block.
 
 PBSSR hosts that response directly. `renderDocument` and React head extraction
 are for applications that return fragments. Applying them to an existing full
@@ -69,29 +71,37 @@ client entry needs no head selectors, tag removal, or HTML string replacement.
 [`main.tsx`](examples/tanstack-router/web/src/main.tsx) shows both paths. PBSSR's
 `mountReact` helper targets an element by ID and remains useful for fragment apps.
 
-## Restore query data before rendering
+## Use TanStack's Query integration
 
-[`router.tsx`](examples/tanstack-router/web/src/router.tsx) uses the router's
-`dehydrate` and `hydrate` hooks to carry the Vite assets, render timestamp, and
-public Query cache through TanStack's transport. `RouterClient` waits for the
-hydrate hook before it renders the router tree. The router's `Wrap` option
-supplies `QueryClientProvider` on the server and in the browser.
+[`router.tsx`](examples/tanstack-router/web/src/router.tsx) configures the
+[official Query SSR integration](https://tanstack.com/router/latest/docs/integrations/query):
 
-Choose the queries that may leave the server. The example only serializes
-successful `notes` queries and excludes mutations. A production application also
-needs to check the records in those queries. A public-looking query key does not
-make tokens or private record fields safe to serialize.
+```tsx
+setupRouterSsrQueryIntegration({
+  router,
+  queryClient,
+  dehydrateOptions: noteDehydrateOptions,
+});
+```
 
-Query's general `DehydratedState` type contains unknown values, which the tested
-TanStack version rejects in a typed router dehydration hook. The example's note
-records contain JSON data, so it serializes the filtered Query state to a string
-and parses it in the hydrate hook. Applications with richer cache values need a
-transport that supports their types. A cast does not establish that support.
+The integration transfers Query state and wraps the router with
+`QueryClientProvider`. It composes the application's existing dehydration and
+hydration hooks. The example's own hooks carry only Vite assets and the render
+clock; they do not stringify or restore Query state for SSR.
 
-RouteTwelve uses a different arrangement: a separate PBSSR JSON envelope carries
-its filtered query state and sanitized auth and form data. It restores that state
-before calling `hydrateRoot`. Both arrangements work; select one owner for each
-piece of bootstrap state.
+Keep an explicit serialization policy. `noteDehydrateOptions` selects successful
+`notes` queries. The server seeds an `internal` query with a fixture value, and
+the Go and browser checks assert that it never appears in HTML or the persisted
+cache. Removing the allowlist exposed that value in the negative control.
+The tested integration's default includes all queries.
+
+A production application also needs to check the records in allowed queries.
+A query key alone cannot establish whether its data contains credentials or
+private record fields.
+
+The sample still uses JSON for its localStorage cache. That storage format is
+separate from the official SSR transport. RouteTwelve currently retains its
+filtered PBSSR bootstrap envelope and has not adopted this package yet.
 
 ## Preserve the server clock for the first render
 
@@ -99,15 +109,26 @@ Capture a server timestamp once per request. Use it for text that depends on tim
 such as relative dates. The browser's first render must use that same timestamp.
 The example renders it in a `<time>` element on a note page.
 
-Query timestamps need a separate adjustment. A browser clock ahead of the server
-can make a freshly loaded query look stale and trigger a fetch during hydration.
-[`rebaseTimestamps`](examples/tanstack-router/web/src/cache.ts) shifts each
-`dataUpdatedAt` by the difference between the browser clock and the captured
-server time, then caps it at the browser's current time. A positive `staleTime`
-keeps the restored queries fresh during mounting.
+The official integration restores the server's `dataUpdatedAt` values unchanged.
+With the browser clock ten minutes ahead, the unmodified integration hydrated
+successfully but made one extra note request because the cache looked stale.
+Aligned clocks passed the same check without a correction.
 
-The browser test advances `Date.now()` by ten minutes and asserts that hydration
-makes no note API requests and reports no errors.
+The example wraps the integration's public `router.options.hydrate` hook. After
+the official hook restores Query state, it calls
+[`rebaseHydratedNotes`](examples/tanstack-router/web/src/cache.ts) to adjust the
+initial note queries through the public Query cache interface. This happens
+before `RouterClient` renders the tree. A positive `staleTime` then keeps the
+restored queries fresh during mounting.
+
+The correction shifts each `dataUpdatedAt` by the difference between the browser
+clock and the captured server time, then caps it at the browser's current time.
+It does not parse or depend on the integration's serialized payload format.
+
+Chromium checks cover aligned clocks and a browser clock ten minutes ahead or
+behind. Each case asserts zero hydration API requests, the original server-rendered
+time, and no browser errors. Removing only the correction reproduces the
+extra-fetch failure.
 
 ## Mount empty shells separately
 
@@ -164,10 +185,12 @@ content, redirects, 404s, metadata-only responses, route headers, and private
 server artifact isolation. Missing builds fail CI instead of skipping coverage.
 
 Its Chromium checks cover the server document with JavaScript disabled, CSS
-delivery, and hydration without duplicate requests. They also exercise browser
-storage, client navigation, metadata handoff, and cached data when API access is
-blocked. The `tanstack-router` CI job installs only PBSSR and this example.
+delivery, and Query hydration under three clock settings without duplicate
+requests. They also exercise query filtering, browser storage, client navigation,
+metadata handoff, and cached data when API access is blocked. The `tanstack-router` CI job installs only PBSSR and this example.
 
-This example uses non-streaming SSR. Earlier Goja experiments rendered TanStack's
-stream handler, but deferred data, progressive browser hydration, and cancellation
-still need coverage together before an application adopts that path.
+This example uses non-streaming HTML rendering. The official Query integration
+uses a ReadableStream internally, which these Goja and browser checks exercise.
+Progressively delivered HTML, late deferred queries under clock skew, and
+cancellation still need coverage together before an application adopts that path.
+The timestamp correction here covers the initial cache.

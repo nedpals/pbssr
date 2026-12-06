@@ -1,11 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   QueryClient,
-  QueryClientProvider,
-  hydrate,
   queryOptions,
   useSuspenseQuery,
-  type DehydratedState,
 } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
@@ -20,7 +17,12 @@ import {
   useRouter,
 } from "@tanstack/react-router";
 import type { TemplateAssets } from "pbssr/server";
-import { dehydrateNotes, persistNotes, rebaseTimestamps } from "./cache";
+import {
+  noteDehydrateOptions,
+  persistNotes,
+  rebaseHydratedNotes,
+} from "./cache";
+import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 
 interface Note {
   id: string;
@@ -38,7 +40,6 @@ interface RouterContext {
 interface Bootstrap {
   assets: TemplateAssets;
   now: number;
-  queries: string;
 }
 
 export const emptyAssets = (): TemplateAssets => ({
@@ -262,29 +263,39 @@ export function createAppRouter(
     assets: options.assets ?? emptyAssets(),
     now: options.now ?? Date.now(),
   };
-  return createRouter({
+  const router = createRouter({
     routeTree,
     isServer: options.isServer,
     context: { queryClient, runtime },
     dehydrate: (): Bootstrap => ({
       assets: runtime.assets,
       now: runtime.now,
-      queries: JSON.stringify(dehydrateNotes(queryClient)),
     }),
     hydrate: (data: Bootstrap) => {
       runtime.assets = data.assets;
       runtime.now = data.now;
-      hydrate(
-        queryClient,
-        rebaseTimestamps(JSON.parse(data.queries) as DehydratedState, data.now),
-      );
     },
     Wrap: ({ children }) => (
-      <QueryClientProvider client={queryClient}>
-        <ClientLifecycle client={queryClient}>{children}</ClientLifecycle>
-      </QueryClientProvider>
+      <ClientLifecycle client={queryClient}>{children}</ClientLifecycle>
     ),
   });
+  setupRouterSsrQueryIntegration({
+    router,
+    queryClient,
+    dehydrateOptions: noteDehydrateOptions,
+  });
+  const hydrateRouter = router.options.hydrate;
+  router.options.hydrate = async (data) => {
+    await hydrateRouter?.(data);
+    rebaseHydratedNotes(queryClient, runtime.now);
+  };
+  // This sample server-only value verifies that the serialization allowlist is honored.
+  if (options.isServer)
+    queryClient.setQueryData(
+      ["internal", "probe"],
+      "PBSSR_EXCLUDED_QUERY_SENTINEL",
+    );
+  return router;
 }
 
 declare module "@tanstack/react-router" {

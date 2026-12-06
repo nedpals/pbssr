@@ -212,7 +212,31 @@ headers, metadata-only output, and private asset isolation. Chromium exercises
 hydration with clock skew, client navigation, storage timing, and cached-shell
 mounting with API requests blocked.
 
-The example carries its filtered JSON Query state through the router's dehydration
-hooks. RouteTwelve keeps a separate application bootstrap envelope. Both paths
-use `RouterClient` to restore route matches. See [TANSTACK.md](TANSTACK.md) for
+The example uses `@tanstack/react-router-ssr-query` for Query transport, provider
+wrapping, and server query-cache cleanup. RouteTwelve keeps its existing
+application bootstrap envelope. Both paths use `RouterClient` to restore route matches. See [TANSTACK.md](TANSTACK.md) for
 the integration sequence and application-owned policies.
+
+### Official Query integration verification
+
+The standalone example tests `@tanstack/react-router-ssr-query@1.167.3` with
+Router `1.170.46`, router-core `1.171.39`, Query `5.104.1`, and
+router-ssr-query-core `1.169.3`. It builds for Goja with the existing `node:stream`
+stub and needs no new PBSSR runtime support. Go HTTP checks exercise redirects,
+404s, route headers, metadata-only output, and filtered Query state. Chromium
+checks exercise the restored cache, the integration's provider wrapper, client
+navigation, and shell restoration with the API blocked.
+
+Two negative controls establish the remaining application policies:
+
+- Omitting `dehydrateOptions` exposes a server-only fixture query in the HTML.
+  The example supplies an explicit allowlist for successful public note queries.
+- The unmodified integration passes aligned clocks but refetches during hydration
+  with the browser ten minutes ahead. A wrapper around its public hydrate hook
+  corrects the restored note timestamps before rendering. Aligned clocks and
+  ten-minute offsets in either direction then produce no duplicate API requests.
+
+The example no longer stringifies Query state for SSR or supplies its own
+`QueryClientProvider` or server cleanup block. Its JSON persistence and initial
+clock correction remain application code. Progressive HTML delivery, cancellation,
+and late streamed Query timestamps are outside this verification.

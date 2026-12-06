@@ -436,6 +436,9 @@ The [TanStack Router recipe](TANSTACK.md) covers full-document rendering,
 Query state, clock skew, and empty-shell mounting. The
 [standalone example](examples/tanstack-router/README.md) pins the tested package
 versions and runs Goja and Chromium checks without Place App's dependencies.
+It uses `@tanstack/react-router-ssr-query` for Query transport, provider wrapping,
+and server query-cache cleanup. The recipe records the tested allowlist and
+clock-skew behavior.
 
 Use TanStack's `createRequestHandler` and render handlers to return a native
 `Response`, and hydrate the complete document with `RouterClient`. PBSSR supplies

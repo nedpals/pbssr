@@ -13,27 +13,21 @@ export default async function fetch(
   context: { template: string },
 ) {
   const assets = extractTemplateAssets(context.template);
-  let router: ReturnType<typeof createAppRouter> | undefined;
-  try {
-    return await createRequestHandler({
-      request,
-      createRouter: () =>
-        (router = createAppRouter({ assets, isServer: true })),
-    })(
-      new URL(request.url).searchParams.has("headOnly")
-        ? ({ router, responseHeaders }) =>
-            new Response(
-              "<!DOCTYPE html>" +
-                renderToString(
-                  <RouterContextProvider router={router}>
-                    <SiteDocument assets={assets} />
-                  </RouterContextProvider>,
-                ),
-              { status: getSsrStatus(router), headers: responseHeaders },
-            )
-        : defaultRenderHandler,
-    );
-  } finally {
-    router?.options.context.queryClient.clear();
-  }
+  return createRequestHandler({
+    request,
+    createRouter: () => createAppRouter({ assets, isServer: true }),
+  })(
+    new URL(request.url).searchParams.has("headOnly")
+      ? ({ router, responseHeaders }) =>
+          new Response(
+            "<!DOCTYPE html>" +
+              renderToString(
+                <RouterContextProvider router={router}>
+                  <SiteDocument assets={assets} />
+                </RouterContextProvider>,
+              ),
+            { status: getSsrStatus(router), headers: responseHeaders },
+          )
+      : defaultRenderHandler,
+  );
 }
