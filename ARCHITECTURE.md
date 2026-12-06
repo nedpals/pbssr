@@ -19,7 +19,7 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 `Renderer` uses a bounded channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Stats`) with production-safe defaults (`RenderTimeout: 3s`, `MaxConcurrent: max(2, min(8, GOMAXPROCS))`, `MaxRendersPerVM: 500`, `MaxIdleTime: 5m`, `MaxFetchCount: 32`, `MaxFetchResponseBytes`/`MaxResponseBodyBytes: 8 MiB`, `AllowJSCredentials: false`; negative values opt out to unlimited). Idle VMs survive Go GC cycles, `MaxRendersPerVM` bounds long-term JS heap growth from module-level caches, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` drains idle VMs and rejects new work with `ErrClosed`.
 
-`pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`).
+`pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `StaticFS`, and production `Warmup`). When `server/pbssr-manifest.json` specifies `clientDir`, `NewSite` isolates static serving via `fs.Sub(files, clientDir)` so private server artifacts remain structurally outside the static FS.
 
 To limit cross-request leakage in pooled VMs, `newVM` snapshots the baseline property keys on `globalThis` right after evaluating the bundle, and `reset()` deletes any own properties added to `globalThis` during a render (opt out with `DisableGlobalCleanup`). Callers that need strict isolation for authenticated requests can set `FetchOptions.FreshVM = true` (or `pocketbase.FreshOnAuth`) to run a single-use VM and discard it immediately.
 
@@ -29,7 +29,7 @@ Bundle loading accepts disk paths (`BundlePath` / `BuildDir`), `fs.FS` (`BundleF
 
 ### Parallel subrequests and incremental streaming
 
-In-process `fetch()` validates the URL, headers, body, and policy on the VM goroutine, then dispatches the HTTP handler (and any same-origin `AllowFetch`-checked redirect hops) on a Go goroutine. `pvm.await` runs a single-threaded Goja event loop multiplexing zero-delay timers (`setTimeout(..., 0)`, `setImmediate`, `MessageChannel`) and async fetch completions (`asyncDone`), so `Promise.all([fetch('/a'), fetch('/b'), fetch('/c')])` executes subrequests concurrently in Go while Goja itself is touched only on one goroutine. Any fire-and-forget subrequests left running when a render finishes or cancels are canceled immediately via a derived per-render subrequest context.
+In-process `fetch()` validates the URL, headers, body, and policy on the VM goroutine, then dispatches on a Go goroutine: same-origin requests hit `Config.Handler` in-process, while cross-origin `http`/`https` requests use `Config.Transport` (`http.RoundTripper`, defaulting to an SSRF-safe public dialer that rejects loopback/private/link-local IPs unless `DisableOutboundFetch` is set). Redirects are followed hop by hop with policy re-checks and cross-origin credential stripping. `pvm.await` runs a single-threaded Goja event loop multiplexing zero-delay timers (`setTimeout(..., 0)`, `setImmediate`, `MessageChannel`) and async fetch completions (`asyncDone`), so `Promise.all([fetch('/a'), fetch('/b'), fetch('/c')])` executes subrequests concurrently in Go while Goja itself is touched only on one goroutine. Any fire-and-forget subrequests left running when a render finishes or cancels are canceled immediately via a derived per-render subrequest context.
 
 `Renderer.Fetch` handles `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` with bounded request bodies (`MaxRequestBodyBytes`, default 1 MiB) and response bodies (`MaxResponseBodyBytes`), reading raw bytes so binary payloads and buffered `ReadableStream` responses stay intact. `Renderer.ServeFetch` streams `ReadableStream` responses directly to an `http.ResponseWriter` chunk by chunk, calling `http.Flusher.Flush()` after each chunk. React 19 `renderToReadableStream` flushes its initial `<Suspense>` shell to the client before slow async subrequests finish.
 
@@ -39,11 +39,11 @@ All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecode
 
 `intl.go` replaces the JS fallback with Go-backed `Intl.DateTimeFormat` (real IANA `timeZone` via `time.LoadLocation` including DST, `dateStyle`/`timeStyle`, `formatToParts`), `Intl.NumberFormat` (CLDR grouping, currencies, percent, compact notation via `golang.org/x/text/number` and `currency`), `Intl.Collator` (`golang.org/x/text/collate`), `Intl.PluralRules` (cardinal and ordinal CLDR rules via `golang.org/x/text/feature/plural`), `Intl.ListFormat`, and `Intl.Locale` (`language.Parse` and RTL text direction). `crypto.go` adds `crypto.subtle.digest` (`SHA-1`, `SHA-256`, `SHA-384`, `SHA-512`) and `HMAC` `importKey`/`sign`/`verify` using Go's standard `crypto` packages.
 
-`webapi_shims.go` pre-compiles the remaining JS shims once via `goja.MustCompile` at package init: `DOMException`, `Event`/`CustomEvent`/`EventTarget`, `AbortSignal.any`, cycle-safe `structuredClone`, Fetch-sorted `Headers` with individual `set-cookie` iteration, `Blob`/`File`, `FormData`, `ReadableStream`/`WritableStream`/`TransformStream`, and body-capable `Request` and `Response`.
+`webapi_shims.go` pre-compiles the remaining JS shims once via `goja.MustCompile` at package init: `DOMException`, `Event`/`CustomEvent`/`EventTarget`, `AbortSignal.any`, cycle-safe `structuredClone`, Fetch-sorted `Headers` with individual `set-cookie` iteration, `Blob`/`File`, `FormData`, `ReadableStream`/`WritableStream`/`TransformStream` (with `TextEncoderStream`, `TextDecoderStream`, `ReadableStream.from`, and async iteration), and body-capable `Request` and `Response`.
 
 ### PocketBase Goja integration
 
-`pbssr/pocketbase` lives in its own Go module so the core package stays free of PocketBase dependencies. It provides `NewRouterHandler` (lazy `e.Router.BuildMux()`), `Handler` (with `IsSubrequest` recursion protection, `Options`, `Cache`, `Stream`, `Fallback`, `FallbackOn5xx`, and the `FreshOnAuth` helper), `RegisterSite` / `Site` (with `ServePage` and `ServeShell`), `BindJSVM` (attaching `$app` and PocketBase `jsvm` bindings directly to SSR VMs), and `RegisterJSVM` (exposing `$ssr.fetch`, `$ssr.isSubrequest`, and `$ssr.stats` inside PocketBase `pb_hooks` VMs).
+`pbssr/pocketbase` lives in its own Go module so the core package stays free of PocketBase dependencies. It provides `NewRouterHandler` (lazy `e.Router.BuildMux()`), `Handler` (with `IsSubrequest` recursion protection, `Options`, `Cache`, `Stream`, `Fallback`, `FallbackOn5xx`, and the `FreshOnAuth` helper), `RegisterSite` / `Site` (delegating static FS isolation, private-path checks, `Cache-Control` rules, option preparation, and fallback detection to core `*pbssr.Site`, plus `Warmup`, `OnReady`, `ServePage`, and `ServeShell`), `BindJSVM` (attaching `$app` and PocketBase `jsvm` bindings directly to SSR VMs), and `RegisterJSVM` (exposing `$ssr.fetch`, `$ssr.isSubrequest`, and `$ssr.stats` inside PocketBase `pb_hooks` VMs).
 
 ### Optional `goja_nodejs` integration
 
@@ -75,12 +75,15 @@ Vite's `<!--ssr-outlet-->` convention as well as the older empty-root div. Brows
 mounting supports stateless native hydration, validated application bootstrap, and
 explicit hydration/client-render modes.
 
-The build generates a minimal versioned PBSSR host descriptor (`server/pbssr-manifest.json`:
-`version`, `entry`, `globalName`, `template`) without requiring `.vite/` manifests or
+The build outputs public client assets to `dist/client/` and private server artifacts to
+`dist/server/`, generating a minimal versioned PBSSR host descriptor (`server/pbssr-manifest.json`:
+`version`, `clientDir`, `entry`, `globalName`, `template`) without requiring `.vite/` manifests or
 `server/template.html`. Core `pbssr.Site` and PocketBase `RegisterSite` consume the
-descriptor rather than repeating bundle/template/global names. `PublicFS` allows a complete build to be embedded in
-a Go binary, while disk builds retain development reloads. Application-specific
-auth, serialization allowlists, routing, and privacy policies stay explicit.
+descriptor rather than repeating bundle/template/global names, isolating static serving
+to `clientDir` via `fs.Sub` while preserving support for legacy flat builds. `PublicFS`
+allows a complete build to be embedded in a Go binary, while disk builds retain development
+reloads. Application-specific auth, serialization allowlists, routing, and privacy policies
+stay explicit.
 
 This is interoperability at the Fetch/build/hydration seams, not emulation of every
 metaframework. Framework-owned route manifests, serialization, server functions,

@@ -1,0 +1,407 @@
+# pbssr documentation
+
+Reference guide for **pbssr** (Peanut Butter Sandwich Spread Renderer, aka PocketBase SSR).
+
+## Contents
+
+1. [How pbssr works](#how-pbssr-works)
+2. [Go runtime API](#go-runtime-api)
+3. [fetch() routing, outbound transport, and security](#fetch-routing-outbound-transport-and-security)
+4. [Web Platform, Streams, and optional Node APIs](#web-platform-streams-and-optional-node-apis)
+5. [Hosting sites with net/http](#hosting-sites-with-nethttp)
+6. [Caching and singleflight](#caching-and-singleflight)
+7. [PocketBase integration](#pocketbase-integration)
+8. [JavaScript and Vite integration](#javascript-and-vite-integration)
+9. [Checking bundles and deploying](#checking-bundles-and-deploying)
+
+## How pbssr works
+
+`pbssr` splits your frontend build into two sibling directories under `dist/`:
+
+```text
+dist/
+├── client/                      # Public static assets (index.html, JS, CSS, icons, sw.js)
+└── server/
+    ├── entry-server.cjs         # Self-contained ES2020 IIFE bundle for Goja
+    └── pbssr-manifest.json      # Small versioned host descriptor
+```
+
+`server/pbssr-manifest.json` connects the Vite build to Go:
+
+```json
+{
+  "version": 1,
+  "clientDir": "client",
+  "entry": "server/entry-server.cjs",
+  "globalName": "__PB_SSR__",
+  "template": "client/index.html"
+}
+```
+
+When a request hits `pbssr.Site` or `pocketbase.RegisterSite`:
+
+1. Static files are served from `fs.Sub(rootFS, "client")`, so `dist/server/` is physically outside the static filesystem and cannot be served publicly.
+2. Page requests (default `GET` and `HEAD` for `/` or unmatched non-file paths) enter the SSR renderer.
+3. The renderer checks out an initialized Goja VM from its bounded channel pool (or creates a single-use VM when `FreshVM` is true) and calls your bundle's Fetch entry: `fetch(request, context) -> Response`.
+4. Any `fetch()` calls made during rendering run concurrently on Go goroutines while Goja stays single-threaded on the render goroutine.
+5. On completion, the VM's timers, storage maps, and stray `globalThis` additions are cleared before the VM returns to the pool. If rendering fails or returns a 5xx response, the site serves `client/index.html` with `Cache-Control: no-store`.
+
+Legacy flat builds without `clientDir` remain supported, with `/server`, `/.vite`, and configured bundle/sourcemap paths blocked from static serving.
+
+## Go runtime API
+
+Create a reusable renderer with `pbssr.New(pbssr.Config{...})`:
+
+```go
+renderer := pbssr.New(pbssr.Config{
+	BuildDir:    "dist",        // or BundlePath, BundleFS, or BundleBytes
+	FixedBundle: true,          // false in dev to reload when mtime/size changes
+	Handler:     apiMux,        // same-origin in-process fetch() target
+})
+defer renderer.Close()
+
+if err := renderer.Warmup(ctx, 2); err != nil {
+	return err
+}
+```
+
+### Production-safe defaults
+
+Zero values in `pbssr.Config` select bounded production defaults. Pass a negative number to disable a numeric limit.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `RenderTimeout` | `3s` | Per-render deadline; cancels Goja and active subrequests |
+| `MaxConcurrent` | `max(2, min(8, GOMAXPROCS))` | Active render concurrency cap |
+| `PoolSize` | `MaxConcurrent` | Max idle initialized VMs kept warm across GC cycles |
+| `MaxRendersPerVM` | `500` | Recycles pooled VMs to bound JS module-cache heap growth |
+| `MaxIdleTime` | `5m` | Evicts idle VMs on subsequent acquisition |
+| `MaxFetchCount` | `32` | Max `fetch()` calls per render |
+| `MaxFetchResponseBytes` | `8 MiB` | Max buffered bytes per subrequest response |
+| `MaxRequestBodyBytes` | `1 MiB` | Max buffered incoming HTTP body for `Fetch`/`ServeFetch` |
+| `MaxResponseBodyBytes` | `8 MiB` | Max SSR response body size |
+| `AllowJSCredentials` | `false` | Rejects JS-supplied `Cookie` and `Authorization` on same-origin subrequests |
+| `ExposeWindow` | `false` | Keeps `typeof window === 'undefined'` so libraries detect SSR properly |
+
+### Executing renders
+
+Use `Fetch` for buffered responses (needed when inspecting status/headers or wrapping in `ResponseCache`) and `ServeFetch` to flush `ReadableStream` chunks incrementally to an `http.ResponseWriter`:
+
+```go
+res, err := renderer.Fetch(req, pbssr.FetchOptions{
+	Origin:            "https://example.com",
+	Context:           map[string]any{"template": htmlTemplate},
+	RequestHeaders:    selectedClientHeaders,
+	SubrequestHeaders: forwardAuthHeaders,
+	FreshVM:           isAuthenticated,
+})
+if err != nil {
+	return err
+}
+defer res.Body.Close()
+
+// Incremental streaming (React 19 renderToReadableStream, etc.):
+err = renderer.ServeFetch(w, req, pbssr.FetchOptions{
+	Origin:  "https://example.com",
+	Context: map[string]any{"template": htmlTemplate},
+})
+```
+
+### Error sentinels and stats
+
+Check errors with `errors.Is`:
+
+- `pbssr.ErrBundleNotFound`: bundle file missing on disk or in `BundleFS`.
+- `pbssr.ErrBusy`: all `MaxConcurrent` render slots are in use (and `AcquireTimeout` elapsed).
+- `pbssr.ErrClosed`: renderer was closed via `Close()`.
+- `pbssr.ErrRequestBodyTooLarge` / `pbssr.ErrResponseBodyTooLarge`: body limit exceeded.
+- `pbssr.ErrFetchLimitExceeded`: render exceeded `MaxFetchCount`.
+
+Call `renderer.Stats()` to inspect `ActiveRenders`, `IdleVMs`, `TotalRenders`, `VMCreations`, `VMRecycles`, `VMEvictions`, and `BundleReloads`.
+
+## fetch() routing, outbound transport, and security
+
+`pbssr` automatically decides how to execute each `fetch()` call made inside JavaScript:
+
+1. Same-origin and relative URLs (`/api/posts` or `https://example.com/api/posts`) dispatch in-process to `Config.Handler` (or `FetchOptions.Handler`). `pbssr.IsSubrequest(r)` returns `true` on these requests so route adapters block recursive SSR loops.
+2. Cross-origin `http://` and `https://` URLs (`https://api.stripe.com/...`) dispatch through `Config.Transport` (`http.RoundTripper`).
+
+### SSRF-safe default outbound transport
+
+When `Config.Transport` is `nil`, `pbssr` uses a shared default `*http.Transport` (cloned from `http.DefaultTransport`) whose `net.Dialer.Control` hook checks every resolved IP address right before opening a socket and rejects:
+
+- loopback (`127.0.0.0/8`, `::1`)
+- private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`)
+- link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`)
+- multicast, interface-local, unspecified, and IPv4-mapped IPv6 equivalents
+
+Checking inside `Dialer.Control` prevents DNS rebinding attacks. Public `https://` APIs work out of the box, while accidental SSRF to internal networks or cloud metadata fails at dial time.
+
+### Customizing or disabling outbound fetch
+
+```go
+renderer := pbssr.New(pbssr.Config{
+	Handler: apiMux,
+
+	// Option A: lock down to same-origin only
+	DisableOutboundFetch: true,
+
+	// Option B: allowlist specific external hosts
+	AllowOutboundFetch: func(r *http.Request) bool {
+		return r.URL.Scheme == "https" && r.URL.Host == "api.cms.example"
+	},
+
+	// Option C: supply a custom http.RoundTripper (e.g. otelhttp, custom TLS, or tests)
+	Transport: customRoundTripper,
+})
+```
+
+### Security invariants
+
+- Incoming `req.Header` values are never exposed to JS automatically; pass `FetchOptions.RequestHeaders` explicitly.
+- `FetchOptions.SubrequestHeaders` (such as an auth cookie) are forwarded only to same-origin `Handler` calls and never attached to cross-origin outbound requests.
+- `AllowFetch` applies to same-origin requests; `AllowOutboundFetch` applies to cross-origin requests.
+- Redirects are followed hop by hop inside `pbssr` (up to 5 hops, honoring `redirect: 'follow' | 'manual' | 'error'`). Every redirect target is re-validated against same-origin/outbound policy, and `Authorization` and `Cookie` headers are stripped whenever a redirect crosses origins.
+- `MaxFetchResponseBytes`, `MaxFetchCount`, `RenderTimeout`, and JS `AbortSignal` apply to both same-origin and outbound requests.
+
+## Web Platform, Streams, and optional Node APIs
+
+### Built-in Web APIs
+
+| Surface | APIs |
+| --- | --- |
+| Fetch and URL | `fetch` (including `ReadableStream` request bodies), `Request` (`redirect`, `clone()`), `Response` (`clone()`, `json()`, `redirect()`, `error()`, `bytes()`, `formData()`), `Headers` (`getSetCookie()`), `URL` (`canParse()`, `parse()`), `URLSearchParams`, `FormData` (URL-encoded and binary-preserving multipart), `Blob`, `File` |
+| Web Streams | `ReadableStream` (`from()`, `tee()`, `pipeTo()`, `pipeThrough()`, `for await...of` via `Symbol.asyncIterator`), `WritableStream`, `TransformStream`, `TextEncoderStream` (split UTF-16 surrogate pairs), `TextDecoderStream` (streaming UTF-8, `fatal`, `ignoreBOM`) |
+| Core platform | `TextEncoder`, `TextDecoder`, `AbortController`, `AbortSignal`, `Event`, `CustomEvent`, `EventTarget`, `DOMException`, `MessageChannel`, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, `performance.now()`, `console`, per-request `localStorage` and `sessionStorage` |
+| Go-backed `Intl` and `crypto` | `Intl.DateTimeFormat` (real IANA `timeZone` via `time.LoadLocation`), `Intl.NumberFormat`, `Intl.Collator`, `Intl.PluralRules`, `Intl.ListFormat`, `Intl.Locale`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (`digest` SHA-1/256/384/512, HMAC `importKey`/`sign`/`verify`) |
+
+### Optional `pbssr/nodejs` module
+
+Add selected Node compatibility APIs via `Config.OnInitVM` without adding `goja_nodejs` to the core module:
+
+```go
+renderer := pbssr.New(pbssr.Config{
+	BundleFS:   bundleFS,
+	BundlePath: "server/entry-server.cjs",
+	OnInitVM: nodejs.Chain(
+		nodejs.Init(nodejs.Options{
+			FS:  bundleFS, // omit to disable filesystem require()
+			Env: map[string]string{"PUBLIC_APP_NAME": "MyApp"},
+		}),
+		pbadapter.BindJSVM(app),
+	),
+})
+```
+
+`nodejs.Init` shares one mutex-safe `require.Registry` across pooled VMs, enables global `Buffer` plus `require("buffer")`, `require("util")`, and `require("url")` (including `node:` prefixes), blocks host filesystem reads unless `FS` or `SourceLoader` is set, and keeps host `os.Environ()` isolated.
+
+## Hosting sites with net/http
+
+### Full site handler (`pbssr.NewSite`)
+
+```go
+site, err := pbssr.NewSite(pbssr.SiteConfig{
+	PublicDir:    "./web/dist", // or PublicFS: embeddedDist
+	Dev:          devMode,
+	Origin:       "https://example.com",
+	Warmup:       2,
+	Cache:        &pbssr.CacheConfig{TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
+	AllowMethods: []string{"GET", "HEAD"}, // add "POST" for native HTML form actions
+	Renderer:     pbssr.Config{Handler: apiMux},
+})
+if err != nil {
+	log.Fatal(err)
+}
+defer site.Close()
+
+mux.Handle("/", site)
+```
+
+`Site` exposes `ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
+
+Static asset defaults: `/index.html`, `/sw.js`, and `/manifest.webmanifest` are served with `Cache-Control: no-cache`; `/assets/*` is served with `Cache-Control: public, max-age=31536000, immutable`. Directory paths in `StaticFS` fall through to SSR rather than shadowing frontend routes.
+
+### Single-route adapter (`pbssr.Handler`)
+
+Mount SSR on one prefix alongside existing `net/http` handlers:
+
+```go
+mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
+	Origin: "https://example.com",
+	Cache:  cache,
+	Stream: false, // set true to stream ReadableStream chunks incrementally (bypasses Cache)
+	Options: func(req *http.Request) (pbssr.FetchOptions, error) {
+		return pbssr.FetchOptions{Context: map[string]any{"template": tpl}}, nil
+	},
+	OnError: func(req *http.Request, err error) {
+		log.Printf("SSR %s: %v", req.URL.Path, err)
+	},
+}))
+```
+
+## Caching and singleflight
+
+Wrap any `*pbssr.Renderer` in `pbssr.ResponseCache` for bounded LRU/TTL caching, singleflight coalescing of concurrent misses, and background stale-while-revalidate refreshes:
+
+```go
+cache := pbssr.NewResponseCache(renderer, pbssr.CacheConfig{
+	TTL:                  30 * time.Second,
+	StaleWhileRevalidate: 2 * time.Minute,
+	MaxEntries:           1000,
+	MaxBytes:             64 << 20,
+})
+defer cache.Close()
+
+res, status, err := cache.FetchWithStatus(req, opts) // HIT, STALE, MISS, COALESCED, BYPASS
+```
+
+Default safety rules:
+
+- Caches only anonymous `GET` and `HEAD` requests without `Cookie`, `Authorization`, `RequestHeaders`, or `SubrequestHeaders`.
+- Bypasses responses carrying `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary: *`.
+- `FreshVM`, `BypassCache`, and per-request `Handler` overrides always bypass caching and coalescing.
+- Requests with non-nil `Context` bypass the cache unless `CachePartition` explicitly names a shared public cache partition (for example `"site-template"` or `"tenant-a:en"`).
+- `cache.Purge()` invalidates entries and prevents older in-flight renders from writing stale results back.
+
+## PocketBase integration
+
+The `pbssr/pocketbase` sub-module integrates `pbssr` without adding PocketBase to core `pbssr`.
+
+### Managed hosting (`RegisterSite`)
+
+```go
+pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+	PublicDir:             "./web/dist", // or PublicFS: embeddedDist
+	Warmup:                2,
+	Cache:                 &pbssr.CacheConfig{TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
+	InvalidateCollections: []string{"routes", "media"},
+	OnReady: func(site *pbadapter.Site) {
+		// Inspect site.Renderer().Stats() or retain site for manual site.Cache().Purge()
+	},
+})
+```
+
+Defaults handled automatically by `RegisterSite`:
+
+- Reads `server/pbssr-manifest.json` and isolates static files to `dist/client/` via `fs.Sub`.
+- Defaults `Origin` from `app.Settings().Meta.AppURL`.
+- Forwards JS `error` and `warn` logs to `app.Logger()`.
+- Uses `FreshOnAuth(re)` so authenticated requests run in single-use VMs.
+- Sets `FixedBundle = PublicFS != nil || !app.IsDev()`, reloading disk builds in dev and locking bundles in production or embedded executables.
+- Allows `GET` and `HEAD` for page routes by default (configure `AllowMethods` to include `POST` for native HTML forms).
+- Falls back to `site.ServeShell(re, 200)` on SSR errors, 5xx responses, or non-HTML 2xx bodies.
+- Closes the cache and VM pool cleanly on `app.OnTerminate()`.
+
+### Custom route policy with `Site.ServePage`
+
+Override `Page` when your app needs Go-side auth redirects, visibility checks, or custom response headers, then delegate rendering to `site.ServePage`:
+
+```go
+pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+	PublicDir: "./web/dist",
+	Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
+		re.Response.Header().Set("Cache-Control", "no-store")
+		re.Response.Header().Add("Vary", "Cookie")
+
+		return site.ServePage(re, pbssr.FetchOptions{
+			CachePartition: "public-v1",
+			Context:        map[string]any{"auth": session}, // template injected automatically
+			FreshVM:        session != nil,
+			BypassCache:    session != nil,
+		})
+	},
+})
+```
+
+`ServePage` injects `template` into `Context`, forwards `Content-Type` on body-bearing methods only (so `GET` requests with `Content-Type` do not bust the cache), preserves pre-set `Cache-Control` and `Vary` headers, logs errors by severity, and falls back to `ServeShell` on errors or 5xx responses.
+
+### Low-level PocketBase adapters
+
+- `pocketbase.NewRouterHandler(app, e)`: lazily builds `e.Router.BuildMux()` once for zero-TCP in-process subrequests.
+- `pocketbase.Handler(renderer, opts)`: route handler accepting `Origin`, `Options func(*core.RequestEvent) (pbssr.FetchOptions, error)`, `Cache`, `Stream`, `OnError`, `Fallback`, and `FallbackOn5xx`.
+- `pocketbase.BindJSVM(app)`: `Config.OnInitVM` hook attaching `$app` and PocketBase's `jsvm` bindings (`BindCore`, `BindDbx`, `BindSecurity`, `BindApis`, `FieldMapper`) directly inside SSR VMs.
+- `pocketbase.RegisterJSVM(vm, renderer)`: exposes `$ssr.fetch(e, opts)`, `$ssr.isSubrequest(e)`, and `$ssr.stats()` inside `pb_hooks/*.pb.js`.
+
+## JavaScript and Vite integration
+
+One npm package (`pbssr`) exposes five isolated subpaths. React and Vite are optional peer dependencies loaded only through their subpaths.
+
+### `pbssr/vite`
+
+```ts
+import { defineConfig } from 'vite';
+import { pbssr } from 'pbssr/vite';
+
+export default defineConfig({
+  plugins: [
+    pbssr({
+      entry: 'src/entry-server.tsx',           // auto-probes src/entry-server.{tsx,ts,jsx,js}
+      clientOnlyPackages: ['mapbox-gl'],       // stubbed in both vite dev SSR and production build
+      clientStubs: {
+        'browser-sdk': 'export const init = () => {}; export default {};',
+      },
+      devSsr: true,                            // live SSR middleware in vite dev
+      devContext: (req) => ({ requestId: req.headers['x-request-id'] }),
+    }),
+  ],
+});
+```
+
+During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle to `dist/server/entry-server.cjs` (supporting both Vite 5-7 Rollup and Vite 8 Rolldown), and writes `dist/server/pbssr-manifest.json`. Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files.
+
+During `vite dev`, the plugin intercepts HTML navigations, runs `server.transformIndexHtml` and `server.ssrLoadModule`, merges `devContext(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the dev server origin (through Vite's `server.proxy`) with same-origin cookies, and falls back to the SPA shell on errors.
+
+### `pbssr/server`
+
+- `createRequestHandler(render, options?)`: wraps a function returning a `Response`, a `DocumentPage` (`{ html, headHtml?, bootstrap?, status?, headers? }`), or a `StreamDocumentPage` (`{ stream, headHtml?, bootstrap?, status?, headers? }`). Raw `Response` objects pass through untouched.
+- `renderDocument(template, page, options?)`: assembles HTML into `<div id="root"></div>` or Vite's `<!--ssr-outlet-->` and safely serializes `bootstrap` into `<script id="__PB_SSR_DATA__" type="application/json">`. When `index.html` has no head marker and `headHtml` is non-empty, `headHtml` is injected right before `</head>`. You can also wrap static fallback tags in `<!--pbssr-head-->...<!--/pbssr-head-->` in `index.html` so SPA and offline shells ship default metadata while SSR replaces the entire block with route-specific tags.
+- `renderDocumentStream(template, page, options?)`: splits `template` around the root/outlet, flushes the `<head>` and Vite CSS/JS prefix immediately, pipes chunks from `page.stream` with backpressure and cancellation propagation, then appends closing tags and the serialized bootstrap script.
+- `extractHoistedHeadTags(rawHtml)`, `serializeBootstrap(value)`, `escapeHtml(value)`.
+
+### `pbssr/react-server`
+
+- `renderReactPage(app, options?)`: runs `renderToString` and extracts React 19's hoisted `<title>`, `<meta>`, and `<link>` elements into `headHtml` (marked with `data-pbssr-head`).
+- `renderReactPageStream(app, options?)`: runs `renderToReadableStream` and returns a `StreamDocumentPage` so React 19 `<Suspense>` streams directly into Vite's `index.html` via `createRequestHandler`.
+- `renderReactStream(app, options?)`: runs `renderToReadableStream` and returns a raw streaming `Response` for full-document `<html>` React trees.
+
+```tsx
+// Streaming React 19 <Suspense> into Vite's index.html
+import { createRequestHandler } from 'pbssr/server';
+import { renderReactPageStream } from 'pbssr/react-server';
+import { App } from './App';
+
+export default createRequestHandler(async () => ({
+  ...(await renderReactPageStream(<App />)),
+  headHtml: '<title data-pbssr-head>Streaming App</title>',
+}));
+```
+
+### `pbssr/client` and `pbssr/react`
+
+- `mountReact(app, options?)` (`pbssr/react`): checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__`, awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted.
+- `mountDocument(options)` (`pbssr/client`): framework-agnostic version accepting `hydrate(root, bootstrap)` and `render(root)` callbacks for Vue, Preact, or custom renderers.
+
+## Checking bundles and deploying
+
+Smoke-test any built `dist/` directory inside real Goja before shipping:
+
+```sh
+go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health
+```
+
+`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes a `GET` request in Goja, and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`).
+
+To ship a single static binary with zero runtime files on disk, embed `dist/` in Go:
+
+```go
+//go:embed all:web/dist
+var embeddedDist embed.FS
+
+distFS, _ := fs.Sub(embeddedDist, "web/dist")
+pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+	PublicFS: distFS,
+	Warmup:   2,
+})
+```
+
+Compile with `CGO_ENABLED=0 go build -tags timetzdata .` so Go-backed `Intl` timezones work even in minimal Alpine or scratch containers.

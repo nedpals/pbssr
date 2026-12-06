@@ -23,7 +23,10 @@ export default {
 ```
 
 `renderDocument` safely serializes JSON into `__PB_SSR_DATA__`, preserves literal
-replacement tokens in content, and rejects missing/duplicate roots or markers. Rendered HTML
+replacement tokens in content, and rejects missing/duplicate roots or markers. For
+streaming responses, `renderDocumentStream` and `StreamDocumentPage` stream a
+`ReadableStream<Uint8Array>` directly into the split template (and `createRequestHandler`
+handles `StreamDocumentPage` automatically). Rendered HTML
 is trusted renderer output; escape application values before constructing raw HTML.
 `rootId`, `bootstrapId`, `outlet`, and `headMarker` are configurable. Head extraction marks
 leading title/meta/link tags with `data-pbssr-head` for removal before browser mounting.
@@ -42,22 +45,29 @@ export default createRequestHandler(() => renderReactPage(<App />));
 
 `renderReactPage` moves React's leading hoisted title/meta/link elements into the
 head slot and marks them for the browser handoff. `pbssr/react-server` also exports
-`renderReactStream` for streaming `<Suspense>` responses via `renderToReadableStream`.
+`renderReactPageStream` (returning a `StreamDocumentPage` so React 19 `<Suspense>`
+streaming plugs straight into Vite's `index.html` without losing hashed asset tags)
+and `renderReactStream` for raw `renderToReadableStream` Responses.
 React 18 does not hoist head nodes; supply `headHtml` explicitly or use a framework-owned
 document Response. The separate `pbssr/react-server` import keeps React's server renderer
 out of browser bundles.
 
 For a generic fallback with static metadata in `index.html`, wrap the fallback tags in
 `<!--pbssr-head-->...<!--/pbssr-head-->` (for example via a Vite `transformIndexHtml` hook).
-`renderDocument` replaces the entire `<!--pbssr-head-->...<!--/pbssr-head-->` block on SSR
-renders, so no separate `server/template.html` is needed. Keep `server/**` and `.vite/**`
-out of service-worker precaching (for Workbox, use `globIgnores`); these are private host
-inputs and their URLs return 404. Custom templates can set `headMarker` to match their
+`renderDocument` and `renderDocumentStream` replace the entire `<!--pbssr-head-->...<!--/pbssr-head-->`
+block on SSR renders, so no separate `server/template.html` is needed. Because `pbssr/vite`
+outputs client assets to `dist/client/` and server artifacts to `dist/server/`, private
+server files stay outside the client directory and PWA/Workbox plugins do not need
+`server/**` `globIgnores`. Custom templates can set `headMarker` to match their
 document helper. Fallback metadata is static: do not include request credentials, private
 data, or assumed deployment origins.
 
 In development, `pbssr/vite` includes `configureServer` SSR middleware (`devSsr: true` by
-default) that transforms `index.html` and executes your server entry via `ssrLoadModule`.
+default) that transforms `index.html`, merges an optional `devContext(req)` hook with
+`{ template }`, and executes your server entry via `ssrLoadModule`. During dev SSR,
+root-relative `fetch('/api/...')` calls resolve against the dev server origin (so Vite's
+`server.proxy` forwards API calls to Go/PocketBase) with same-origin cookies forwarded
+automatically.
 
 PocketBase custom page policies can call `site.ServeShell(event, status)` when
 rendering is unavailable. This serves the built document with `Cache-Control:

@@ -33,23 +33,28 @@ it with the Vite plugin, and mount `pbssr.Handler` or `pocketbase.RegisterSite`.
 serialization. `pbssr/react` mounts React apps; `pbssr/client` supports
 other frameworks through render/hydrate callbacks. You still own asset references,
 request-scoped stores, routing, and which data is safe to serialize. The Vite plugin
-includes dev SSR middleware (`devSsr: true` by default via `configureServer`) for
-executing the server entry during `vite dev`, though it is not a framework HMR/router
-adapter. Vite 5–8 are exercised in CI. Target ES2020 and bundle dependencies into one IIFE.
+outputs client assets to `dist/client/` and private server artifacts to `dist/server/`,
+includes dev SSR middleware (`devSsr: true` by default via `configureServer`, with optional
+`devContext(req)` and automatic resolution of root-relative `fetch('/api/...')` + same-origin
+cookies through Vite's `server.proxy`) for executing the server entry during `vite dev`,
+though it is not a framework HMR/router adapter. Vite 5–8 are exercised in CI. Target
+ES2020 and bundle dependencies into one IIFE.
 
 **An existing Go server:** mount APIs, assets, and SSR on separate mux routes using
 `pbssr.Handler`, or use `pbssr.NewSite` for a framework-agnostic `net/http` handler
-covering static assets, SSR pages, and `index.html` fallback. `pbssr.Handler` accepts
+covering static assets, SSR pages, and `index.html` fallback (with optional `Warmup`
+in production and automatic `clientDir` isolation via `fs.Sub`). `pbssr.Handler` accepts
 per-request `FetchOptions` and guards against recursive SSR subrequests. Expose only
 client assets through your static handler; do not publicly serve the server bundle or
 its sourcemaps. `Fetch` and `ServeFetch` are the universal Go runtime contract.
 
-**PocketBase hosting:** `RegisterSite` owns static/document routing, private server
-artifacts, template loading, bounded rendering, optional collection-change cache
-invalidation, and shutdown. Override `Page` only for application-specific policy,
-using `site.ServePage(re, opts)` (or `site.ServeShell` / `site.Fetch`) to retain the
-shared template injection, cache, and isolation behavior. See the README's complete
-hosting example.
+**PocketBase hosting:** `RegisterSite` delegates static FS isolation, private-path checks,
+`Cache-Control` rules, option preparation, and fallback detection to core `*pbssr.Site`,
+while owning template loading, bounded rendering, optional `Warmup`, `OnReady func(*Site)`,
+optional collection-change cache invalidation, and shutdown. Override `Page` only for
+application-specific policy, using `site.ServePage(re, opts)` (or `site.ServeShell` /
+`site.Fetch`) to retain the shared template injection, cache, and isolation behavior. See
+the README's complete hosting example.
 
 **PocketBase JS hooks:** `$ssr` requires `RegisterJSVM` registration in a custom Go
 executable. Installing an npm package does not add SSR to a stock PocketBase binary.
@@ -60,7 +65,7 @@ those Go bindings, and application authorization remains the host's responsibili
 
 | Surface | Contract |
 | --- | --- |
-| `fetch()` | Same-origin dispatch to the configured Go HTTP handler; no external network access. Redirect targets are also checked. Use a deliberately scoped Go API/proxy if external data is needed. |
+| `fetch()` | Same-origin URLs dispatch in-process to `Config.Handler`; cross-origin `http`/`https` URLs dispatch via `Config.Transport` (defaulting to an SSRF-safe `http.RoundTripper` that blocks loopback, private, and link-local/metadata IPs at dial time). Set `DisableOutboundFetch: true` to block all cross-origin calls, or `AllowOutboundFetch` to allowlist hosts. Host `SubrequestHeaders` are never sent cross-origin, and every redirect hop is re-checked. |
 | Headers | Incoming headers are hidden by default. `RequestHeaders` exposes selected values to JS; `SubrequestHeaders` forwards selected values to backend calls. `RegisterSite` exposes Content-Type for native forms by default; lower-level callers select it explicitly. |
 | Context | JSON-serializable data copied into the VM per request; not arbitrary Go objects. Use `OnInitVM` for trusted host bindings. |
 | Forms | URL-encoded and multipart bodies; multipart file bytes are preserved. Invalid/unsupported content types reject. Request bodies are buffered, not streamed uploads. |
