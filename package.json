@@ -48,6 +48,22 @@
     "./vite": {
       "types": "./dist/vite.d.ts",
       "import": "./dist/vite.js"
+    },
+    "./tanstack": {
+      "types": "./dist/tanstack.d.ts",
+      "import": "./dist/tanstack.js"
+    },
+    "./tanstack-query": {
+      "types": "./dist/tanstack-query.d.ts",
+      "import": "./dist/tanstack-query.js"
+    },
+    "./tanstack-vite": {
+      "types": "./dist/tanstack-vite.d.ts",
+      "import": "./dist/tanstack-vite.js"
+    },
+    "./react-assets": {
+      "types": "./dist/react-assets.d.ts",
+      "import": "./dist/react-assets.js"
     }
   },
   "scripts": {
@@ -59,7 +75,10 @@
   "peerDependencies": {
     "react": ">=18.0.0 <20.0.0",
     "react-dom": ">=18.0.0 <20.0.0",
-    "vite": ">=5.0.0 <9.0.0"
+    "vite": ">=5.0.0 <9.0.0",
+    "@tanstack/react-router": ">=1.170.33 <2.0.0",
+    "@tanstack/react-query": ">=5.102.0 <6.0.0",
+    "@tanstack/react-router-ssr-query": ">=1.167.3 <2.0.0"
   },
   "peerDependenciesMeta": {
     "react": {
@@ -70,18 +89,30 @@
     },
     "vite": {
       "optional": true
+    },
+    "@tanstack/react-router": {
+      "optional": true
+    },
+    "@tanstack/react-query": {
+      "optional": true
+    },
+    "@tanstack/react-router-ssr-query": {
+      "optional": true
     }
   },
   "devDependencies": {
+    "@tanstack/react-query": "5.104.1",
+    "@tanstack/react-router": "1.170.46",
+    "@tanstack/react-router-ssr-query": "1.167.3",
+    "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "jsdom": "^26.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0",
-    "@types/node": "^22.0.0",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "vitest": "^3.0.0"
   },
   "packageManager": "pnpm@11.9.0"
 }

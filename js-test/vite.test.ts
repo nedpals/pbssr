@@ -86,7 +86,7 @@ describe('createBoundaryGuardPlugin', () => {
       opts?: { ssr?: boolean },
     ) => string | null;
 
-    for (const specifier of ['pbssr/server', 'pbssr/react-server', 'pbssr/vite', 'server-only']) {
+    for (const specifier of ['pbssr/server', 'pbssr/react-server', 'pbssr/vite', 'pbssr/tanstack-vite', 'server-only']) {
       expect(() => resolveId(specifier, '/app/src/client.ts', { ssr: false })).toThrow(
         new RegExp(`cannot import server-only module "${specifier}".*imported from /app/src/client\\.ts`),
       );

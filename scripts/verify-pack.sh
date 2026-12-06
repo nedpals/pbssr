@@ -36,7 +36,15 @@ for required in \
   "package/dist/react-server.js" \
   "package/dist/react-server.d.ts" \
   "package/dist/vite.js" \
-  "package/dist/vite.d.ts"
+  "package/dist/vite.d.ts" \
+  "package/dist/tanstack.js" \
+  "package/dist/tanstack.d.ts" \
+  "package/dist/tanstack-query.js" \
+  "package/dist/tanstack-query.d.ts" \
+  "package/dist/tanstack-vite.js" \
+  "package/dist/tanstack-vite.d.ts" \
+  "package/dist/react-assets.js" \
+  "package/dist/react-assets.d.ts"
 do
   if ! grep -Fxq "$required" "$tar_list"; then
     echo "ERROR: missing required file in tarball: $required" >&2
@@ -119,7 +127,7 @@ echo "==> Installing tarball into consumer project"
   npm install --no-audit --no-fund "$tarball" vite react react-dom typescript @types/react @types/react-dom
 )
 
-echo "==> Typechecking consumer project (all 5 subpaths)"
+echo "==> Typechecking consumer project (core subpaths without TanStack peers)"
 (
   cd "$consumer"
   ./node_modules/.bin/tsc --noEmit
@@ -135,6 +143,24 @@ echo "==> Executing built output in Goja via pbssr-check"
 (
   cd "$pbssr_root"
   go run ./cmd/pbssr-check -dir "$consumer/dist"
+)
+
+echo "==> Installing optional TanStack peers and checking public helper types"
+(
+  cd "$consumer"
+  npm install --no-audit --no-fund @tanstack/react-router@1.170.46 @tanstack/react-query@5.104.1 @tanstack/react-router-ssr-query@1.167.3
+)
+cat > "$consumer/src/tanstack.ts" << 'EOF'
+import { mountTanStackRouter } from 'pbssr/tanstack';
+import { setupTanStackQuerySsr } from 'pbssr/tanstack-query';
+import { tanstackPbssr } from 'pbssr/tanstack-vite';
+import { ViteHead, ViteScripts } from 'pbssr/react-assets';
+export { mountTanStackRouter, setupTanStackQuerySsr, tanstackPbssr, ViteHead, ViteScripts };
+EOF
+(
+  cd "$consumer"
+  ./node_modules/.bin/tsc --noEmit
+  node --input-type=module -e "await Promise.all(['pbssr/tanstack', 'pbssr/tanstack-query', 'pbssr/tanstack-vite', 'pbssr/react-assets'].map(specifier => import(specifier)))"
 )
 
 echo "PASS: verify-pack.sh succeeded"

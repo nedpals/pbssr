@@ -443,8 +443,9 @@ clock-skew behavior.
 Use TanStack's `createRequestHandler` and render handlers to return a native
 `Response`, and hydrate the complete document with `RouterClient`. PBSSR supplies
 Vite assets through `extractTemplateAssets(context.template)` and hosts the
-response. The installed TanStack server exports need a `node:stream` build stub
-for their unused Node fallback imports. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md)
+response. Optional `pbssr/tanstack-query`, `pbssr/tanstack`, `pbssr/react-assets`,
+and `pbssr/tanstack-vite` exports share initial clock correction, document mounting,
+asset tags, and the unused Node fallback build stub between the starter and RouteTwelve. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md)
 for the earlier experiments and runtime limits.
 
 ## Checking bundles and deploying

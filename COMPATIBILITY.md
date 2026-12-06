@@ -19,7 +19,7 @@ replacement build system or a drop-in deployment adapter for every web framework
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
 | `pbssr-check` CLI | Tested | Bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
 | Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`) | Experimental | Shared `require.Registry` with `FS`/`SourceLoader` sandboxing |
-| TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + `defaultRenderHandler`/`defaultStreamHandler` with bundle-time `node:stream` stub; browser hydration not yet proved in fixtures |
+| TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + full-document hydration and Query verified in the standalone Goja/Chromium example; optional PBSSR helpers cover initial clock correction, mounting, assets, and build compatibility; progressive HTML streaming remains experimental |
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | Experimental | Custom Go binary required; `$app` queries run synchronously without per-call context |
 | Full TanStack Start / Nuxt / SvelteKit / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
 | React Server Components (RSC) | Unsupported | Deferred for v0.1.0 |

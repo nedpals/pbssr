@@ -71,17 +71,17 @@ SSR; a shell restores its cache before route loaders run.
 - `web/src/router.tsx` owns the route tree, full-document layout, and router
   integration hooks. The official package supplies Query transport and provider
   wrapping. Routes are code-defined to keep this example small.
-- `web/src/cache.ts` selects public note queries, adjusts query timestamps, and
+- `web/src/cache.ts` selects public note queries and
   persists the browser cache. Mutation state is excluded.
 - `web/src/main.tsx` hydrates the complete document or renders the same document
   layout from an empty shell. React replaces stale head metadata in the latter
   case and preserves the existing scripts and stylesheets.
 
-The official integration replaces the manual Query SSR transport and composes the
-router's existing hooks for Vite assets and the render timestamp. The remaining
-clock correction runs after the official hydration hook through public Query
-cache methods. A negative control reproduced a duplicate fetch when that
-correction was removed with the browser clock ten minutes ahead.
+Both this starter and RouteTwelve use `pbssr/tanstack-query` for the official
+Query integration and initial timestamp correction, `pbssr/tanstack` for document
+mounting, `pbssr/react-assets` for asset tags, and `pbssr/tanstack-vite` for Goja
+build compatibility. Router hooks retain Vite assets and the UI render timestamp.
+Query selection and localStorage persistence remain application policy.
 
 The Query allowlist excludes an internal fixture value seeded on the server.
 Removing that option made the Go regression fail because the value appeared in

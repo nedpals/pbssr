@@ -1,3 +1,4 @@
+import { ViteHead, ViteScripts } from "pbssr/react-assets";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   QueryClient,
@@ -20,9 +21,8 @@ import type { TemplateAssets } from "pbssr/server";
 import {
   noteDehydrateOptions,
   persistNotes,
-  rebaseHydratedNotes,
 } from "./cache";
-import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
+import { setupTanStackQuerySsr } from "pbssr/tanstack-query";
 
 interface Note {
   id: string;
@@ -112,26 +112,12 @@ export function SiteDocument({
         <meta charSet="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="icon" href="data:," />
-        {assets.stylesheets.map((href) => (
-          <link key={href} rel="stylesheet" href={href} />
-        ))}
-        {assets.modulePreloads.map((href) => (
-          <link key={href} rel="modulepreload" href={href} crossOrigin="" />
-        ))}
+        <ViteHead assets={assets} />
         <HeadContent />
       </head>
       <body>
         <div id="root">{children}</div>
-        {assets.inlineScripts.map((script, index) => (
-          <script
-            key={index}
-            type={script.type}
-            dangerouslySetInnerHTML={{ __html: script.content }}
-          />
-        ))}
-        {assets.scripts.map((src) => (
-          <script key={src} type="module" src={src} crossOrigin="" />
-        ))}
+        <ViteScripts assets={assets} />
       </body>
     </html>
   );
@@ -279,16 +265,12 @@ export function createAppRouter(
       <ClientLifecycle client={queryClient}>{children}</ClientLifecycle>
     ),
   });
-  setupRouterSsrQueryIntegration({
+  setupTanStackQuerySsr({
+    now: runtime.now,
     router,
     queryClient,
     dehydrateOptions: noteDehydrateOptions,
   });
-  const hydrateRouter = router.options.hydrate;
-  router.options.hydrate = async (data) => {
-    await hydrateRouter?.(data);
-    rebaseHydratedNotes(queryClient, runtime.now);
-  };
   // This sample server-only value verifies that the serialization allowlist is honored.
   if (options.isServer)
     queryClient.setQueryData(

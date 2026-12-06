@@ -21,6 +21,7 @@ const CLIENT_FORBIDDEN_MODULES = new Set([
   'pbssr/server',
   'pbssr/react-server',
   'pbssr/vite',
+  'pbssr/tanstack-vite',
   'server-only',
 ]);
 const NODE_BUILTINS = new Set(
