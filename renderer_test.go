@@ -3,13 +3,13 @@ package pbssr
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +18,20 @@ import (
 
 	"github.com/dop251/goja"
 )
+
+func fetchText(r *Renderer, target string, opts FetchOptions) (int, string, error) {
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	res, err := r.Fetch(req, opts)
+	if err != nil {
+		return 0, "", err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return res.StatusCode, "", err
+	}
+	return res.StatusCode, string(body), nil
+}
 
 func TestRenderDeadlineDiscardsVM(t *testing.T) {
 	dir := t.TempDir()
@@ -28,33 +42,34 @@ func TestRenderDeadlineDiscardsVM(t *testing.T) {
 	bundle := filepath.Join(serverDir, "entry-server.cjs")
 	js := `let previous = null;
 globalThis.__PB_SSR__ = {
-  render({ url }) {
-    if (url === '/slow') {
+  fetch(request) {
+    if (new URL(request.url).pathname === '/slow') {
       previous = 'private';
       while (true) {}
     }
-    return {html: previous || 'clean'};
+    return new Response(previous || 'clean', { status: 200 });
   }
 };`
 	if err := os.WriteFile(bundle, []byte(js), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r := New(Config{BuildDir: dir, RenderTimeout: 200 * time.Millisecond})
-	if _, err := r.Render(RenderRequest{URL: "/slow"}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("slow render: got %v, want deadline exceeded", err)
+	defer r.Close()
+	if _, _, err := fetchText(r, "/slow", FetchOptions{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow fetch: got %v, want deadline exceeded", err)
 	}
-	result, err := r.Render(RenderRequest{URL: "/"})
-	if err != nil || result.HTML != "clean" {
-		t.Fatalf("next render: got %+v, %v", result, err)
+	status, body, err := fetchText(r, "/", FetchOptions{})
+	if err != nil || status != 200 || body != "clean" {
+		t.Fatalf("next fetch: got %d, %q, %v", status, body, err)
 	}
 }
 
 func TestCancelFetchReleasesRenderSlot(t *testing.T) {
 	bundle := filepath.Join(t.TempDir(), "entry.cjs")
 	js := `globalThis.__PB_SSR__ = {
-  async render({ url }) {
-    if (url === '/slow') await fetch('/api/wait');
-    return {html: 'ready'};
+  async fetch(request) {
+    if (new URL(request.url).pathname === '/slow') await globalThis.fetch('/api/wait');
+    return new Response('ready', { status: 200 });
   }
 };`
 	if err := os.WriteFile(bundle, []byte(js), 0600); err != nil {
@@ -69,11 +84,13 @@ func TestCancelFetchReleasesRenderSlot(t *testing.T) {
 			<-req.Context().Done()
 		}),
 	})
+	defer r.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.RenderContext(ctx, RenderRequest{URL: "/slow"})
+		req := httptest.NewRequest(http.MethodGet, "/slow", nil).WithContext(ctx)
+		_, err := r.Fetch(req, FetchOptions{})
 		done <- err
 	}()
 	select {
@@ -81,36 +98,37 @@ func TestCancelFetchReleasesRenderSlot(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("subrequest did not start")
 	}
-	if _, err := r.Render(RenderRequest{URL: "/"}); !errors.Is(err, ErrBusy) {
-		t.Fatalf("concurrent render: got %v, want ErrBusy", err)
+	if _, _, err := fetchText(r, "/", FetchOptions{}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("concurrent fetch: got %v, want ErrBusy", err)
 	}
 	cancel()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled render: got %v, want context.Canceled", err)
+			t.Fatalf("canceled fetch: got %v, want context.Canceled", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("subrequest did not stop on cancellation")
 	}
-	if result, err := r.Render(RenderRequest{URL: "/"}); err != nil || result.HTML != "ready" {
-		t.Fatalf("next render: got %+v, %v", result, err)
+	if status, body, err := fetchText(r, "/", FetchOptions{}); err != nil || status != 200 || body != "ready" {
+		t.Fatalf("next fetch: got %d, %q, %v", status, body, err)
 	}
 }
 
 func TestFetchPolicyAndBufferLimit(t *testing.T) {
 	bundle := filepath.Join(t.TempDir(), "entry.cjs")
 	js := `globalThis.__PB_SSR__ = {
-  async render() {
+  async fetch() {
     const requests = [
-      fetch('/denied'),
-      fetch('/ok', { headers: { cookie: 'injected=yes' } }),
-      fetch('/large'),
-      fetch('https://different.test/ok'),
+      globalThis.fetch('/denied'),
+      globalThis.fetch('/ok', { headers: { cookie: 'injected=yes' } }),
+      globalThis.fetch('/ok', { headers: { authorization: 'Bearer injected' } }),
+      globalThis.fetch('/large'),
+      globalThis.fetch('https://different.test/ok'),
     ];
     const rejected = await Promise.all(requests.map(p => p.then(() => false, e => e instanceof TypeError)));
-    const allowed = await fetch('/ok');
-    return {html: rejected.every(Boolean) + ':' + (await allowed.text()) + ':' + allowed.headers.get('set-cookie')};
+    const allowed = await globalThis.fetch('/ok');
+    return new Response(rejected.every(Boolean) + ':' + (await allowed.text()) + ':' + allowed.headers.get('set-cookie'), { status: 200 });
   }
 };`
 	if err := os.WriteFile(bundle, []byte(js), 0600); err != nil {
@@ -118,7 +136,6 @@ func TestFetchPolicyAndBufferLimit(t *testing.T) {
 	}
 	r := New(Config{
 		BundlePath:            bundle,
-		HostCredentialsOnly:   true,
 		MaxFetchResponseBytes: 4,
 		AllowFetch: func(req *http.Request) bool {
 			return req.URL.Path != "/denied"
@@ -141,20 +158,47 @@ func TestFetchPolicyAndBufferLimit(t *testing.T) {
 			}
 		}),
 	})
-	req := RenderRequest{
-		URL:             "//different.test/page",
-		CanonicalOrigin: "https://example.com",
-		Headers:         http.Header{"Cookie": {"host=yes"}},
+	defer r.Close()
+	opts := FetchOptions{
+		Origin:            "https://example.com",
+		SubrequestHeaders: http.Header{"Cookie": {"host=yes"}},
 	}
-	if result, err := r.Render(req); err != nil || result.HTML != "true:ok:null" {
-		t.Fatalf("render: got %+v, %v", result, err)
+	if status, body, err := fetchText(r, "//different.test/page", opts); err != nil || status != 200 || body != "true:ok:null" {
+		t.Fatalf("fetch: got %d, %q, %v", status, body, err)
+	}
+}
+
+func TestAllowJSCredentials(t *testing.T) {
+	js := []byte(`globalThis.__PB_SSR__ = {
+  async fetch() {
+    const res = await globalThis.fetch('/me', {
+      headers: { cookie: 'js=1', authorization: 'Bearer tok' }
+    });
+    return new Response(await res.text(), { status: 200 });
+  }
+};`)
+	h := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.WriteString(w, req.Header.Get("Cookie")+"|"+req.Header.Get("Authorization"))
+	})
+
+	rDefault := New(Config{BundleBytes: js, Handler: h})
+	defer rDefault.Close()
+	if _, _, err := fetchText(rDefault, "/", FetchOptions{}); err == nil {
+		t.Fatal("expected error when AllowJSCredentials is false (default)")
+	}
+
+	rAllowed := New(Config{BundleBytes: js, Handler: h, AllowJSCredentials: true})
+	defer rAllowed.Close()
+	status, body, err := fetchText(rAllowed, "/", FetchOptions{})
+	if err != nil || status != 200 || body != "js=1|Bearer tok" {
+		t.Fatalf("AllowJSCredentials=true: got %d, %q, %v", status, body, err)
 	}
 }
 
 func TestMissingBundleReturnsErrBundleNotFound(t *testing.T) {
 	r := New(Config{BundlePath: filepath.Join(t.TempDir(), "missing.cjs")})
-	_, err := r.Render(RenderRequest{URL: "/"})
-	if !errors.Is(err, ErrBundleNotFound) {
+	defer r.Close()
+	if _, _, err := fetchText(r, "/", FetchOptions{}); !errors.Is(err, ErrBundleNotFound) {
 		t.Fatalf("got err = %v, want ErrBundleNotFound", err)
 	}
 }
@@ -164,46 +208,39 @@ func TestRenderSyncFetchWebAPIsAndPoolReuse(t *testing.T) {
 	bundle := filepath.Join(dir, "entry.cjs")
 	js := `
 globalThis.__PB_SSR__ = {
-  async render(input) {
-    // URL & URLSearchParams bidirectional sync
-    const u = new URL(input.url, input.canonicalOrigin || 'http://127.0.0.1');
+  async fetch(request) {
+    const u = new URL(request.url);
     u.searchParams.set('added', 'yes');
     if (!u.search.includes('added=yes')) throw new Error('URLSearchParams did not sync to URL.search');
 
-    // TextEncoder / TextDecoder & atob / btoa
     const bytes = new TextEncoder().encode('hello');
     const decoded = new TextDecoder().decode(bytes);
     if (decoded !== 'hello') throw new Error('TextDecoder mismatch: ' + decoded);
     if (atob(btoa('abc')) !== 'abc') throw new Error('atob/btoa mismatch');
 
-    // AbortController & FormData & crypto
     const ac = new AbortController();
     const fd = new FormData();
     fd.append('k', 'v');
     const uuid = crypto.randomUUID();
     if (!uuid || uuid.length !== 36) throw new Error('invalid uuid: ' + uuid);
 
-    // localStorage isolation check
     const prev = localStorage.getItem('leak');
     if (prev !== null) throw new Error('localStorage leaked across requests: ' + prev);
-    localStorage.setItem('leak', input.url);
+    localStorage.setItem('leak', u.pathname);
 
-    // In-memory relative fetch
-    const r1 = await fetch('/api/hello?q=' + encodeURIComponent(u.pathname), { signal: ac.signal });
+    const r1 = await globalThis.fetch('/api/hello?q=' + encodeURIComponent(u.pathname), { signal: ac.signal });
     if (!(r1 instanceof Response) || !r1.ok || r1.headers.get('x-test') !== '1' || r1.headers.get('x-req') !== 'forwarded') {
       throw new Error('unexpected r1 status/header');
     }
     const data = await r1.json();
 
-    // In-memory same-origin absolute fetch
-    const r2 = await fetch((input.canonicalOrigin || 'http://127.0.0.1') + '/api/text');
+    const r2 = await globalThis.fetch(u.origin + '/api/text');
     const txt = await r2.text();
 
-    // External-origin fetches must reject
     for (const bad of ['https://evil.test/api']) {
       let blocked = false;
       try {
-        await fetch(bad);
+        await globalThis.fetch(bad);
       } catch (e) {
         if (e instanceof TypeError) {
           blocked = true;
@@ -212,16 +249,10 @@ globalThis.__PB_SSR__ = {
       if (!blocked) throw new Error('disallowed fetch should have been rejected with TypeError: ' + bad);
     }
 
-    return {
+    return new Response('<main data-loc="' + location.pathname + '">' + data.msg + '|' + txt + '</main>', {
       status: 200,
-      headHtml: '<title data-server-seo>' + location.pathname + '</title>',
-      html: '<main data-loc="' + location.pathname + '">' + data.msg + '|' + txt + '</main>',
-      dehydratedState: {
-        url: input.url,
-        xss: '</script><img src=x onerror=1>&\u2028\u2029',
-        msg: data.msg,
-      },
-    };
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
   }
 };
 `
@@ -250,8 +281,8 @@ globalThis.__PB_SSR__ = {
 		BundlePath: bundle,
 		Handler:    mux,
 	})
+	defer r.Close()
 
-	// Run multiple concurrent requests to test pooling & isolation.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -261,37 +292,20 @@ globalThis.__PB_SSR__ = {
 			if i%2 == 1 {
 				path = "/other"
 			}
-			res, err := r.Render(RenderRequest{
-				URL:             path + "?stop=2",
-				CanonicalOrigin: "https://example.com",
-				Headers:         http.Header{"X-Req": []string{"forwarded"}},
+			status, body, err := fetchText(r, path+"?stop=2", FetchOptions{
+				Origin:            "https://example.com",
+				SubrequestHeaders: http.Header{"X-Req": []string{"forwarded"}},
 			})
 			if err != nil {
-				t.Errorf("Render(%d) error: %v", i, err)
+				t.Errorf("Fetch(%d) error: %v", i, err)
 				return
 			}
-			if res.Status != 200 {
-				t.Errorf("status = %d, want 200", res.Status)
-			}
-			wantHead := `<title data-server-seo>` + path + `</title>`
-			if res.HeadHTML != wantHead {
-				t.Errorf("headHtml = %q, want %q", res.HeadHTML, wantHead)
+			if status != 200 {
+				t.Errorf("status = %d, want 200", status)
 			}
 			wantHTML := `<main data-loc="` + path + `">world:` + path + `|ok</main>`
-			if res.HTML != wantHTML {
-				t.Errorf("html = %q, want %q", res.HTML, wantHTML)
-			}
-
-			safe := res.SafeDehydratedJSON()
-			if strings.Contains(safe, "</script>") || strings.Contains(safe, "<img") || strings.Contains(safe, "&") || strings.ContainsRune(safe, '\u2028') || strings.ContainsRune(safe, '\u2029') {
-				t.Errorf("unsafe characters remained in SafeDehydratedJSON: %s", safe)
-			}
-			var decoded map[string]any
-			if err := json.Unmarshal([]byte(safe), &decoded); err != nil {
-				t.Errorf("SafeDehydratedJSON is not valid JSON: %v", err)
-			}
-			if decoded["xss"] != "</script><img src=x onerror=1>&\u2028\u2029" {
-				t.Errorf("round-tripped xss field mismatch: %q", decoded["xss"])
+			if body != wantHTML {
+				t.Errorf("html = %q, want %q", body, wantHTML)
 			}
 		}(i)
 	}
@@ -303,7 +317,7 @@ func TestBundleHotReload(t *testing.T) {
 	bundle := filepath.Join(dir, "entry.cjs")
 
 	writeBundle := func(version string, modTime time.Time) {
-		js := `globalThis.__PB_SSR__ = { render: () => ({ status: 200, html: "` + version + `", dehydratedState: null }) };`
+		js := `globalThis.__PB_SSR__ = { fetch: () => new Response("` + version + `", { status: 200 }) };`
 		if err := os.WriteFile(bundle, []byte(js), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -316,28 +330,30 @@ func TestBundleHotReload(t *testing.T) {
 	writeBundle("v1", t0)
 
 	r := New(Config{BundlePath: bundle})
-	res1, err := r.Render(RenderRequest{URL: "/"})
+	defer r.Close()
+	_, body1, err := fetchText(r, "/", FetchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res1.HTML != "v1" {
-		t.Fatalf("got %q, want v1", res1.HTML)
+	if body1 != "v1" {
+		t.Fatalf("got %q, want v1", body1)
 	}
 	fixed := New(Config{BundlePath: bundle, FixedBundle: true})
-	if result, err := fixed.Render(RenderRequest{URL: "/"}); err != nil || result.HTML != "v1" {
-		t.Fatalf("fixed bundle initial render: got %+v, %v", result, err)
+	defer fixed.Close()
+	if _, body, err := fetchText(fixed, "/", FetchOptions{}); err != nil || body != "v1" {
+		t.Fatalf("fixed bundle initial fetch: got %q, %v", body, err)
 	}
 
 	writeBundle("v2-updated", t0.Add(2*time.Second))
-	res2, err := r.Render(RenderRequest{URL: "/"})
+	_, body2, err := fetchText(r, "/", FetchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res2.HTML != "v2-updated" {
-		t.Fatalf("got %q, want v2-updated", res2.HTML)
+	if body2 != "v2-updated" {
+		t.Fatalf("got %q, want v2-updated", body2)
 	}
-	if result, err := fixed.Render(RenderRequest{URL: "/"}); err != nil || result.HTML != "v1" {
-		t.Fatalf("fixed bundle after replacement: got %+v, %v", result, err)
+	if _, body, err := fetchText(fixed, "/", FetchOptions{}); err != nil || body != "v1" {
+		t.Fatalf("fixed bundle after replacement: got %q, %v", body, err)
 	}
 }
 
@@ -346,12 +362,12 @@ func TestZeroDelayTimerDrainAndConsoleLogger(t *testing.T) {
 	bundle := filepath.Join(dir, "entry.cjs")
 	js := `
 globalThis.__PB_SSR__ = {
-  render() {
+  fetch() {
     console.info('hello', 42);
     const id = setTimeout(() => { throw new Error('long timer should not run'); }, 30000);
     clearTimeout(id);
     return new Promise((resolve) => {
-      setTimeout(() => resolve({ status: 201, html: '<p>async</p>', dehydratedState: { ok: true } }), 0);
+      setTimeout(() => resolve(new Response('<p>async</p>', { status: 201 })), 0);
     });
   }
 };
@@ -369,12 +385,13 @@ globalThis.__PB_SSR__ = {
 			}
 		},
 	})
-	res, err := r.Render(RenderRequest{URL: "/"})
+	defer r.Close()
+	status, body, err := fetchText(r, "/", FetchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Status != 201 || res.HTML != "<p>async</p>" {
-		t.Fatalf("unexpected result: %+v", res)
+	if status != 201 || body != "<p>async</p>" {
+		t.Fatalf("unexpected result: %d %q", status, body)
 	}
 	if logged != "hello" {
 		t.Fatalf("logger got %q, want hello", logged)
@@ -387,8 +404,7 @@ func TestWebAPIsResponseMessageChannelAndIntl(t *testing.T) {
 	js := `
 const bootBase = location.origin;
 globalThis.__PB_SSR__ = {
-  async render() {
-    // Response
+  async fetch() {
     const resp = new Response('{"n":1}', { status: 201, headers: { 'x-foo': 'bar' } });
     if (!(resp instanceof Response) || !resp.ok || resp.headers.get('x-foo') !== 'bar') {
       throw new Error('Response shim failed');
@@ -396,13 +412,11 @@ globalThis.__PB_SSR__ = {
     const respJson = await resp.json();
     if (respJson.n !== 1) throw new Error('Response.json failed');
 
-    // Intl
     const fmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(Date.UTC(2026, 0, 5, 12, 0, 0)));
     const loc = new Intl.Locale('en-US').maximize();
     if (!fmt || loc.getTextInfo().direction !== 'ltr') throw new Error('Intl shim failed');
     if (new Intl.PluralRules('en').select(1) !== 'one') throw new Error('PluralRules failed');
 
-    // MessageChannel via 0-delay timer drain
     const msg = await new Promise((resolve) => {
       const ch = new MessageChannel();
       ch.port1.onmessage = (e) => resolve(e.data);
@@ -410,11 +424,10 @@ globalThis.__PB_SSR__ = {
     });
     if (msg !== 'ping') throw new Error('MessageChannel failed');
 
-    // Module-boot origin fetch when CanonicalOrigin differs
-    const r = await fetch(bootBase + '/api/boot');
+    const r = await globalThis.fetch(bootBase + '/api/boot');
     const txt = await r.text();
 
-    return { status: 200, html: '<p>' + msg + ':' + txt + '</p>', dehydratedState: null };
+    return new Response('<p>' + msg + ':' + txt + '</p>', { status: 200 });
   }
 };
 `
@@ -427,12 +440,13 @@ globalThis.__PB_SSR__ = {
 	})
 
 	r := New(Config{BundlePath: bundle, Handler: mux})
-	res, err := r.Render(RenderRequest{URL: "/", CanonicalOrigin: "https://example.com"})
+	defer r.Close()
+	status, body, err := fetchText(r, "/", FetchOptions{Origin: "https://example.com"})
 	if err != nil {
-		t.Fatalf("Render failed: %v", err)
+		t.Fatalf("Fetch failed: %v", err)
 	}
-	if res.HTML != "<p>ping:boot-ok</p>" {
-		t.Fatalf("got html %q, want %q", res.HTML, "<p>ping:boot-ok</p>")
+	if status != 200 || body != "<p>ping:boot-ok</p>" {
+		t.Fatalf("got %d %q, want 200 %q", status, body, "<p>ping:boot-ok</p>")
 	}
 }
 
@@ -449,22 +463,20 @@ func TestFetchNonAPIRoutesAndIsSubrequest(t *testing.T) {
 	bundle := filepath.Join(dir, "entry.cjs")
 	js := `
 globalThis.__PB_SSR__ = {
-  async render() {
-    const g = await fetch('/graphql', {
+  async fetch() {
+    const g = await globalThis.fetch('/graphql', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{"query":"{hello}"}',
     });
     if (!g.ok) throw new Error('graphql failed: ' + g.status);
-    const tResp = await fetch('/trpc/hello');
+    const tResp = await globalThis.fetch('/trpc/hello');
     if (!tResp.ok) throw new Error('trpc failed: ' + tResp.status);
-    const fallback = await fetch('/some-spa-route');
+    const fallback = await globalThis.fetch('/some-spa-route');
 
-    return {
+    return new Response('<p>' + (await g.text()) + '|' + (await tResp.text()) + '|spa=' + fallback.status + '</p>', {
       status: 200,
-      html: '<p>' + (await g.text()) + '|' + (await tResp.text()) + '|spa=' + fallback.status + '</p>',
-      dehydratedState: null,
-    };
+    });
   }
 };
 `
@@ -494,18 +506,19 @@ globalThis.__PB_SSR__ = {
 	})
 
 	r := New(Config{BundlePath: bundle, Handler: mux})
-	res, err := r.Render(RenderRequest{URL: "/", CanonicalOrigin: "https://example.com"})
+	defer r.Close()
+	status, body, err := fetchText(r, "/", FetchOptions{Origin: "https://example.com"})
 	if err != nil {
-		t.Fatalf("r.Render failed: %v", err)
+		t.Fatalf("r.Fetch failed: %v", err)
 	}
-	if res.HTML != "<p>gql-ok|trpc-ok|spa=404</p>" {
-		t.Fatalf("HTML = %q, want %q", res.HTML, "<p>gql-ok|trpc-ok|spa=404</p>")
+	if status != 200 || body != "<p>gql-ok|trpc-ok|spa=404</p>" {
+		t.Fatalf("got %d %q, want 200 %q", status, body, "<p>gql-ok|trpc-ok|spa=404</p>")
 	}
 }
 
 func TestWarmupCloseAndStats(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { render: ({ url }) => ({ status: 200, html: url }) };`),
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: (req) => new Response(new URL(req.url).pathname, { status: 200 }) };`),
 		PoolSize:    3,
 	})
 
@@ -526,13 +539,13 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Warmup(0): stats = %+v", st)
 	}
 
-	res, err := r.Render(RenderRequest{URL: "/hello"})
-	if err != nil || res.HTML != "/hello" {
-		t.Fatalf("Render: got %+v, %v", res, err)
+	status, body, err := fetchText(r, "/hello", FetchOptions{})
+	if err != nil || status != 200 || body != "/hello" {
+		t.Fatalf("Fetch: got %d, %q, %v", status, body, err)
 	}
 	st = r.Stats()
 	if st.TotalRenders != 1 || st.ActiveRenders != 0 || st.IdleVMs != 3 || st.VMCreations != 3 {
-		t.Fatalf("after Render: stats = %+v", st)
+		t.Fatalf("after Fetch: stats = %+v", st)
 	}
 
 	if err := r.Close(); err != nil {
@@ -546,12 +559,6 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Close: IdleVMs = %d, want 0", st.IdleVMs)
 	}
 
-	if _, err := r.Render(RenderRequest{URL: "/"}); !errors.Is(err, ErrClosed) {
-		t.Fatalf("Render after Close: got %v, want ErrClosed", err)
-	}
-	if _, err := r.RenderContext(t.Context(), RenderRequest{URL: "/"}); !errors.Is(err, ErrClosed) {
-		t.Fatalf("RenderContext after Close: got %v, want ErrClosed", err)
-	}
 	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Fetch after Close: got %v, want ErrClosed", err)
 	}
@@ -565,9 +572,9 @@ func TestMaxRendersPerVMRecycling(t *testing.T) {
 		BundleBytes: []byte(`
 let count = 0;
 globalThis.__PB_SSR__ = {
-  render() {
+  fetch() {
     count++;
-    return { status: 200, html: String(count) };
+    return new Response(String(count), { status: 200 });
   }
 };`),
 		PoolSize:        1,
@@ -577,11 +584,11 @@ globalThis.__PB_SSR__ = {
 
 	var outputs []string
 	for i := 0; i < 5; i++ {
-		res, err := r.Render(RenderRequest{URL: "/"})
+		_, body, err := fetchText(r, "/", FetchOptions{})
 		if err != nil {
-			t.Fatalf("Render %d: %v", i, err)
+			t.Fatalf("Fetch %d: %v", i, err)
 		}
-		outputs = append(outputs, res.HTML)
+		outputs = append(outputs, body)
 	}
 	want := []string{"1", "2", "1", "2", "1"}
 	if strings.Join(outputs, ",") != strings.Join(want, ",") {
@@ -595,59 +602,64 @@ globalThis.__PB_SSR__ = {
 
 func TestBundleBytesAndBundleFS(t *testing.T) {
 	rBytes := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { render: () => ({ status: 200, html: 'from-bytes' }) };`),
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('from-bytes', { status: 200 }) };`),
 		BundleName:  "virtual-ssr.cjs",
 	})
-	res, err := rBytes.Render(RenderRequest{URL: "/"})
-	if err != nil || res.HTML != "from-bytes" {
-		t.Fatalf("BundleBytes render: got %+v, %v", res, err)
+	defer rBytes.Close()
+	_, body, err := fetchText(rBytes, "/", FetchOptions{})
+	if err != nil || body != "from-bytes" {
+		t.Fatalf("BundleBytes fetch: got %q, %v", body, err)
 	}
 
 	fsys := fstest.MapFS{
 		"dist/server/entry-server.cjs": &fstest.MapFile{
-			Data: []byte(`globalThis.__PB_SSR__ = { render: () => ({ status: 200, html: 'from-fs' }) };`),
+			Data: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('from-fs', { status: 200 }) };`),
 		},
 	}
 	rFS := New(Config{
 		BundleFS:   fsys,
 		BundlePath: "/dist/server/entry-server.cjs",
 	})
-	res, err = rFS.Render(RenderRequest{URL: "/"})
-	if err != nil || res.HTML != "from-fs" {
-		t.Fatalf("BundleFS render: got %+v, %v", res, err)
+	defer rFS.Close()
+	_, body, err = fetchText(rFS, "/", FetchOptions{})
+	if err != nil || body != "from-fs" {
+		t.Fatalf("BundleFS fetch: got %q, %v", body, err)
 	}
 
 	rMissing := New(Config{
 		BundleFS:   fsys,
 		BundlePath: "dist/server/missing.cjs",
 	})
-	if _, err := rMissing.Render(RenderRequest{URL: "/"}); !errors.Is(err, ErrBundleNotFound) {
+	defer rMissing.Close()
+	if _, _, err := fetchText(rMissing, "/", FetchOptions{}); !errors.Is(err, ErrBundleNotFound) {
 		t.Fatalf("missing BundleFS: got %v, want ErrBundleNotFound", err)
 	}
 }
 
 func TestOnInitVMHook(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { render: () => ({ status: 200, html: globalThis.__customHost('go') }) };`),
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response(globalThis.__customHost('go'), { status: 200 }) };`),
 		OnInitVM: func(vm *goja.Runtime) error {
 			return vm.Set("__customHost", func(s string) string {
 				return "hello-" + s
 			})
 		},
 	})
-	res, err := r.Render(RenderRequest{URL: "/"})
-	if err != nil || res.HTML != "hello-go" {
-		t.Fatalf("OnInitVM render: got %+v, %v", res, err)
+	defer r.Close()
+	_, body, err := fetchText(r, "/", FetchOptions{})
+	if err != nil || body != "hello-go" {
+		t.Fatalf("OnInitVM fetch: got %q, %v", body, err)
 	}
 
 	sentinel := errors.New("hook boom")
 	rFail := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { render: () => ({ html: 'never' }) };`),
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('never') };`),
 		OnInitVM: func(vm *goja.Runtime) error {
 			return sentinel
 		},
 	})
-	if _, err := rFail.Render(RenderRequest{URL: "/"}); !errors.Is(err, sentinel) {
+	defer rFail.Close()
+	if _, _, err := fetchText(rFail, "/", FetchOptions{}); !errors.Is(err, sentinel) {
 		t.Fatalf("OnInitVM error: got %v, want %v", err, sentinel)
 	}
 }
@@ -658,9 +670,10 @@ func TestAcquireTimeout(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render({ url }) {
-    if (url === '/hold') await fetch('/hold');
-    return { status: 200, html: url };
+  async fetch(request) {
+    const p = new URL(request.url).pathname;
+    if (p === '/hold') await globalThis.fetch('/hold');
+    return new Response(p, { status: 200 });
   }
 };`),
 		MaxConcurrent:  1,
@@ -671,16 +684,17 @@ globalThis.__PB_SSR__ = {
 			_, _ = io.WriteString(w, "ok")
 		}),
 	})
+	defer r.Close()
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.Render(RenderRequest{URL: "/hold"})
+		_, _, err := fetchText(r, "/hold", FetchOptions{})
 		done <- err
 	}()
 	<-started
 
 	// Second request times out waiting for the single slot.
-	if _, err := r.Render(RenderRequest{URL: "/timeout"}); !errors.Is(err, ErrBusy) {
+	if _, _, err := fetchText(r, "/timeout", FetchOptions{}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("expected ErrBusy on AcquireTimeout, got %v", err)
 	}
 
@@ -689,12 +703,12 @@ globalThis.__PB_SSR__ = {
 		time.Sleep(25 * time.Millisecond)
 		close(release)
 	}()
-	res, err := r.Render(RenderRequest{URL: "/acquired"})
-	if err != nil || res.HTML != "/acquired" {
-		t.Fatalf("expected slot acquisition after release: got %+v, %v", res, err)
+	_, body, err := fetchText(r, "/acquired", FetchOptions{})
+	if err != nil || body != "/acquired" {
+		t.Fatalf("expected slot acquisition after release: got %q, %v", body, err)
 	}
 	if err := <-done; err != nil {
-		t.Fatalf("first render failed: %v", err)
+		t.Fatalf("first fetch failed: %v", err)
 	}
 }
 
@@ -702,18 +716,19 @@ func TestThenableReturnValue(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  render({ url }) {
+  fetch(request) {
     return {
       then(resolve) {
-        setTimeout(() => resolve({ status: 200, html: 'thenable:' + url }), 0);
+        setTimeout(() => resolve(new Response('thenable:' + new URL(request.url).pathname, { status: 200 })), 0);
       }
     };
   }
 };`),
 	})
-	res, err := r.Render(RenderRequest{URL: "/ok"})
-	if err != nil || res.HTML != "thenable:/ok" {
-		t.Fatalf("thenable render: got %+v, %v", res, err)
+	defer r.Close()
+	_, body, err := fetchText(r, "/ok", FetchOptions{})
+	if err != nil || body != "thenable:/ok" {
+		t.Fatalf("thenable fetch: got %q, %v", body, err)
 	}
 }
 
@@ -721,16 +736,16 @@ func TestMaxFetchCount(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render() {
-    const a = await (await fetch('/ping')).text();
-    const b = await (await fetch('/ping')).text();
+  async fetch() {
+    const a = await (await globalThis.fetch('/ping')).text();
+    const b = await (await globalThis.fetch('/ping')).text();
     let blocked = false;
     try {
-      await fetch('/ping');
+      await globalThis.fetch('/ping');
     } catch (e) {
       blocked = e instanceof TypeError;
     }
-    return { status: 200, html: a + ':' + b + ':' + blocked };
+    return new Response(a + ':' + b + ':' + blocked, { status: 200 });
   }
 };`),
 		MaxFetchCount: 2,
@@ -738,9 +753,10 @@ globalThis.__PB_SSR__ = {
 			_, _ = io.WriteString(w, "pong")
 		}),
 	})
-	res, err := r.Render(RenderRequest{URL: "/"})
-	if err != nil || res.HTML != "pong:pong:true" {
-		t.Fatalf("MaxFetchCount: got %+v, %v", res, err)
+	defer r.Close()
+	_, body, err := fetchText(r, "/", FetchOptions{})
+	if err != nil || body != "pong:pong:true" {
+		t.Fatalf("MaxFetchCount: got %q, %v", body, err)
 	}
 }
 
@@ -803,51 +819,49 @@ func TestFetchBodiesAndRedirects(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render() {
-    const rBin = await fetch('/bin', { method: 'POST', body: new Uint8Array([0x00, 0xff, 0x10, 0x20]) });
+  async fetch() {
+    const rBin = await globalThis.fetch('/bin', { method: 'POST', body: new Uint8Array([0x00, 0xff, 0x10, 0x20]) });
     const sp = new URLSearchParams({ a: '1 2' });
-    const rUrlForm = await fetch('/form-url', { method: 'POST', body: sp });
+    const rUrlForm = await globalThis.fetch('/form-url', { method: 'POST', body: sp });
 
     const fd = new FormData();
     fd.append('name', 'alice');
     fd.append('file', new File([new Uint8Array([1, 2, 3])], 'hello.bin', { type: 'application/octet-stream' }));
-    const rMulti = await fetch('/multipart', { method: 'POST', body: fd });
+    const rMulti = await globalThis.fetch('/multipart', { method: 'POST', body: fd });
 
     const reqObj = new Request('/req-body', { method: 'POST', body: 'from-request' });
-    const rReq = await fetch(reqObj);
+    const rReq = await globalThis.fetch(reqObj);
 
-    const rFollow = await fetch('/redir-start', { method: 'POST', body: 'drop-me' });
-    const rManual = await fetch('/redir-start', { redirect: 'manual' });
-    const rErr = await fetch('/redir-start', { redirect: 'error' }).then(() => false, e => e instanceof TypeError);
-    const rSSRF = await fetch('/redir-ssrf').then(() => false, e => e instanceof TypeError);
-    const rLoop = await fetch('/redir-loop').then(() => false, e => e instanceof TypeError);
+    const rFollow = await globalThis.fetch('/redir-start', { method: 'POST', body: 'drop-me' });
+    const rManual = await globalThis.fetch('/redir-start', { redirect: 'manual' });
+    const rErr = await globalThis.fetch('/redir-start', { redirect: 'error' }).then(() => false, e => e instanceof TypeError);
+    const rSSRF = await globalThis.fetch('/redir-ssrf').then(() => false, e => e instanceof TypeError);
+    const rLoop = await globalThis.fetch('/redir-loop').then(() => false, e => e instanceof TypeError);
 
-    return {
-      status: 200,
-      html: [
-        await rBin.text(),
-        await rUrlForm.text(),
-        await rMulti.text(),
-        await rReq.text(),
-        rFollow.redirected + ':' + (await rFollow.text()),
-        rManual.status + ':' + rManual.redirected,
-        String(rErr),
-        String(rSSRF),
-        String(rLoop),
-      ].join('|'),
-    };
+    return new Response([
+      await rBin.text(),
+      await rUrlForm.text(),
+      await rMulti.text(),
+      await rReq.text(),
+      rFollow.redirected + ':' + (await rFollow.text()),
+      rManual.status + ':' + rManual.redirected,
+      String(rErr),
+      String(rSSRF),
+      String(rLoop),
+    ].join('|'), { status: 200 });
   }
 };`),
 		Handler: mux,
 	})
+	defer r.Close()
 
-	res, err := r.Render(RenderRequest{URL: "/", CanonicalOrigin: "https://example.com"})
+	_, body, err := fetchText(r, "/", FetchOptions{Origin: "https://example.com"})
 	if err != nil {
-		t.Fatalf("Render: %v", err)
+		t.Fatalf("Fetch: %v", err)
 	}
 	want := "bin-ok|urlform-ok|multipart-ok|from-request|true:GET:arrived|302:false|true|true|true"
-	if res.HTML != want {
-		t.Fatalf("got %q, want %q", res.HTML, want)
+	if body != want {
+		t.Fatalf("got %q, want %q", body, want)
 	}
 }
 
@@ -867,14 +881,14 @@ func TestFetchConcurrentSubrequestsRunInParallel(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render() {
+  async fetch() {
     const resps = await Promise.all([
-      fetch('/slow?id=1'),
-      fetch('/slow?id=2'),
-      fetch('/slow?id=3'),
+      globalThis.fetch('/slow?id=1'),
+      globalThis.fetch('/slow?id=2'),
+      globalThis.fetch('/slow?id=3'),
     ]);
     const texts = await Promise.all(resps.map(r => r.text()));
-    return { status: 200, html: texts.join(',') };
+    return new Response(texts.join(','), { status: 200 });
   }
 };`),
 		RenderTimeout: 2 * time.Second,
@@ -891,12 +905,12 @@ globalThis.__PB_SSR__ = {
 	})
 	defer r.Close()
 
-	res, err := r.Render(RenderRequest{URL: "/"})
+	_, body, err := fetchText(r, "/", FetchOptions{})
 	if err != nil {
-		t.Fatalf("Render: %v", err)
+		t.Fatalf("Fetch: %v", err)
 	}
-	if res.HTML != "ok-1,ok-2,ok-3" {
-		t.Fatalf("got %q, want %q", res.HTML, "ok-1,ok-2,ok-3")
+	if body != "ok-1,ok-2,ok-3" {
+		t.Fatalf("got %q, want %q", body, "ok-1,ok-2,ok-3")
 	}
 }
 
@@ -907,10 +921,10 @@ func TestFetchFireAndForgetCanceledOnReturn(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render() {
-    fetch('/hang');
-    await fetch('/sync');
-    return { status: 200, html: 'done' };
+  async fetch() {
+    globalThis.fetch('/hang');
+    await globalThis.fetch('/sync');
+    return new Response('done', { status: 200 });
   }
 };`),
 		RenderTimeout: 2 * time.Second,
@@ -930,12 +944,12 @@ globalThis.__PB_SSR__ = {
 	})
 	defer r.Close()
 
-	res, err := r.Render(RenderRequest{URL: "/"})
+	_, body, err := fetchText(r, "/", FetchOptions{})
 	if err != nil {
-		t.Fatalf("Render: %v", err)
+		t.Fatalf("Fetch: %v", err)
 	}
-	if res.HTML != "done" {
-		t.Fatalf("got %q, want %q", res.HTML, "done")
+	if body != "done" {
+		t.Fatalf("got %q, want %q", body, "done")
 	}
 	select {
 	case <-canceled:
@@ -947,12 +961,12 @@ globalThis.__PB_SSR__ = {
 func TestGlobalCleanupPreventsCrossRequestLeak(t *testing.T) {
 	js := `
 globalThis.__PB_SSR__ = {
-  render({ url }) {
-    if (url === '/set') {
+  fetch(request) {
+    if (new URL(request.url).pathname === '/set') {
       globalThis.leakedSecret = 'alice';
-      return { status: 200, html: 'set:' + globalThis.leakedSecret };
+      return new Response('set:' + globalThis.leakedSecret, { status: 200 });
     }
-    return { status: 200, html: typeof globalThis.leakedSecret + ':' + String(globalThis.leakedSecret) };
+    return new Response(typeof globalThis.leakedSecret + ':' + String(globalThis.leakedSecret), { status: 200 });
   }
 };`
 
@@ -962,11 +976,11 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rClean.Close()
 
-	if res, err := rClean.Render(RenderRequest{URL: "/set"}); err != nil || res.HTML != "set:alice" {
-		t.Fatalf("set render = %+v, %v", res, err)
+	if _, body, err := fetchText(rClean, "/set", FetchOptions{}); err != nil || body != "set:alice" {
+		t.Fatalf("set fetch = %q, %v", body, err)
 	}
-	if res, err := rClean.Render(RenderRequest{URL: "/check"}); err != nil || res.HTML != "undefined:undefined" {
-		t.Fatalf("check render = %+v, %v (expected clean global)", res, err)
+	if _, body, err := fetchText(rClean, "/check", FetchOptions{}); err != nil || body != "undefined:undefined" {
+		t.Fatalf("check fetch = %q, %v (expected clean global)", body, err)
 	}
 
 	rDirty := New(Config{
@@ -976,11 +990,11 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rDirty.Close()
 
-	if res, err := rDirty.Render(RenderRequest{URL: "/set"}); err != nil || res.HTML != "set:alice" {
-		t.Fatalf("dirty set render = %+v, %v", res, err)
+	if _, body, err := fetchText(rDirty, "/set", FetchOptions{}); err != nil || body != "set:alice" {
+		t.Fatalf("dirty set fetch = %q, %v", body, err)
 	}
-	if res, err := rDirty.Render(RenderRequest{URL: "/check"}); err != nil || res.HTML != "string:alice" {
-		t.Fatalf("dirty check render = %+v, %v (expected preserved global)", res, err)
+	if _, body, err := fetchText(rDirty, "/check", FetchOptions{}); err != nil || body != "string:alice" {
+		t.Fatalf("dirty check fetch = %q, %v (expected preserved global)", body, err)
 	}
 }
 
@@ -989,25 +1003,25 @@ func TestFreshVMIsolatesModuleState(t *testing.T) {
 		BundleBytes: []byte(`
 let counter = 0;
 globalThis.__PB_SSR__ = {
-  render() {
+  fetch() {
     counter++;
-    return { status: 200, html: String(counter) };
+    return new Response(String(counter), { status: 200 });
   }
 };`),
 		PoolSize: 2,
 	})
 	defer r.Close()
 
-	res1, err := r.Render(RenderRequest{URL: "/", FreshVM: true})
-	if err != nil || res1.HTML != "1" {
-		t.Fatalf("first FreshVM render = %+v, %v", res1, err)
+	_, body1, err := fetchText(r, "/", FetchOptions{FreshVM: true})
+	if err != nil || body1 != "1" {
+		t.Fatalf("first FreshVM fetch = %q, %v", body1, err)
 	}
-	res2, err := r.Render(RenderRequest{URL: "/", FreshVM: true})
-	if err != nil || res2.HTML != "1" {
-		t.Fatalf("second FreshVM render = %+v, %v", res2, err)
+	_, body2, err := fetchText(r, "/", FetchOptions{FreshVM: true})
+	if err != nil || body2 != "1" {
+		t.Fatalf("second FreshVM fetch = %q, %v", body2, err)
 	}
 	if st := r.Stats(); st.IdleVMs != 0 || st.VMCreations != 2 {
-		t.Fatalf("unexpected stats after FreshVM renders: %+v", st)
+		t.Fatalf("unexpected stats after FreshVM fetches: %+v", st)
 	}
 }
 
@@ -1015,8 +1029,8 @@ func TestMaxIdleTimeEvictsStaleVMs(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  render() {
-    return { status: 200, html: 'ok' };
+  fetch() {
+    return new Response('ok', { status: 200 });
   }
 };`),
 		PoolSize:    2,
@@ -1033,12 +1047,83 @@ globalThis.__PB_SSR__ = {
 
 	time.Sleep(35 * time.Millisecond)
 
-	res, err := r.Render(RenderRequest{URL: "/"})
-	if err != nil || res.HTML != "ok" {
-		t.Fatalf("Render after idle = %+v, %v", res, err)
+	_, body, err := fetchText(r, "/", FetchOptions{})
+	if err != nil || body != "ok" {
+		t.Fatalf("Fetch after idle = %q, %v", body, err)
 	}
 	st := r.Stats()
 	if st.VMEvictions < 1 || st.VMCreations < 2 {
 		t.Fatalf("expected eviction and recreation, got stats: %+v", st)
+	}
+}
+
+func TestProductionSafeDefaultsAndNegativeOverrides(t *testing.T) {
+	r := New(Config{
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('ok') };`),
+	})
+	defer r.Close()
+
+	wantConcurrent := max(2, min(8, runtime.GOMAXPROCS(0)))
+	if r.cfg.RenderTimeout != 3*time.Second {
+		t.Fatalf("RenderTimeout = %v, want 3s", r.cfg.RenderTimeout)
+	}
+	if r.cfg.MaxConcurrent != wantConcurrent || cap(r.slots) != wantConcurrent {
+		t.Fatalf("MaxConcurrent = %d (slots=%d), want %d", r.cfg.MaxConcurrent, cap(r.slots), wantConcurrent)
+	}
+	if r.cfg.PoolSize != wantConcurrent {
+		t.Fatalf("PoolSize = %d, want %d", r.cfg.PoolSize, wantConcurrent)
+	}
+	if r.cfg.MaxRendersPerVM != 500 {
+		t.Fatalf("MaxRendersPerVM = %d, want 500", r.cfg.MaxRendersPerVM)
+	}
+	if r.cfg.MaxIdleTime != 5*time.Minute {
+		t.Fatalf("MaxIdleTime = %v, want 5m", r.cfg.MaxIdleTime)
+	}
+	if r.cfg.MaxFetchCount != 32 {
+		t.Fatalf("MaxFetchCount = %d, want 32", r.cfg.MaxFetchCount)
+	}
+	if r.cfg.MaxFetchResponseBytes != 8<<20 {
+		t.Fatalf("MaxFetchResponseBytes = %d, want %d", r.cfg.MaxFetchResponseBytes, 8<<20)
+	}
+	if r.cfg.MaxResponseBodyBytes != 8<<20 {
+		t.Fatalf("MaxResponseBodyBytes = %d, want %d", r.cfg.MaxResponseBodyBytes, 8<<20)
+	}
+	if r.cfg.AllowJSCredentials {
+		t.Fatal("AllowJSCredentials = true, want false")
+	}
+
+	// Negative values disable limits cleanly.
+	rUnlimited := New(Config{
+		BundleBytes: []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch() {
+    for (let i = 0; i < 35; i++) {
+      const res = await globalThis.fetch('/ping');
+      await res.text();
+    }
+    return new Response('ok', { status: 200 });
+  }
+};`),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			_, _ = io.WriteString(w, "pong")
+		}),
+		RenderTimeout:         -1,
+		MaxConcurrent:         -1,
+		MaxRendersPerVM:       -1,
+		MaxIdleTime:           -1,
+		MaxFetchCount:         -1,
+		MaxFetchResponseBytes: -1,
+		MaxResponseBodyBytes:  -1,
+	})
+	defer rUnlimited.Close()
+
+	if rUnlimited.slots != nil {
+		t.Fatal("expected nil slots when MaxConcurrent < 0")
+	}
+	if rUnlimited.poolSize() != max(2, runtime.GOMAXPROCS(0)) {
+		t.Fatalf("poolSize() = %d, want %d", rUnlimited.poolSize(), max(2, runtime.GOMAXPROCS(0)))
+	}
+	if status, body, err := fetchText(rUnlimited, "/", FetchOptions{}); err != nil || status != 200 || body != "ok" {
+		t.Fatalf("unlimited fetch: got %d, %q, %v", status, body, err)
 	}
 }

@@ -145,7 +145,7 @@ func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
 		if ctx.handler == nil {
 			return rejectTypeErr("fetch: no HTTP handler configured for SSR")
 		}
-		if ctx.hostCredentialsOnly && (headers["Cookie"] != nil || headers["Authorization"] != nil) {
+		if !ctx.allowJSCredentials && (headers["Cookie"] != nil || headers["Authorization"] != nil) {
 			return rejectTypeErr("fetch: SSR credentials must come from the host request")
 		}
 

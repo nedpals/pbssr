@@ -101,8 +101,9 @@ func TestReact19RenderToString(t *testing.T) {
 	ensureBuilt(t)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		Handler:    newReactStringHandler(),
+		BundlePath:    "dist/react-string.cjs",
+		Handler:       newReactStringHandler(),
+		MaxConcurrent: 16,
 	})
 	defer r.Close()
 
@@ -205,8 +206,9 @@ func TestReact19RenderToReadableStream(t *testing.T) {
 	ensureBuilt(t)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-stream.cjs",
-		Handler:    newReactStreamHandler(),
+		BundlePath:    "dist/react-stream.cjs",
+		Handler:       newReactStreamHandler(),
+		MaxConcurrent: 16,
 	})
 	defer r.Close()
 
@@ -451,8 +453,9 @@ func BenchmarkReact19RenderToStringWarm(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		Handler:    newReactStringHandler(),
+		BundlePath:    "dist/react-string.cjs",
+		Handler:       newReactStringHandler(),
+		MaxConcurrent: 16,
 	})
 	defer r.Close()
 
@@ -480,8 +483,9 @@ func BenchmarkReact19RenderToReadableStreamWarm(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-stream.cjs",
-		Handler:    newReactStreamHandler(),
+		BundlePath:    "dist/react-stream.cjs",
+		Handler:       newReactStreamHandler(),
+		MaxConcurrent: 16,
 	})
 	defer r.Close()
 
@@ -930,8 +934,9 @@ func BenchmarkReact19ServeFetchStreamingWarm(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-stream.cjs",
-		Handler:    newReactStreamHandler(),
+		BundlePath:    "dist/react-stream.cjs",
+		Handler:       newReactStreamHandler(),
+		MaxConcurrent: 16,
 	})
 	defer r.Close()
 
@@ -955,8 +960,9 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		Handler:    newReactStringHandler(),
+		BundlePath:    "dist/react-string.cjs",
+		Handler:       newReactStringHandler(),
+		MaxConcurrent: 16,
 	})
 	defer r.Close()
 

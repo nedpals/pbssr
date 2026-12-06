@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,13 +23,27 @@ import (
 	"github.com/nedpals/playground/pbssr/nodejs"
 )
 
+func fetchBody(t *testing.T, r *pbssr.Renderer, target string) string {
+	t.Helper()
+	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, target, nil), pbssr.FetchOptions{})
+	if err != nil {
+		t.Fatalf("Fetch(%q) failed: %v", target, err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("ReadAll(%q) failed: %v", target, err)
+	}
+	return string(b)
+}
+
 func TestBufferInteropAndPoolReuse(t *testing.T) {
 	var gotBody string
 	r := pbssr.New(pbssr.Config{
 		PoolSize: 2,
 		BundleBytes: []byte(`
 			globalThis.__PB_SSR__ = {
-				async render(input) {
+				async fetch(request) {
 					globalThis.__strayGlobal = 'should-be-cleaned';
 
 					const { Buffer: ReqBuf } = require('node:buffer');
@@ -37,13 +52,14 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 						throw new Error('Buffer identity mismatch');
 					}
 
-					const buf = Buffer.from('hello-' + input.url, 'utf8');
+					const pathname = new URL(request.url).pathname;
+					const buf = Buffer.from('hello-' + pathname, 'utf8');
 					if (!ArrayBuffer.isView(buf)) {
 						throw new Error('Buffer should satisfy ArrayBuffer.isView');
 					}
 
 					const decoded = new TextDecoder().decode(buf);
-					if (decoded !== 'hello-' + input.url) {
+					if (decoded !== 'hello-' + pathname) {
 						throw new Error('TextDecoder failed on Buffer: ' + decoded);
 					}
 
@@ -62,7 +78,7 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 						throw new Error('Blob failed on Buffer: ' + blobText);
 					}
 
-					const resp = await fetch('/echo', { method: 'POST', body: buf });
+					const resp = await globalThis.fetch('/echo', { method: 'POST', body: buf });
 					const echoed = await resp.text();
 					if (echoed !== decoded) {
 						throw new Error('fetch body failed on Buffer: ' + echoed);
@@ -74,10 +90,9 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 						throw new Error('base64 roundtrip failed');
 					}
 
-					return {
+					return new Response(echoed + '|' + hex.slice(0, 8) + '|' + String(typeof globalThis.__strayGlobal), {
 						status: 200,
-						html: echoed + '|' + hex.slice(0, 8) + '|' + String(typeof globalThis.__strayGlobal),
-					};
+					});
 				}
 			};
 		`),
@@ -92,16 +107,13 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 	defer r.Close()
 
 	for i := 0; i < 4; i++ {
-		res, err := r.Render(pbssr.RenderRequest{URL: fmt.Sprintf("/p%d", i)})
-		if err != nil {
-			t.Fatalf("render %d failed: %v", i, err)
-		}
+		body := fetchBody(t, r, fmt.Sprintf("/p%d", i))
 		wantPrefix := fmt.Sprintf("hello-/p%d|", i)
-		if !strings.HasPrefix(res.HTML, wantPrefix) {
-			t.Fatalf("render %d HTML = %q, want prefix %q", i, res.HTML, wantPrefix)
+		if !strings.HasPrefix(body, wantPrefix) {
+			t.Fatalf("fetch %d body = %q, want prefix %q", i, body, wantPrefix)
 		}
 		if gotBody != fmt.Sprintf("hello-/p%d", i) {
-			t.Fatalf("render %d fetch body = %q", i, gotBody)
+			t.Fatalf("fetch %d subrequest body = %q", i, gotBody)
 		}
 	}
 
@@ -115,13 +127,10 @@ func TestDisableBuffer(t *testing.T) {
 	r := pbssr.New(pbssr.Config{
 		BundleBytes: []byte(`
 			globalThis.__PB_SSR__ = {
-				render() {
+				fetch() {
 					const hasGlobal = typeof globalThis.Buffer !== 'undefined';
 					const { Buffer: ModBuf } = require('node:buffer');
-					return {
-						status: 200,
-						html: String(hasGlobal) + ':' + ModBuf.from('ok').toString('hex'),
-					};
+					return new Response(String(hasGlobal) + ':' + ModBuf.from('ok').toString('hex'), { status: 200 });
 				}
 			};
 		`),
@@ -129,12 +138,8 @@ func TestDisableBuffer(t *testing.T) {
 	})
 	defer r.Close()
 
-	res, err := r.Render(pbssr.RenderRequest{URL: "/"})
-	if err != nil {
-		t.Fatalf("Render failed: %v", err)
-	}
-	if res.HTML != "false:6f6b" {
-		t.Fatalf("HTML = %q, want false:6f6b", res.HTML)
+	if got := fetchBody(t, r, "/"); got != "false:6f6b" {
+		t.Fatalf("body = %q, want false:6f6b", got)
 	}
 }
 
@@ -143,17 +148,14 @@ func TestUtilAndURLModules(t *testing.T) {
 		r := pbssr.New(pbssr.Config{
 			BundleBytes: []byte(`
 				globalThis.__PB_SSR__ = {
-					render() {
+					fetch() {
 						const util = require('node:util');
 						const nodeUrl = require('node:url');
 						const formatted = util.format('id=%d name=%s', 7, 'pbssr');
 						const ascii = nodeUrl.domainToASCII('münchen.de');
 						const canParse = URL.canParse('https://example.com/a');
 						const parsed = URL.parse('/x', 'https://example.com');
-						return {
-							status: 200,
-							html: [formatted, ascii, String(canParse), parsed.href].join('|'),
-						};
+						return new Response([formatted, ascii, String(canParse), parsed.href].join('|'), { status: 200 });
 					}
 				};
 			`),
@@ -161,13 +163,9 @@ func TestUtilAndURLModules(t *testing.T) {
 		})
 		defer r.Close()
 
-		res, err := r.Render(pbssr.RenderRequest{URL: "/"})
-		if err != nil {
-			t.Fatalf("Render failed: %v", err)
-		}
 		want := "id=7 name=pbssr|xn--mnchen-3ya.de|true|https://example.com/x"
-		if res.HTML != want {
-			t.Fatalf("HTML = %q, want %q", res.HTML, want)
+		if got := fetchBody(t, r, "/"); got != want {
+			t.Fatalf("body = %q, want %q", got, want)
 		}
 	})
 
@@ -176,11 +174,11 @@ func TestUtilAndURLModules(t *testing.T) {
 		r := pbssr.New(pbssr.Config{
 			BundleBytes: []byte(`
 				globalThis.__PB_SSR__ = {
-					async render() {
+					async fetch() {
 						const u = new URL('/submit?k=1', 'https://example.com');
 						const params = new URLSearchParams({ a: '1', b: 'two words' });
-						const res = await fetch(u.pathname, { method: 'POST', body: params });
-						return { status: res.status, html: await res.text() };
+						const res = await globalThis.fetch(u.pathname, { method: 'POST', body: params });
+						return new Response(await res.text(), { status: res.status });
 					}
 				};
 			`),
@@ -195,12 +193,8 @@ func TestUtilAndURLModules(t *testing.T) {
 		})
 		defer r.Close()
 
-		res, err := r.Render(pbssr.RenderRequest{URL: "/"})
-		if err != nil {
-			t.Fatalf("Render failed: %v", err)
-		}
-		if res.HTML != "submitted" {
-			t.Fatalf("HTML = %q, want submitted", res.HTML)
+		if got := fetchBody(t, r, "/"); got != "submitted" {
+			t.Fatalf("body = %q, want submitted", got)
 		}
 		if gotCT != "application/x-www-form-urlencoded;charset=UTF-8" {
 			t.Fatalf("Content-Type = %q, want application/x-www-form-urlencoded;charset=UTF-8", gotCT)
@@ -217,7 +211,7 @@ func TestProcessEnvSandboxedEvenWhenNodeProcessImported(t *testing.T) {
 	r := pbssr.New(pbssr.Config{
 		BundleBytes: []byte(`
 			globalThis.__PB_SSR__ = {
-				render() {
+				fetch() {
 					const p1 = require('process');
 					const p2 = require('node:process');
 					const leaked = Boolean(
@@ -225,15 +219,12 @@ func TestProcessEnvSandboxedEvenWhenNodeProcessImported(t *testing.T) {
 						p1.env.PBSSR_TEST_HOST_SECRET ||
 						p2.env.PBSSR_TEST_HOST_SECRET
 					);
-					return {
-						status: 200,
-						html: [
-							String(leaked),
-							process.env.NODE_ENV,
-							p1.env.PUBLIC_APP_NAME,
-							p2.env.PUBLIC_APP_NAME,
-						].join('|'),
-					};
+					return new Response([
+						String(leaked),
+						process.env.NODE_ENV,
+						p1.env.PUBLIC_APP_NAME,
+						p2.env.PUBLIC_APP_NAME,
+					].join('|'), { status: 200 });
 				}
 			};
 		`),
@@ -245,12 +236,8 @@ func TestProcessEnvSandboxedEvenWhenNodeProcessImported(t *testing.T) {
 	})
 	defer r.Close()
 
-	res, err := r.Render(pbssr.RenderRequest{URL: "/"})
-	if err != nil {
-		t.Fatalf("Render failed: %v", err)
-	}
-	if res.HTML != "false|production|RouteTwelve|RouteTwelve" {
-		t.Fatalf("HTML = %q, want false|production|RouteTwelve|RouteTwelve", res.HTML)
+	if got := fetchBody(t, r, "/"); got != "false|production|RouteTwelve|RouteTwelve" {
+		t.Fatalf("body = %q, want false|production|RouteTwelve|RouteTwelve", got)
 	}
 }
 
@@ -265,12 +252,12 @@ func TestRequireFilesystemSandboxingAndFS(t *testing.T) {
 		r := pbssr.New(pbssr.Config{
 			BundleBytes: []byte(fmt.Sprintf(`
 				globalThis.__PB_SSR__ = {
-					render() {
+					fetch() {
 						try {
 							require(%q);
-							return { status: 200, html: 'LEAKED' };
+							return new Response('LEAKED', { status: 200 });
 						} catch (e) {
-							return { status: 200, html: 'DENIED' };
+							return new Response('DENIED', { status: 200 });
 						}
 					}
 				};
@@ -279,12 +266,8 @@ func TestRequireFilesystemSandboxingAndFS(t *testing.T) {
 		})
 		defer r.Close()
 
-		res, err := r.Render(pbssr.RenderRequest{URL: "/"})
-		if err != nil {
-			t.Fatalf("Render failed: %v", err)
-		}
-		if res.HTML != "DENIED" {
-			t.Fatalf("HTML = %q, want DENIED", res.HTML)
+		if got := fetchBody(t, r, "/"); got != "DENIED" {
+			t.Fatalf("body = %q, want DENIED", got)
 		}
 	})
 
@@ -299,8 +282,8 @@ func TestRequireFilesystemSandboxingAndFS(t *testing.T) {
 					escaped = true;
 				} catch (_) {}
 				globalThis.__PB_SSR__ = {
-					render() {
-						return { status: 200, html: helper.greet(cfg.name) + '|' + String(escaped) };
+					fetch() {
+						return new Response(helper.greet(cfg.name) + '|' + String(escaped), { status: 200 });
 					}
 				};
 			`)},
@@ -317,12 +300,8 @@ func TestRequireFilesystemSandboxingAndFS(t *testing.T) {
 		})
 		defer r.Close()
 
-		res, err := r.Render(pbssr.RenderRequest{URL: "/"})
-		if err != nil {
-			t.Fatalf("Render failed: %v", err)
-		}
-		if res.HTML != "hi sandbox|false" {
-			t.Fatalf("HTML = %q, want hi sandbox|false", res.HTML)
+		if got := fetchBody(t, r, "/"); got != "hi sandbox|false" {
+			t.Fatalf("body = %q, want hi sandbox|false", got)
 		}
 	})
 }
@@ -341,11 +320,11 @@ func TestConsoleModes(t *testing.T) {
 			Logger: logger,
 			BundleBytes: []byte(`
 				globalThis.__PB_SSR__ = {
-					render() {
+					fetch() {
 						const c = require('node:console');
 						console.trace('t1');
 						c.warn('w1');
-						return { status: 200, html: 'ok' };
+						return new Response('ok', { status: 200 });
 					}
 				};
 			`),
@@ -353,9 +332,7 @@ func TestConsoleModes(t *testing.T) {
 		})
 		defer r.Close()
 
-		if _, err := r.Render(pbssr.RenderRequest{URL: "/"}); err != nil {
-			t.Fatalf("Render failed: %v", err)
-		}
+		fetchBody(t, r, "/")
 		if len(logs) != 2 || logs[0] != "trace:[t1]" || logs[1] != "warn:[w1]" {
 			t.Fatalf("unexpected logs: %v", logs)
 		}
@@ -373,12 +350,12 @@ func TestConsoleModes(t *testing.T) {
 		r := pbssr.New(pbssr.Config{
 			BundleBytes: []byte(`
 				globalThis.__PB_SSR__ = {
-					render() {
+					fetch() {
 						console.log('user=%s count=%d', 'ada', 3);
 						console.info('json=%j', { ok: true });
 						console.trace('trace-ok');
 						console.dir('dir-ok');
-						return { status: 200, html: 'ok' };
+						return new Response('ok', { status: 200 });
 					}
 				};
 			`),
@@ -389,9 +366,7 @@ func TestConsoleModes(t *testing.T) {
 		})
 		defer r.Close()
 
-		if _, err := r.Render(pbssr.RenderRequest{URL: "/"}); err != nil {
-			t.Fatalf("Render failed: %v", err)
-		}
+		fetchBody(t, r, "/")
 		want := []string{
 			"log:[user=ada count=3]",
 			`info:[json={"ok":true}]`,
@@ -416,11 +391,11 @@ func TestNativeModulesChainAndConcurrency(t *testing.T) {
 		AcquireTimeout: 5 * time.Second,
 		BundleBytes: []byte(`
 			globalThis.__PB_SSR__ = {
-				render(input) {
+				fetch(request) {
 					const mod = require('custom-hash');
 					const util = require('node:util');
-					const tag = Buffer.from(mod.tag(input.url)).toString('base64');
-					return { status: 200, html: util.format('%s:%s', globalThis.__extra, tag) };
+					const tag = Buffer.from(mod.tag(new URL(request.url).pathname)).toString('base64');
+					return new Response(util.format('%s:%s', globalThis.__extra, tag), { status: 200 });
 				}
 			};
 		`),
@@ -448,13 +423,15 @@ func TestNativeModulesChainAndConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			res, err := r.Render(pbssr.RenderRequest{URL: fmt.Sprintf("/%d", id)})
+			res, err := r.Fetch(httptest.NewRequest(http.MethodGet, fmt.Sprintf("/%d", id), nil), pbssr.FetchOptions{})
 			if err != nil {
 				errs <- err
 				return
 			}
-			if !strings.HasPrefix(res.HTML, "chained:") {
-				errs <- fmt.Errorf("unexpected html %q", res.HTML)
+			b, _ := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if !strings.HasPrefix(string(b), "chained:") {
+				errs <- fmt.Errorf("unexpected body %q", string(b))
 			}
 		}(i)
 	}

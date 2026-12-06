@@ -3,6 +3,7 @@ package pbssr
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,9 +15,9 @@ func runWebAPIScript(t *testing.T, exposeWindow bool, js string, logger func(str
 	t.Helper()
 	bundlePath := filepath.Join(t.TempDir(), "webapi-test.js")
 	bundle := `globalThis.__PB_SSR__ = {
-  async render() {
+  async fetch() {
 ` + js + `
-    return { status: 200, html: 'ok', dehydratedState: null };
+    return new Response('ok', { status: 200 });
   }
 };`
 	if err := os.WriteFile(bundlePath, []byte(bundle), 0o600); err != nil {
@@ -27,12 +28,15 @@ func runWebAPIScript(t *testing.T, exposeWindow bool, js string, logger func(str
 		ExposeWindow: exposeWindow,
 		Logger:       logger,
 	})
-	res, err := r.Render(RenderRequest{URL: "/"})
+	defer r.Close()
+	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{})
 	if err != nil {
-		t.Fatalf("render failed: %v", err)
+		t.Fatalf("fetch failed: %v", err)
 	}
-	if res.HTML != "ok" {
-		t.Fatalf("unexpected html: %q", res.HTML)
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if string(body) != "ok" {
+		t.Fatalf("unexpected html: %q", string(body))
 	}
 }
 
@@ -330,10 +334,10 @@ func TestFetchCustomURLSearchParamsBodyContentType(t *testing.T) {
 	r := New(Config{
 		BundleBytes: []byte(`
 			globalThis.__PB_SSR__ = {
-				async render() {
+				async fetch() {
 					const params = new URLSearchParams();
 					const res = await fetch('/submit', { method: 'POST', body: params });
-					return { status: res.status, html: await res.text() };
+					return new Response(await res.text(), { status: res.status });
 				}
 			};
 		`),
@@ -356,12 +360,14 @@ func TestFetchCustomURLSearchParamsBodyContentType(t *testing.T) {
 		}),
 	})
 
-	res, err := r.Render(RenderRequest{URL: "/"})
+	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{})
 	if err != nil {
-		t.Fatalf("Render failed: %v", err)
+		t.Fatalf("Fetch failed: %v", err)
 	}
-	if res.HTML != "ok" {
-		t.Fatalf("HTML = %q, want ok", res.HTML)
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if string(body) != "ok" {
+		t.Fatalf("HTML = %q, want ok", string(body))
 	}
 	if gotCT != "application/x-www-form-urlencoded;charset=UTF-8" {
 		t.Fatalf("Content-Type = %q, want application/x-www-form-urlencoded;charset=UTF-8", gotCT)

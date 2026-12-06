@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,67 +18,6 @@ import (
 
 	"github.com/dop251/goja"
 )
-
-// RenderRequest describes a single SSR render invocation.
-type RenderRequest struct {
-	// URL is the request path and query string (e.g. "/r/abc123?stop=2").
-	URL string
-	// CanonicalOrigin is the configured public origin (e.g. "https://example.com") or "".
-	CanonicalOrigin string
-	// Auth carries optional initial authenticated session data exposed as input.auth.
-	Auth any
-	// Now is the server render timestamp in Unix milliseconds exposed as input.now.
-	// When zero, time.Now().UnixMilli() is used.
-	Now int64
-	// Headers carries optional incoming request headers.
-	Headers http.Header
-	// Handler optionally overrides Config.Handler for this render call.
-	Handler http.Handler
-	// FreshVM bypasses the VM pool for this request, running in a new VM that is
-	// discarded on completion instead of being returned to the pool.
-	FreshVM bool
-}
-
-// RenderResult holds the output of an SSR render invocation.
-type RenderResult struct {
-	Status          int             `json:"status"`
-	HeadHTML        string          `json:"headHtml"`
-	HTML            string          `json:"html"`
-	DehydratedState json.RawMessage `json:"dehydratedState"`
-}
-
-// SafeDehydratedJSON returns the dehydrated state serialized as JSON with HTML-breaking characters
-// (<, >, &, U+2028, U+2029) escaped so it can be embedded safely inside a <script> tag.
-func (r *RenderResult) SafeDehydratedJSON() string {
-	if len(r.DehydratedState) == 0 {
-		return "null"
-	}
-	return EscapeScriptJSON(r.DehydratedState)
-}
-
-// EscapeScriptJSON escapes characters that can break out of an HTML <script> tag or cause
-// JS/HTML parser ambiguity (<, >, &, U+2028, U+2029) while preserving valid JSON.
-func EscapeScriptJSON(raw []byte) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range string(raw) {
-		switch r {
-		case '<':
-			b.WriteString(`\u003c`)
-		case '>':
-			b.WriteString(`\u003e`)
-		case '&':
-			b.WriteString(`\u0026`)
-		case '\u2028':
-			b.WriteString(`\u2028`)
-		case '\u2029':
-			b.WriteString(`\u2029`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
 
 type bundleState struct {
 	modTime time.Time
@@ -125,8 +63,33 @@ func New(cfg Config) *Renderer {
 	if cfg.GlobalName == "" {
 		cfg.GlobalName = "__PB_SSR__"
 	}
-	if cfg.RenderFunc == "" {
-		cfg.RenderFunc = "render"
+	if cfg.RenderTimeout == 0 {
+		cfg.RenderTimeout = defaultRenderTimeout
+	}
+	if cfg.MaxConcurrent == 0 {
+		cfg.MaxConcurrent = max(2, min(8, runtime.GOMAXPROCS(0)))
+	}
+	if cfg.PoolSize == 0 {
+		if cfg.MaxConcurrent > 0 {
+			cfg.PoolSize = cfg.MaxConcurrent
+		} else {
+			cfg.PoolSize = max(2, runtime.GOMAXPROCS(0))
+		}
+	}
+	if cfg.MaxRendersPerVM == 0 {
+		cfg.MaxRendersPerVM = defaultMaxRendersPerVM
+	}
+	if cfg.MaxIdleTime == 0 {
+		cfg.MaxIdleTime = defaultMaxIdleTime
+	}
+	if cfg.MaxFetchCount == 0 {
+		cfg.MaxFetchCount = defaultMaxFetchCount
+	}
+	if cfg.MaxFetchResponseBytes == 0 {
+		cfg.MaxFetchResponseBytes = defaultMaxFetchResponseBytes
+	}
+	if cfg.MaxResponseBodyBytes == 0 {
+		cfg.MaxResponseBodyBytes = defaultMaxResponseBodyBytes
 	}
 	r := &Renderer{cfg: cfg}
 	if cfg.MaxConcurrent > 0 {
@@ -353,7 +316,7 @@ func (r *Renderer) Warmup(ctx context.Context, n int) error {
 }
 
 // Close marks the renderer as closed and drains any idle pooled VMs.
-// Subsequent Render, RenderContext, Fetch, and Warmup calls return ErrClosed.
+// Subsequent Fetch, ServeFetch, and Warmup calls return ErrClosed.
 func (r *Renderer) Close() error {
 	r.closed.Store(true)
 	r.mu.RLock()
@@ -406,24 +369,6 @@ func (r *Renderer) newVM(vm *goja.Runtime, prog *goja.Program) (*pooledVM, error
 	}
 	r.vmCreations.Add(1)
 	return &pooledVM{vm: vm, ctx: ctx, entry: globalObj.ToObject(vm)}, nil
-}
-
-// Render executes the SSR entry point for the given request using a pooled Goja VM.
-func (r *Renderer) Render(req RenderRequest) (res *RenderResult, retErr error) {
-	return r.RenderContext(context.Background(), req)
-}
-
-// RenderContext executes a render until it completes or ctx is canceled.
-// In-process handlers must honor the subrequest context to stop work on cancellation.
-func (r *Renderer) RenderContext(ctx context.Context, req RenderRequest) (*RenderResult, error) {
-	return runWithOptions(r, ctx, req.FreshVM, func(ctx context.Context, pvm *pooledVM) (*RenderResult, error) {
-		handler := req.Handler
-		if handler == nil {
-			handler = r.cfg.Handler
-		}
-		pvm.ctx.setRequest(ctx, renderLocation(req.CanonicalOrigin, req.URL), req.Headers, handler)
-		return pvm.render(r.cfg.RenderFunc, req)
-	})
 }
 
 // All entry formats share the same deadline, capacity, and VM lifecycle.
@@ -550,58 +495,6 @@ func runWithOptions[T any](r *Renderer, ctx context.Context, freshVM bool, execu
 	}
 
 	return execute(ctx, pvm)
-}
-
-func (pvm *pooledVM) render(name string, req RenderRequest) (*RenderResult, error) {
-	vm := pvm.vm
-	nowMs := req.Now
-	if nowMs == 0 {
-		nowMs = time.Now().UnixMilli()
-	}
-
-	input := pvm.vm.NewObject()
-	_ = input.Set("url", req.URL)
-	_ = input.Set("canonicalOrigin", req.CanonicalOrigin)
-	_ = input.Set("now", nowMs)
-	auth, err := parseJSON(vm, req.Auth)
-	if err != nil {
-		return nil, fmt.Errorf("pbssr: encode auth: %w", err)
-	}
-	_ = input.Set("auth", auth)
-	val, err := pvm.call(pvm.entry, name, input)
-	if err != nil {
-		return nil, err
-	}
-
-	obj := val.ToObject(pvm.vm)
-	status := http.StatusOK
-	if sVal := obj.Get("status"); sVal != nil && !goja.IsUndefined(sVal) && !goja.IsNull(sVal) {
-		if n := int(sVal.ToInteger()); n > 0 {
-			status = n
-		}
-	}
-
-	var headHTML string
-	if hVal := obj.Get("headHtml"); hVal != nil && !goja.IsUndefined(hVal) && !goja.IsNull(hVal) {
-		headHTML = hVal.String()
-	}
-
-	var htmlOut string
-	if hVal := obj.Get("html"); hVal != nil && !goja.IsUndefined(hVal) && !goja.IsNull(hVal) {
-		htmlOut = hVal.String()
-	}
-
-	dehydrated, err := stringifyProperty(vm, obj, "dehydratedState")
-	if err != nil {
-		return nil, err
-	}
-
-	return &RenderResult{
-		Status:          status,
-		HeadHTML:        headHTML,
-		HTML:            htmlOut,
-		DehydratedState: dehydrated,
-	}, nil
 }
 
 func (pvm *pooledVM) call(entry *goja.Object, name string, args ...goja.Value) (goja.Value, error) {

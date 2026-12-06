@@ -14,8 +14,12 @@ func BenchmarkRenderWarmPool(b *testing.B) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render({ url }) {
-    return { status: 200, html: '<main>' + url + '</main>', dehydratedState: { url } };
+  async fetch(request) {
+    const url = new URL(request.url).pathname;
+    return new Response('<main>' + url + '</main>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' }
+    });
   }
 };`),
 		PoolSize: 4,
@@ -25,16 +29,18 @@ globalThis.__PB_SSR__ = {
 		b.Fatal(err)
 	}
 
-	req := RenderRequest{URL: "/bench"}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		res, err := r.Render(req)
+		req := httptest.NewRequest(http.MethodGet, "/bench", nil)
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
-		if res.Status != 200 {
-			b.Fatalf("unexpected status %d", res.Status)
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != 200 {
+			b.Fatalf("unexpected status %d", res.StatusCode)
 		}
 	}
 }
@@ -125,8 +131,8 @@ func BenchmarkColdVMInit(b *testing.B) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  render({ url }) {
-    return { status: 200, html: url };
+  fetch(request) {
+    return new Response(new URL(request.url).pathname, { status: 200 });
   }
 };`),
 	})
@@ -148,8 +154,8 @@ func BenchmarkRenderParallel(b *testing.B) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render({ url }) {
-    return { status: 200, html: '<p>' + url + '</p>' };
+  async fetch(request) {
+    return new Response('<p>' + new URL(request.url).pathname + '</p>', { status: 200 });
   }
 };`),
 		PoolSize: 8,
@@ -162,14 +168,16 @@ globalThis.__PB_SSR__ = {
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
-		req := RenderRequest{URL: "/parallel"}
 		for pb.Next() {
-			res, err := r.Render(req)
+			req := httptest.NewRequest(http.MethodGet, "/parallel", nil)
+			res, err := r.Fetch(req, FetchOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
-			if res.Status != 200 {
-				b.Fatalf("unexpected status %d", res.Status)
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+			if res.StatusCode != 200 {
+				b.Fatalf("unexpected status %d", res.StatusCode)
 			}
 		}
 	})
@@ -190,14 +198,14 @@ func BenchmarkFetchParallelSubrequests(b *testing.B) {
 	r := New(Config{
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
-  async render() {
+  async fetch() {
     const resps = await Promise.all([
       fetch('/api/a'),
       fetch('/api/b'),
       fetch('/api/c'),
     ]);
     const items = await Promise.all(resps.map(r => r.json()));
-    return { status: 200, html: items.map(i => i.v).join(',') };
+    return new Response(items.map(i => i.v).join(','), { status: 200 });
   }
 };`),
 		Handler:  mux,
@@ -208,16 +216,18 @@ globalThis.__PB_SSR__ = {
 		b.Fatal(err)
 	}
 
-	req := RenderRequest{URL: "/"}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		res, err := r.Render(req)
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
-		if res.HTML != "a,b,c" {
-			b.Fatalf("unexpected html %q", res.HTML)
+		body, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if string(body) != "a,b,c" {
+			b.Fatalf("unexpected html %q", string(body))
 		}
 	}
 }

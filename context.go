@@ -14,8 +14,14 @@ import (
 )
 
 const (
-	defaultMaxRequestBodyBytes int64 = 1 << 20 // 1 MiB
-	defaultMaxTimerTicks             = 4096
+	defaultRenderTimeout               = 3 * time.Second
+	defaultMaxRendersPerVM             = 500
+	defaultMaxIdleTime                 = 5 * time.Minute
+	defaultMaxFetchCount               = 32
+	defaultMaxFetchResponseBytes       = 8 << 20 // 8 MiB
+	defaultMaxRequestBodyBytes   int64 = 1 << 20 // 1 MiB
+	defaultMaxResponseBodyBytes  int64 = 8 << 20 // 8 MiB
+	defaultMaxTimerTicks               = 4096
 )
 
 // ErrBundleNotFound is returned when the configured SSR bundle file does not exist on disk or in BundleFS.
@@ -24,7 +30,7 @@ var ErrBundleNotFound = errors.New("pbssr: SSR bundle not found")
 // ErrBusy indicates that all configured render slots are in use.
 var ErrBusy = errors.New("pbssr: render capacity exhausted")
 
-// ErrClosed is returned when Render or Fetch is called on a closed Renderer.
+// ErrClosed is returned when Fetch, ServeFetch, or Warmup is called on a closed Renderer.
 var ErrClosed = errors.New("pbssr: renderer is closed")
 
 // ErrRequestBodyTooLarge is returned when an incoming HTTP request body exceeds MaxRequestBodyBytes.
@@ -54,39 +60,39 @@ type Config struct {
 	FixedBundle bool
 	// GlobalName is the global object name exposed by the SSR bundle. Defaults to "__PB_SSR__".
 	GlobalName string
-	// RenderFunc is the function name on GlobalName to call per render. Defaults to "render".
-	RenderFunc string
 	// Handler handles same-origin HTTP requests issued via fetch() during SSR.
 	Handler http.Handler
 	// AllowFetch optionally restricts in-process subrequests before they reach the handler.
 	AllowFetch func(*http.Request) bool
-	// HostCredentialsOnly rejects Cookie and Authorization headers supplied by JavaScript.
-	HostCredentialsOnly bool
-	// RenderTimeout adds a deadline to each render. Zero uses only the caller's context.
+	// AllowJSCredentials allows Cookie and Authorization headers supplied by JavaScript in fetch().
+	// False by default so SSR credentials come only from the host request.
+	AllowJSCredentials bool
+	// RenderTimeout adds a deadline to each render. Zero defaults to 3s; negative disables the extra timeout.
 	RenderTimeout time.Duration
-	// MaxConcurrent limits concurrent renders. Zero leaves concurrency to the caller.
+	// MaxConcurrent limits concurrent renders. Zero defaults to max(2, min(8, GOMAXPROCS)); negative is unlimited.
 	MaxConcurrent int
 	// AcquireTimeout optionally waits up to this duration for a render slot before returning ErrBusy.
 	// Zero rejects immediately when all slots are busy.
 	AcquireTimeout time.Duration
 	// PoolSize sets the maximum number of idle initialized VMs retained across requests.
-	// Zero or negative uses a sensible default based on MaxConcurrent or runtime.GOMAXPROCS(0).
+	// Zero defaults to MaxConcurrent (or max(2, GOMAXPROCS) if MaxConcurrent < 0).
 	PoolSize int
-	// MaxRendersPerVM optionally recycles a pooled VM after serving this many renders
-	// to bound JS heap growth from module-level caches. Zero disables render-count recycling.
+	// MaxRendersPerVM recycles a pooled VM after serving this many renders to bound JS heap growth.
+	// Zero defaults to 500; negative disables render-count recycling.
 	MaxRendersPerVM int
-	// MaxIdleTime optionally discards idle pooled VMs that have sat unused longer than this duration.
-	// Zero keeps idle VMs indefinitely until Close or bundle reload.
+	// MaxIdleTime discards idle pooled VMs that have sat unused longer than this duration.
+	// Zero defaults to 5m; negative disables idle eviction.
 	MaxIdleTime time.Duration
-	// MaxFetchResponseBytes limits buffered bytes per subresponse. Zero is unlimited.
+	// MaxFetchResponseBytes limits buffered bytes per subresponse. Zero defaults to 8 MiB; negative is unlimited.
 	MaxFetchResponseBytes int
-	// MaxFetchCount limits the number of in-process fetch() subrequests per render. Zero is unlimited.
+	// MaxFetchCount limits the number of in-process fetch() subrequests per render.
+	// Zero defaults to 32; negative is unlimited.
 	MaxFetchCount int
 	// MaxRequestBodyBytes limits incoming request body bytes buffered for Fetch()/ServeFetch().
 	// Zero defaults to 1 MiB. Negative disables the limit.
 	MaxRequestBodyBytes int64
 	// MaxResponseBodyBytes limits response body bytes returned from Fetch()/ServeFetch().
-	// Zero is unlimited.
+	// Zero defaults to 8 MiB; negative is unlimited.
 	MaxResponseBodyBytes int64
 	// MaxTimerTicks limits zero-delay timer ticks drained while awaiting a render promise.
 	// Zero defaults to 4096.
@@ -130,7 +136,7 @@ type vmContext struct {
 	cancelSubs            context.CancelFunc
 	reqHeaders            http.Header
 	allowFetch            func(*http.Request) bool
-	hostCredentialsOnly   bool
+	allowJSCredentials    bool
 	maxFetchResponseBytes int
 	maxFetchCount         int
 	fetchCount            int
@@ -162,7 +168,7 @@ func newVMContext(vm *goja.Runtime, cfg Config) *vmContext {
 		location:              defaultURL,
 		logger:                cfg.Logger,
 		allowFetch:            cfg.AllowFetch,
-		hostCredentialsOnly:   cfg.HostCredentialsOnly,
+		allowJSCredentials:    cfg.AllowJSCredentials,
 		maxFetchResponseBytes: cfg.MaxFetchResponseBytes,
 		maxFetchCount:         cfg.MaxFetchCount,
 		maxTimerTicks:         maxTicks,
