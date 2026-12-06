@@ -114,3 +114,60 @@ exports transitively import `node:stream`, including string rendering's HTML
 transform; streaming explicitly uses Node streams. Prove bundling, serialization,
 abort handling, and browser hydration in Goja before replacing the working path.
 Source inspection establishes available APIs, not runtime compatibility.
+
+### Goja SSR experiment (2026-12-06)
+
+Tested `@tanstack/react-router@1.170.46` and `@tanstack/router-core@1.171.39`
+inside real Goja (`pbssr.Renderer.Fetch` and `pbssr-check`) using `esbuild`
+(`format: 'iife'`, `target: 'es2020'`, `platform: 'browser'`,
+`conditions: ['worker', 'browser', 'module', 'import', 'default']`):
+
+- **Bundle-time `node:stream` blocker:** Importing any export from
+  `@tanstack/react-router/ssr/server` (even only `createRequestHandler`,
+  `RouterServer`, and `getSsrStatus`) fails at bundle time with
+  `Could not resolve "node:stream"` from two modules:
+  1. `@tanstack/react-router/dist/esm/ssr/renderRouterToStream.js`
+     (`import { PassThrough, Readable } from "node:stream"`), pulled in by the
+     `@tanstack/react-router/ssr/server` barrel export.
+  2. `@tanstack/router-core/dist/esm/ssr/transformStreamWithRouter.js`
+     (`import { Readable } from "node:stream"`, used only by
+     `transformPipeableStreamWithRouter`), pulled in by `@tanstack/router-core/ssr/server`.
+  There are no `node:async_hooks` imports in either SSR server entrypoint.
+- **Runtime execution in Goja:** When `node:stream` is stubbed at bundle time
+  with empty exports (`Readable = {}`, `PassThrough = {}`), all three tested
+  patterns execute in Goja without touching `node:stream` at runtime:
+  1. `createRequestHandler({ request, createRouter })(defaultRenderHandler)`
+     (verified in `examples/ssr-fixtures/tanstack_experiment_test.go` with
+     `examples/ssr-fixtures/src/tanstack-app.tsx`): route matching, loader
+     `fetch('/api/...')` subrequests via Go's `Handler`, explicit `redirect()`
+     (`307` + `Location`), `validateSearch` canonicalization redirects (`307` +
+     `Location`), `notFound()` (`404` via `getSsrStatus`), `<HeadContent />`
+     title rendering, and `$_TSR.router` dehydration all pass.
+  2. `createRequestHandler` with a custom Web-standard callback using
+     `react-dom/server` `renderToString(<RouterServer router={router} />)` +
+     `getSsrStatus(router)`: passes the same route, loader, redirect, head, and
+     404 checks (without `$_TSR.router` script injection, since
+     `transformHtmlStringWithRouter` is bypassed).
+  3. `createRequestHandler` with `defaultStreamHandler` (`renderRouterToStream`):
+     renders HTTP `200` in Goja because `browser`/`worker` conditions resolve
+     `react-dom/server` to `renderToReadableStream`, avoiding the Node
+     `PassThrough`/`Readable` fallback branch.
+- **Framework-owned `fetch` handler status:** A framework-owned
+  `fetch(request) -> Response` handler using `@tanstack/react-router/ssr/server`
+  executes in PBSSR **only** when the bundler stubs `node:stream`. Browser
+  hydration of `$_TSR.router` and full TanStack Start compatibility were not
+  tested and remain unverified.
+- **Place App `_serverResult` check:** Inspected `@tanstack/router-core@1.171.39`
+  (`load-server.js`, `router.d.ts`, `stores.js`, `createRequestHandler.js`).
+  `router.state.redirect` does not exist; when `isServer` is `true`,
+  `router.load()` calls `loadServerRoute`, which catches `isRedirect(cause)`
+  internally and stores `{ type: 'redirect', redirect }` on `router._serverResult`
+  without rethrowing. `@tanstack/react-router/ssr/server`'s `createRequestHandler`
+  itself reads `router._serverResult`. Because Place App's
+  `place-app/web/src/entry-server.tsx` uses `pbssr/server`'s template-fragment
+  contract (`{ status, headHtml, html, bootstrap }`) and intentionally follows
+  same-origin `validateSearch` redirects once in SSR (returning `200` rather than
+  `307`), `_serverResult` cannot be replaced by a public TanStack Router API in
+  v1.170.46 without restructuring `entry-server.tsx` around
+  `@tanstack/react-router/ssr/server` and stubbing `node:stream` in Vite's SSR
+  build. `_serverResult` therefore remains in Place App for now.
