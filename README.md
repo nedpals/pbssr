@@ -116,7 +116,7 @@ See the [React + Vite starter](examples/react-vite/README.md) for a complete run
 - Web Platform APIs in Goja: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`/`URL.canParse`, `ReadableStream`/`WritableStream`/`TransformStream`, `TextEncoderStream`/`TextDecoderStream`, `crypto.subtle`, and Go-backed `Intl` with IANA timezones.
 - Streaming SSR: incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` to stream React 19 `<Suspense>` directly into Vite's `index.html`.
 - In-memory `ResponseCache` with singleflight coalescing, stale-while-revalidate, cookie/private-response safety, and PocketBase collection invalidation hooks.
-- One npm package (`pbssr`) with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/react-assets`) and opt-in TanStack helpers (`/tanstack`, `/tanstack-query`, `/tanstack-vite`) and `pbssr-check -dir ./dist` (with optional `-fixture ./fixtures.json`) to smoke-test bundles in real Goja before deploying.
+- One npm package (`pbssr`) with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`) and `pbssr-check -dir ./dist` (with optional `-fixture ./fixtures.json`) to smoke-test bundles in real Goja before deploying.
 
 ## Benchmarks and memory
 

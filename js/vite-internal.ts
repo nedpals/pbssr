@@ -11,7 +11,7 @@ export const DEFAULT_ENTRY_CANDIDATES = [
   'src/entry-server.js',
 ] as const;
 
-export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr$/, /^vite-plugin-pwa/];
+export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr/, /^vite-plugin-pwa/];
 
 export const DEFAULT_CONDITIONS = ['worker', 'browser', 'module', 'import', 'default'];
 
@@ -21,7 +21,6 @@ const CLIENT_FORBIDDEN_MODULES = new Set([
   'pbssr/server',
   'pbssr/react-server',
   'pbssr/vite',
-  'pbssr/tanstack-vite',
   'server-only',
 ]);
 const NODE_BUILTINS = new Set(

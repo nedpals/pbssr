@@ -49,7 +49,7 @@ export interface PbSsrPluginOptions {
   clientStubs?: Record<string, string>;
   /**
    * Plugin names from the client build to exclude from the SSR build.
-   * @default [/^pb-ssr$/, /^vite-plugin-pwa/]
+   * @default [/^pb-ssr/, /^vite-plugin-pwa/]
    */
   excludePlugins?: Array<string | RegExp>;
   /**
@@ -73,7 +73,7 @@ export interface PbSsrPluginOptions {
    */
   sourcemap?: boolean;
   /**
-   * Allow the SSR sub-build to run when `process.env.VITEST` is set.
+   * Allow the SSR sub-build and client boundary guard to run when `process.env.VITEST` is set.
    * @default false
    */
   enableInTest?: boolean;
@@ -178,7 +178,7 @@ function toRequestHeaders(nodeHeaders: Record<string, string | string[] | undefi
 /**
  * Vite plugin that provides dev SSR middleware and builds a self-contained IIFE SSR bundle for `pbssr`.
  */
-export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
+export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
   const outFile = options.outFile ?? 'server/entry-server.cjs';
   const globalName = options.globalName ?? '__PB_SSR__';
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(globalName)) {
@@ -200,12 +200,8 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
   const devStubPlugin = createClientStubPlugin(clientOnlyPackages, clientStubs);
   const devStubResolve = devStubPlugin.resolveId as ((id: string) => string | null) | undefined;
   const devStubLoad = devStubPlugin.load as ((id: string) => string | null) | undefined;
-  const clientGuardPlugin = enforceBoundaries ? createBoundaryGuardPlugin('client') : undefined;
-  const clientGuardResolve = clientGuardPlugin?.resolveId as
-    | ((id: string, importer: string | undefined, opts?: { ssr?: boolean }) => string | null)
-    | undefined;
 
-  return {
+  const mainPlugin: Plugin = {
     name: 'pb-ssr',
     config(userConfig) {
       if (userConfig.build?.ssr) return;
@@ -222,16 +218,9 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
     configResolved(config) {
       resolvedConfig = config;
     },
-    resolveId(id, importer, opts) {
+    resolveId(id, _importer, opts) {
       if (resolvedConfig?.command === 'serve' && opts?.ssr && devStubResolve) {
         return devStubResolve(id);
-      }
-      if (
-        clientGuardResolve &&
-        (resolvedConfig?.command === 'build' || resolvedConfig?.command === 'serve') &&
-        !opts?.ssr
-      ) {
-        return clientGuardResolve(id, importer, opts);
       }
       return null;
     },
@@ -421,6 +410,9 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
       }
     },
   };
+
+  const enforceClientBoundaries = enforceBoundaries && !(process.env.VITEST && !enableInTest);
+  return enforceClientBoundaries ? [createBoundaryGuardPlugin('client'), mainPlugin] : [mainPlugin];
 }
 
 export default pbssr;

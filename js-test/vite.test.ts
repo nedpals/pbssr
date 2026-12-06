@@ -86,7 +86,7 @@ describe('createBoundaryGuardPlugin', () => {
       opts?: { ssr?: boolean },
     ) => string | null;
 
-    for (const specifier of ['pbssr/server', 'pbssr/react-server', 'pbssr/vite', 'pbssr/tanstack-vite', 'server-only']) {
+    for (const specifier of ['pbssr/server', 'pbssr/react-server', 'pbssr/vite', 'server-only']) {
       expect(() => resolveId(specifier, '/app/src/client.ts', { ssr: false })).toThrow(
         new RegExp(`cannot import server-only module "${specifier}".*imported from /app/src/client\\.ts`),
       );
@@ -635,4 +635,53 @@ export function fetch(req: { url: string }) {
 
     expect(fs.existsSync(path.join(root, 'dist/server/entry-server.cjs'))).toBe(true);
   }, 120_000);
+
+  it('rejects pbssr/server in client code even when pbssr is resolvable in node_modules', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'node_modules/pbssr'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'node_modules/pbssr/package.json'),
+      JSON.stringify({
+        name: 'pbssr',
+        type: 'module',
+        exports: {
+          './server': './server.js',
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(root, 'node_modules/pbssr/server.js'),
+      'export const createRequestHandler = (fn) => fn;\n',
+    );
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<div id="root"></div><script type="module" src="/src/entry-client.ts"></script>',
+    );
+    fs.writeFileSync(
+      path.join(root, 'src/entry-client.ts'),
+      `import { createRequestHandler } from 'pbssr/server'; console.log(createRequestHandler);\n`,
+    );
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      'export default () => new Response("ok");\n',
+    );
+
+    await expect(
+      build({
+        configFile: false,
+        root,
+        logLevel: 'silent',
+        plugins: [pbssr({ enableInTest: true })],
+      }),
+    ).rejects.toThrow(/cannot import server-only module "pbssr\/server".*entry-client\.ts/);
+  }, 120_000);
+
+  it('skips the client boundary guard under Vitest unless enableInTest is true', () => {
+    expect(pbssr().map((p) => p.name)).toEqual(['pb-ssr']);
+    expect(pbssr({ enableInTest: true }).map((p) => p.name)).toEqual([
+      'pb-ssr-boundary-guard-client',
+      'pb-ssr',
+    ]);
+  });
 });

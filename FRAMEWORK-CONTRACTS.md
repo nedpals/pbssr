@@ -209,13 +209,11 @@ installed TanStack versions and is tracked in [#106](https://github.com/nedpals/
 lockfile and Go module. Its CI job builds PBSSR and the example without installing
 Place App. It checks full-document SSR in Goja, redirect and 404 responses, route
 headers, metadata-only output, and private asset isolation. Chromium exercises
-hydration with clock skew, client navigation, storage timing, and cached-shell
+hydration, client navigation, storage timing, and cached-shell
 mounting with API requests blocked.
 
 The example uses `@tanstack/react-router-ssr-query` for Query transport, provider
-wrapping, and server query-cache cleanup. Both the example and RouteTwelve now
-use PBSSR's optional TanStack helpers. RouteTwelve's separate bootstrap carries
-application state only. Both paths use `RouterClient` to restore route matches. See [TANSTACK.md](TANSTACK.md) for
+wrapping, and server query-cache cleanup directly via vanilla TanStack APIs. Both paths use `RouterClient` to restore route matches. See [TANSTACK.md](TANSTACK.md) for
 the integration sequence and application-owned policies.
 
 ### Official Query integration verification
@@ -232,12 +230,6 @@ Two negative controls establish the remaining application policies:
 
 - Omitting `dehydrateOptions` exposes a server-only fixture query in the HTML.
   The example supplies an explicit allowlist for successful public note queries.
-- The unmodified integration passes aligned clocks but refetches during hydration
-  with the browser ten minutes ahead. A wrapper around its public hydrate hook
-  corrects the restored note timestamps before rendering. Aligned clocks and
-  ten-minute offsets in either direction then produce no duplicate API requests.
 
 The example no longer stringifies Query state for SSR or supplies its own
-`QueryClientProvider` or server cleanup block. Its JSON persistence remains application code. PBSSR now owns initial clock
-correction in `pbssr/tanstack-query` through public integration hooks. Progressive HTML delivery, cancellation,
-and late streamed Query timestamps are outside this verification.
+`QueryClientProvider` or server cleanup block. Its JSON persistence remains application code. Progressive HTML delivery and cancellation are outside this verification.

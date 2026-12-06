@@ -33,28 +33,34 @@ PBSSR hosts that response directly. `renderDocument` and React head extraction
 are for applications that return fragments. Applying them to an existing full
 document gives two modules ownership of the same HTML.
 
-Use the opt-in TanStack build preset:
+Configure `pbssr/vite` and stub TanStack's unused `node:stream` fallback imports:
 
 ```ts
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
-import { tanstackPbssr } from 'pbssr/tanstack-vite';
+import { pbssr } from 'pbssr/vite';
 
-export default defineConfig({ plugins: [react(), tanstackPbssr()] });
+export default defineConfig({
+  plugins: [
+    react(),
+    pbssr({
+      clientStubs: {
+        'node:stream': 'export class Readable {}; export class PassThrough {}; export default { Readable, PassThrough };',
+      },
+    }),
+  ],
+});
 ```
 
-It applies PBSSR's Vite setup and isolates TanStack's unused `node:stream`
-fallback imports. PBSSR selects React's Web renderer. If a Node stream fallback
-is actually called, the stub throws an error. Existing `clientOnlyPackages` and
-`clientStubs` options remain available. Other frameworks can use `pbssr/vite`.
+PBSSR selects React's Web renderer. Existing `clientOnlyPackages` and
+`clientStubs` options remain available for any other browser-only modules.
 
 ## Keep Vite assets in the document
 
 `extractTemplateAssets(context.template)` returns stylesheets, module preloads,
 external scripts, and executable inline scripts. Pass those values to the root
-layout. Use `<ViteHead assets={assets} />` in `<head>` and
-`<ViteScripts assets={assets} />` after the route content in `<body>`, both from
-`pbssr/react-assets`. The helpers also accept missing assets for a fresh shell.
+layout (`SiteDocument`) and render `<link rel="stylesheet">`, `<link rel="modulepreload">`,
+inline `<script>` blocks, and `<script type="module">` tags directly in JSX.
 
 Development also needs Vite's client entry and the React Refresh preamble. Copying
 a production script name into the layout loses those assets during development
@@ -62,28 +68,35 @@ and breaks when a later build changes the filename.
 
 The root layout renders `<html>`, `<head>`, and `<body>`, with `<HeadContent />`
 in the head and `<Scripts />` in the body. `HeadContent` supplies route metadata.
-`Scripts` emits the router bootstrap. Mount the same document layout with PBSSR's
-optional helper:
+`Scripts` emits the router bootstrap. Mount the document directly with React and
+TanStack Router:
 
 ```tsx
 import { StrictMode } from 'react';
-import { mountTanStackRouter } from 'pbssr/tanstack';
+import { createRoot, hydrateRoot } from 'react-dom/client';
+import { RouterProvider } from '@tanstack/react-router';
+import { RouterClient } from '@tanstack/react-router/ssr/client';
 
-void mountTanStackRouter({
-  router,
-  prepare: ({ hydrated }) => {
-    if (!hydrated) restoreNotes(router.options.context.queryClient);
-  },
-  wrap: (children) => <StrictMode>{children}</StrictMode>,
-});
+const hydrated = Boolean((window as Window & { $_TSR?: unknown }).$_TSR);
+
+if (hydrated) {
+  hydrateRoot(
+    document,
+    <StrictMode>
+      <RouterClient router={router} />
+    </StrictMode>,
+  );
+} else {
+  restoreNotes(router.options.context.queryClient);
+  createRoot(document).render(
+    <StrictMode>
+      <RouterProvider router={router} />
+    </StrictMode>,
+  );
+}
 ```
 
-The helper selects native `RouterClient` plus `hydrateRoot(document)` when server
-state exists, or `RouterProvider` plus `createRoot(document)` for a shell. It
-awaits `prepare` before mounting. `mode: 'render'` forces a fresh mount;
-`mode: 'hydrate'` rejects missing state. `onMounted({ hydrated })` runs once after
-commit, including StrictMode replay. Subscriptions needing cleanup belong in
-normal React effects.
+Subscriptions needing cleanup belong in normal React effects.
 
 React owns the head and body in both paths. During a fresh document mount,
 React replaces old metadata and retains existing scripts and stylesheets. The
@@ -93,28 +106,26 @@ client entry needs no head selectors, tag removal, or HTML string replacement.
 
 ## Use TanStack's Query integration
 
-[`router.tsx`](examples/tanstack-router/web/src/router.tsx) uses
-`pbssr/tanstack-query`, which calls the
-[official Query SSR integration](https://tanstack.com/router/latest/docs/integrations/query):
+[`router.tsx`](examples/tanstack-router/web/src/router.tsx) uses the
+[official Query SSR integration](https://tanstack.com/router/latest/docs/integrations/query)
+directly:
 
 ```tsx
-import { setupTanStackQuerySsr } from 'pbssr/tanstack-query';
+import { setupRouterSsrQueryIntegration } from '@tanstack/react-router-ssr-query';
 
-setupTanStackQuerySsr({
+setupRouterSsrQueryIntegration({
   router,
   queryClient,
-  now: renderNow,
   dehydrateOptions: noteDehydrateOptions,
 });
 ```
 
 TanStack transfers Query state and wraps the router with
 `QueryClientProvider`. It composes the application's existing dehydration and
-hydration hooks. The example's own hooks carry only Vite assets and the render
-clock; they do not stringify or restore Query state for SSR.
+hydration hooks. The example's own hooks carry only Vite assets; they do not
+stringify or restore Query state for SSR.
 
-The PBSSR helper requires an explicit `shouldDehydrateQuery` callback at type
-checking and runtime. Keep the selection specific to the application.
+Keep `dehydrateOptions.shouldDehydrateQuery` specific to the application.
 `noteDehydrateOptions` selects successful
 `notes` queries. The server seeds an `internal` query with a fixture value, and
 the Go and browser checks assert that it never appears in HTML or the persisted
@@ -126,40 +137,7 @@ A query key alone cannot establish whether its data contains credentials or
 private record fields.
 
 The sample still uses JSON for its localStorage cache. That storage format is
-separate from the official SSR transport. RouteTwelve uses the same PBSSR helpers
-and official package. Its separate application envelope carries sanitized auth,
-form state, Vite assets, and the UI render timestamp; Query data uses TanStack
-transport exclusively.
-
-## Preserve the server clock for the first render
-
-Capture a server timestamp once per request. Use it for text that depends on time,
-such as relative dates. The browser's first render must use that same timestamp.
-The example renders it in a `<time>` element on a note page.
-
-The official integration restores the server's `dataUpdatedAt` values unchanged.
-With the browser clock ten minutes ahead, the unmodified integration hydrated
-successfully but made one extra note request because the cache looked stale.
-Aligned clocks passed the same check without a correction.
-
-`setupTanStackQuerySsr` owns this correction. It composes the router's existing
-hooks, carries its own versioned clock field, and adjusts newly hydrated initial
-queries through the public Query cache API after TanStack restores them. It
-preserves unchanged queries already in the browser cache and does not inspect
-TanStack's wire format. No consumer timestamp loop is needed.
-
-The correction shifts each `dataUpdatedAt` by the difference between the browser
-clock and the captured server time, then caps it at the browser's current time.
-A positive `staleTime` keeps restored queries fresh during mounting. Pass `now`
-to share the application's render timestamp, or use the default `Date.now()`.
-Call setup once per router. Install `@tanstack/react-router`,
-`@tanstack/react-query`, and `@tanstack/react-router-ssr-query` in the consuming
-application; they are optional PBSSR peers loaded only by the relevant exports.
-
-Chromium checks cover aligned clocks and a browser clock ten minutes ahead or
-behind. Each case asserts zero hydration API requests, the original server-rendered
-time, and no browser errors. Removing only the correction reproduces the
-extra-fetch failure.
+separate from the official SSR transport.
 
 ## Mount empty shells separately
 
@@ -216,12 +194,10 @@ content, redirects, 404s, metadata-only responses, route headers, and private
 server artifact isolation. Missing builds fail CI instead of skipping coverage.
 
 Its Chromium checks cover the server document with JavaScript disabled, CSS
-delivery, and Query hydration under three clock settings without duplicate
+delivery, and Query hydration without duplicate
 requests. They also exercise query filtering, browser storage, client navigation,
 metadata handoff, and cached data when API access is blocked. The `tanstack-router` CI job installs only PBSSR and this example.
 
 This example uses non-streaming HTML rendering. The official Query integration
 uses a ReadableStream internally, which these Goja and browser checks exercise.
-Progressively delivered HTML, late deferred queries under clock skew, and
-cancellation still need coverage together before an application adopts that path.
-The timestamp correction here covers the initial cache.
+Progressively delivered HTML and cancellation still need coverage together before an application adopts that path.

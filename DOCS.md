@@ -423,7 +423,7 @@ Applications often mix rendering modes across routes while sharing one build and
 
 React and other client hydrators compare the server-rendered DOM against the first client render. Keep these sources of drift aligned:
 
-- **Clock skew and relative timestamps:** capture a single server `now` timestamp in `bootstrap` and pass it into relative-time formatters and dehydrated query timestamps (`dataUpdatedAt`) so SSR and the initial client pass compute the same strings and staleness.
+- **Clock skew and relative timestamps:** capture a single server `now` timestamp in `bootstrap` and pass it into relative-time formatters so SSR and the initial client pass compute the same strings.
 - **Locale and `Intl` differences:** `pbssr` uses Go-backed `Intl` for common Gregorian/Latin formatting, but unsupported locales or specialized options can still differ from browsers. Pass the resolved locale and timezone explicitly and verify formatted output in a browser.
 - **Auth session handoff:** serialize only the sanitized session fields needed for the first render into `bootstrap`, and use the same fields when initializing the client store before hydration.
 - **Query cache freshness:** dehydrate query results into `bootstrap` and hydrate the query client inside `prepare` before `hydrateRoot` runs so the first client render sees the same data without triggering an immediate refetch mismatch.
@@ -433,19 +433,17 @@ React and other client hydrators compare the server-rendered DOM against the fir
 ## TanStack Router SSR (experimental)
 
 The [TanStack Router recipe](TANSTACK.md) covers full-document rendering,
-Query state, clock skew, and empty-shell mounting. The
+Query state, and empty-shell mounting. The
 [standalone example](examples/tanstack-router/README.md) pins the tested package
 versions and runs Goja and Chromium checks without Place App's dependencies.
 It uses `@tanstack/react-router-ssr-query` for Query transport, provider wrapping,
-and server query-cache cleanup. The recipe records the tested allowlist and
-clock-skew behavior.
+and server query-cache cleanup.
 
 Use TanStack's `createRequestHandler` and render handlers to return a native
 `Response`, and hydrate the complete document with `RouterClient`. PBSSR supplies
 Vite assets through `extractTemplateAssets(context.template)` and hosts the
-response. Optional `pbssr/tanstack-query`, `pbssr/tanstack`, `pbssr/react-assets`,
-and `pbssr/tanstack-vite` exports share initial clock correction, document mounting,
-asset tags, and the unused Node fallback build stub between the starter and RouteTwelve. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md)
+response, while `pbssr/vite` accepts a `clientStubs` entry for TanStack's unused
+`node:stream` fallback import. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md)
 for the earlier experiments and runtime limits.
 
 ## Checking bundles and deploying

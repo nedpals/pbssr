@@ -77,11 +77,10 @@ SSR; a shell restores its cache before route loaders run.
   layout from an empty shell. React replaces stale head metadata in the latter
   case and preserves the existing scripts and stylesheets.
 
-Both this starter and RouteTwelve use `pbssr/tanstack-query` for the official
-Query integration and initial timestamp correction, `pbssr/tanstack` for document
-mounting, `pbssr/react-assets` for asset tags, and `pbssr/tanstack-vite` for Goja
-build compatibility. Router hooks retain Vite assets and the UI render timestamp.
-Query selection and localStorage persistence remain application policy.
+The starter uses vanilla `@tanstack/react-router` and `@tanstack/react-router-ssr-query`
+APIs directly, with `pbssr/vite` (plus a `clientStubs` entry for `node:stream`)
+and `extractTemplateAssets` from `pbssr/server`. Query selection and
+localStorage persistence remain application policy.
 
 The Query allowlist excludes an internal fixture value seeded on the server.
 Removing that option made the Go regression fail because the value appeared in

@@ -1,4 +1,3 @@
-import { ViteHead, ViteScripts } from "pbssr/react-assets";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   QueryClient,
@@ -22,7 +21,7 @@ import {
   noteDehydrateOptions,
   persistNotes,
 } from "./cache";
-import { setupTanStackQuerySsr } from "pbssr/tanstack-query";
+import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 
 interface Note {
   id: string;
@@ -31,7 +30,6 @@ interface Note {
 }
 interface Runtime {
   assets: TemplateAssets;
-  now: number;
 }
 interface RouterContext {
   queryClient: QueryClient;
@@ -39,7 +37,6 @@ interface RouterContext {
 }
 interface Bootstrap {
   assets: TemplateAssets;
-  now: number;
 }
 
 export const emptyAssets = (): TemplateAssets => ({
@@ -112,12 +109,26 @@ export function SiteDocument({
         <meta charSet="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link rel="icon" href="data:," />
-        <ViteHead assets={assets} />
+        {assets.stylesheets.map((href) => (
+          <link key={href} rel="stylesheet" href={href} />
+        ))}
+        {assets.modulePreloads.map((href) => (
+          <link key={href} rel="modulepreload" href={href} />
+        ))}
+        {assets.inlineScripts.map((script, index) => (
+          <script
+            key={index}
+            type={script.type}
+            dangerouslySetInnerHTML={{ __html: script.content }}
+          />
+        ))}
         <HeadContent />
       </head>
       <body>
         <div id="root">{children}</div>
-        <ViteScripts assets={assets} />
+        {assets.scripts.map((src) => (
+          <script key={src} type="module" src={src} />
+        ))}
       </body>
     </html>
   );
@@ -194,14 +205,10 @@ const noteRoute = createRoute({
   component: function NotePage() {
     const { id } = noteRoute.useParams();
     const { data } = useSuspenseQuery(noteQuery(id));
-    const { runtime } = useRouter().options.context;
     return (
       <article>
         <h1>{data.title}</h1>
         <p>{data.body}</p>
-        <p>
-          Rendered at <time>{new Date(runtime.now).toISOString()}</time>
-        </p>
       </article>
     );
   },
@@ -236,7 +243,6 @@ function ClientLifecycle({
 export function createAppRouter(
   options: {
     assets?: TemplateAssets;
-    now?: number;
     isServer?: boolean;
   } = {},
 ) {
@@ -247,7 +253,6 @@ export function createAppRouter(
   });
   const runtime: Runtime = {
     assets: options.assets ?? emptyAssets(),
-    now: options.now ?? Date.now(),
   };
   const router = createRouter({
     routeTree,
@@ -255,18 +260,15 @@ export function createAppRouter(
     context: { queryClient, runtime },
     dehydrate: (): Bootstrap => ({
       assets: runtime.assets,
-      now: runtime.now,
     }),
     hydrate: (data: Bootstrap) => {
       runtime.assets = data.assets;
-      runtime.now = data.now;
     },
     Wrap: ({ children }) => (
       <ClientLifecycle client={queryClient}>{children}</ClientLifecycle>
     ),
   });
-  setupTanStackQuerySsr({
-    now: runtime.now,
+  setupRouterSsrQueryIntegration({
     router,
     queryClient,
     dehydrateOptions: noteDehydrateOptions,

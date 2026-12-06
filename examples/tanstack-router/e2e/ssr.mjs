@@ -106,51 +106,40 @@ async function main() {
       console.log('PASS: Goja full-document SSR and built CSS with JavaScript disabled');
     } finally { await noJs.close(); }
 
-    for (const { label, skew } of [
-      { label: 'aligned clocks', skew: 0 },
-      { label: 'browser ten minutes ahead', skew: 600_000 },
-      { label: 'browser ten minutes behind', skew: -600_000 },
-    ]) {
-      const context = await browser.newContext();
-      try {
-        await context.addInitScript((skew) => {
-          // Change the clock without changing browser timers.
-          const originalNow = Date.now;
-          Date.now = () => originalNow() + skew;
-          localStorage.setItem('pbssr.clicks', '7');
-        }, skew);
-        const page = await context.newPage();
-        const errors = [];
-        const reads = [];
-        page.on('pageerror', (error) => errors.push(error.message));
-        page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-        page.on('request', (request) => { if (request.url().includes('/api/notes')) reads.push(request.url()); });
-        const response = await page.goto(`${baseUrl}/notes/1`, { waitUntil: 'networkidle' });
-        const html = await response.text();
-        assert.ok(!html.includes('PBSSR_EXCLUDED_QUERY_SENTINEL'), 'Excluded Query data must not enter the HTML');
-        const serverTime = html.match(/<time>([^<]+)<\/time>/)?.[1];
-        await page.waitForFunction(() => document.documentElement.dataset.mounted === 'true' && !window.$_TSR);
-        await page.getByRole('button', { name: 'Clicks: 7', exact: true }).waitFor();
-        assert.deepEqual(reads, [], `SSR hydration must not refetch with ${label}`);
-        assert.equal(await page.locator('time').textContent(), serverTime);
-        const persisted = await page.evaluate(() => localStorage.getItem('pbssr.notes.v1'));
-        assert.ok(!persisted.includes('PBSSR_EXCLUDED_QUERY_SENTINEL'));
-        await page.getByRole('button', { name: 'Clicks: 7', exact: true }).click();
-        assert.equal(await page.locator('button').innerText(), 'Clicks: 8');
-        assert.equal(await page.locator('head title').count(), 1);
-        assert.equal(await page.locator('head meta[name="viewport"]').count(), 1);
-        console.log(`PASS: official Query hydration with ${label}, filtered data, and post-commit storage`);
+    const context = await browser.newContext();
+    try {
+      await context.addInitScript(() => {
+        localStorage.setItem('pbssr.clicks', '7');
+      });
+      const page = await context.newPage();
+      const errors = [];
+      const reads = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+      page.on('request', (request) => { if (request.url().includes('/api/notes')) reads.push(request.url()); });
+      const response = await page.goto(`${baseUrl}/notes/1`, { waitUntil: 'networkidle' });
+      const html = await response.text();
+      assert.ok(!html.includes('PBSSR_EXCLUDED_QUERY_SENTINEL'), 'Excluded Query data must not enter the HTML');
+      await page.waitForFunction(() => document.documentElement.dataset.mounted === 'true' && !window.$_TSR);
+      await page.getByRole('button', { name: 'Clicks: 7', exact: true }).waitFor();
+      assert.deepEqual(reads, [], 'SSR hydration must not refetch');
+      const persisted = await page.evaluate(() => localStorage.getItem('pbssr.notes.v1'));
+      assert.ok(!persisted.includes('PBSSR_EXCLUDED_QUERY_SENTINEL'));
+      await page.getByRole('button', { name: 'Clicks: 7', exact: true }).click();
+      assert.equal(await page.locator('button').innerText(), 'Clicks: 8');
+      assert.equal(await page.locator('head title').count(), 1);
+      assert.equal(await page.locator('head meta[name="viewport"]').count(), 1);
+      console.log('PASS: official Query hydration, filtered data, and post-commit storage');
 
-        await page.getByRole('link', { name: 'All notes', exact: true }).click();
-        await page.getByRole('heading', { name: 'Field notes', exact: true }).waitFor();
-        await page.getByRole('link', { name: 'Market shortcut', exact: true }).click();
-        await page.getByRole('heading', { name: 'Market shortcut', exact: true }).waitFor();
-        assert.equal(await page.title(), 'Market shortcut | PBSSR');
-        assert.equal(reads.length, 2, 'Client navigation should fetch the list and second note');
-        assert.deepEqual(errors, []);
-        console.log('PASS: client navigation updates data and document metadata');
-      } finally { await context.close(); }
-    }
+      await page.getByRole('link', { name: 'All notes', exact: true }).click();
+      await page.getByRole('heading', { name: 'Field notes', exact: true }).waitFor();
+      await page.getByRole('link', { name: 'Market shortcut', exact: true }).click();
+      await page.getByRole('heading', { name: 'Market shortcut', exact: true }).waitFor();
+      assert.equal(await page.title(), 'Market shortcut | PBSSR');
+      assert.equal(reads.length, 2, 'Client navigation should fetch the list and second note');
+      assert.deepEqual(errors, []);
+      console.log('PASS: client navigation updates data and document metadata');
+    } finally { await context.close(); }
 
     const fallback = await browser.newContext();
     try {
