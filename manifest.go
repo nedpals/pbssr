@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"strings"
 )
 
 const BuildManifestPath = "server/pbssr-manifest.json"
@@ -27,21 +28,31 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 	}
 	var manifest BuildManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, fmt.Errorf("pbssr: decode build manifest: %w", err)
+		return nil, fmt.Errorf("pbssr: decode build manifest %q: %w", BuildManifestPath, err)
 	}
 	if manifest.Version != 1 {
-		return nil, fmt.Errorf("pbssr: unsupported build manifest version %d", manifest.Version)
+		return nil, fmt.Errorf("pbssr: unsupported build manifest %q version %d (expected 1)", BuildManifestPath, manifest.Version)
 	}
 	for _, path := range []string{manifest.Entry, manifest.Template} {
 		if path != "" && (!fs.ValidPath(path) || path == ".") {
-			return nil, fmt.Errorf("pbssr: invalid build manifest path %q", path)
+			return nil, fmt.Errorf("pbssr: invalid build manifest %q path %q", BuildManifestPath, path)
 		}
 	}
 	if manifest.ClientDir != "" && manifest.ClientDir != "." && !fs.ValidPath(manifest.ClientDir) {
-		return nil, fmt.Errorf("pbssr: invalid build manifest path %q", manifest.ClientDir)
+		return nil, fmt.Errorf("pbssr: invalid build manifest %q path %q", BuildManifestPath, manifest.ClientDir)
 	}
-	if manifest.Entry == "" || manifest.Template == "" || manifest.GlobalName == "" {
-		return nil, fmt.Errorf("pbssr: incomplete build manifest")
+	var missing []string
+	if manifest.Entry == "" {
+		missing = append(missing, "entry")
+	}
+	if manifest.Template == "" {
+		missing = append(missing, "template")
+	}
+	if manifest.GlobalName == "" {
+		missing = append(missing, "globalName")
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("pbssr: incomplete build manifest %q: missing %s", BuildManifestPath, strings.Join(missing, ", "))
 	}
 	return &manifest, nil
 }

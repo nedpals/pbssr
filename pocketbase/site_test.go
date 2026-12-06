@@ -1,8 +1,10 @@
 package pocketbase_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -747,5 +749,123 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 		if want.cc != "" && w.Header().Get("Cache-Control") != want.cc {
 			t.Fatalf("%s: Cache-Control=%q, want %q", path, w.Header().Get("Cache-Control"), want.cc)
 		}
+	}
+}
+
+type loggerCaptureApp struct {
+	*tests.TestApp
+	logger *slog.Logger
+}
+
+func (a *loggerCaptureApp) Logger() *slog.Logger {
+	return a.logger
+}
+
+func TestSiteCatchAllConflictLogsWarning(t *testing.T) {
+	baseApp, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer baseApp.Cleanup()
+
+	var logBuf bytes.Buffer
+	app := &loggerCaptureApp{
+		TestApp: baseApp,
+		logger:  slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	}
+
+	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
+		e.Router.GET("/{path...}", func(re *core.RequestEvent) error {
+			return re.String(http.StatusOK, "existing-catch-all")
+		})
+		return e.Next()
+	})
+
+	var readyCalled atomic.Bool
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		PublicFS: fstest.MapFS{
+			"index.html":              {Data: []byte("<html>shell</html>")},
+			"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__={fetch(){return new Response('ssr')}};`)},
+		},
+		OnReady: func(*pbadapter.Site) {
+			readyCalled.Store(true)
+		},
+	})
+
+	mux := buildTestMux(t, app)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/hello", nil))
+	if w.Code != http.StatusOK || w.Body.String() != "existing-catch-all" {
+		t.Fatalf("GET /hello = %d %q, want existing-catch-all", w.Code, w.Body.String())
+	}
+	if readyCalled.Load() {
+		t.Fatal("expected RegisterSite to skip initialization when GET /{path...} is already registered")
+	}
+
+	gotLog := logBuf.String()
+	if !strings.Contains(gotLog, "level=WARN") || !strings.Contains(gotLog, "RegisterSite skipped") || !strings.Contains(gotLog, "GET /{path...}") {
+		t.Fatalf("expected catch-all warning in logger, got %q", gotLog)
+	}
+}
+
+func TestSiteStreamingAndPrecedence(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	customHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("custom-api-handler"))
+	})
+
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html>SHELL</html>")},
+		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+			async fetch(req) {
+				const u = new URL(req.url);
+				if (u.pathname === '/fail-before') {
+					throw new Error('stream fail before');
+				}
+				const apiRes = await fetch('/api/custom');
+				const apiText = await apiRes.text();
+				const stream = new ReadableStream({
+					start(c) {
+						c.enqueue(new TextEncoder().encode('STREAM:' + req.url + '|'));
+						c.enqueue(new TextEncoder().encode(apiText));
+						c.close();
+					}
+				});
+				return new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } });
+			}
+		};`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		PublicFS: files,
+		Origin:   "https://site-origin.example",
+		Renderer: pbssr.Config{
+			Handler: customHandler,
+		},
+		Handler: pbadapter.HandlerOptions{
+			Origin: "https://handler-origin.example",
+			Stream: true,
+		},
+	})
+
+	mux := buildTestMux(t, app)
+
+	// 1. Streaming works and uses SiteConfig.Origin + Renderer.Handler precedence.
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/hello", nil))
+	if w.Code != http.StatusOK || w.Body.String() != "STREAM:https://site-origin.example/hello|custom-api-handler" {
+		t.Fatalf("GET /hello = %d %q", w.Code, w.Body.String())
+	}
+
+	// 2. Streaming error before commit falls back to shell.
+	wErr := httptest.NewRecorder()
+	mux.ServeHTTP(wErr, httptest.NewRequest("GET", "/fail-before", nil))
+	if wErr.Code != http.StatusOK || wErr.Body.String() != "<html>SHELL</html>" {
+		t.Fatalf("GET /fail-before = %d %q", wErr.Code, wErr.Body.String())
 	}
 }

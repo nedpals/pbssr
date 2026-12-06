@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -32,8 +33,16 @@ type SiteConfig struct {
 	Warmup int
 	// Renderer overrides bounded defaults for the underlying SSR Renderer.
 	// FixedBundle is forced to PublicFS != nil || !Dev, and BuildDir is never set when PublicFS != nil.
+	// If Renderer.Handler is non-nil, it takes precedence over SiteConfig.Handler.
 	Renderer Config
-	// Cache enables production response caching. Ignored when Dev is true.
+	// Handler handles in-process same-origin API subrequests issued via fetch() during SSR.
+	// Used when Renderer.Handler is nil.
+	Handler http.Handler
+	// Stream enables incremental streaming via Renderer.ServeFetch, flushing ReadableStream
+	// chunks as they arrive. Streaming bypasses ResponseCache, and FallbackOn5xx cannot
+	// replace an already-committed stream.
+	Stream bool
+	// Cache enables production response caching. Ignored when Dev is true or Stream is true.
 	Cache *CacheConfig
 	// Origin is the default public origin passed in FetchOptions when Options does not set one.
 	Origin string
@@ -152,6 +161,9 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 
 	rcfg := cfg.Renderer
+	if rcfg.Handler == nil && cfg.Handler != nil {
+		rcfg.Handler = cfg.Handler
+	}
 	useManifestEntry := rcfg.BundlePath == "" && rcfg.BuildDir == "" && rcfg.BundleFS == nil && len(rcfg.BundleBytes) == 0
 	if cfg.PublicFS != nil {
 		// Never set BuildDir when PublicFS is provided.
@@ -334,10 +346,27 @@ func isHTMLContentType(ct string) bool {
 	return strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml")
 }
 
-func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) {
+func (s *Site) reportError(req *http.Request, err error) {
 	if s.cfg.OnError != nil {
 		s.cfg.OnError(req, err)
+		return
 	}
+	if !s.cfg.Dev || err == nil {
+		return
+	}
+	reqPath := ""
+	if req != nil && req.URL != nil {
+		reqPath = req.URL.Path
+	}
+	if s.renderer != nil && s.renderer.cfg.Logger != nil {
+		s.renderer.cfg.Logger("error", "pbssr dev SSR error", "path", reqPath, "error", err)
+		return
+	}
+	slog.Default().Error("pbssr dev SSR error", "path", reqPath, "error", err)
+}
+
+func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) {
+	s.reportError(req, err)
 	if s.cfg.Fallback != nil {
 		s.cfg.Fallback(w, req, err)
 		return
@@ -450,6 +479,19 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 		return err
 	}
 
+	if s.cfg.Stream {
+		tracked := &responseTracker{ResponseWriter: w}
+		if err := s.renderer.ServeFetch(tracked, req, opts); err != nil {
+			if tracked.committed {
+				s.reportError(req, err)
+			} else {
+				s.handleError(w, req, err)
+			}
+			return err
+		}
+		return nil
+	}
+
 	res, err := s.Fetch(req, opts)
 	if err != nil {
 		s.handleError(w, req, err)
@@ -478,9 +520,7 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	w.WriteHeader(res.StatusCode)
 	if req.Method != http.MethodHead && res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusNotModified {
 		if _, copyErr := io.Copy(w, res.Body); copyErr != nil {
-			if s.cfg.OnError != nil {
-				s.cfg.OnError(req, copyErr)
-			}
+			s.reportError(req, copyErr)
 			return copyErr
 		}
 	}

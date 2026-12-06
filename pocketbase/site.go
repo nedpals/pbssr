@@ -39,10 +39,16 @@ type SiteConfig struct {
 	// InvalidateCollections purges the site's cache after successful record changes.
 	InvalidateCollections []string
 	// Origin sets the default public origin (e.g. "https://example.com").
-	// When empty, it defaults from app.Settings().Meta.AppURL if valid http/https.
+	// Precedence: SiteConfig.Origin > SiteConfig.Handler.Origin > app.Settings().Meta.AppURL.
 	Origin string
 	// Handler configures the default page handler. When Handler.Options is nil,
 	// FreshVM defaults to FreshOnAuth(re).
+	// Precedence & policy:
+	//   - Renderer.Handler (if non-nil) takes precedence over the default NewRouterHandler(app, e).
+	//   - When Handler.Stream is true, streaming bypasses Cache and FallbackOn5xx cannot
+	//     replace an already-committed stream.
+	//   - In buffered mode, Site.ServePage defaults FallbackOn5xx to true via pbssr.SiteConfig;
+	//     Handler.FallbackOn5xx applies when calling pocketbase.Handler directly.
 	Handler HandlerOptions
 	// Page overrides document handling for application-specific auth/SEO policy.
 	Page func(*core.RequestEvent, *Site) error
@@ -199,6 +205,9 @@ func RegisterSite(app core.App, config SiteConfig) {
 	}
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		if e.Router.HasRoute(http.MethodGet, "/{path...}") {
+			if app != nil {
+				app.Logger().Warn("pbssr: RegisterSite skipped because GET /{path...} is already registered; register PBSSR before conflicting catch-all routes")
+			}
 			return e.Next()
 		}
 

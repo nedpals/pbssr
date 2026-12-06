@@ -1,14 +1,17 @@
 package pbssr
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -348,4 +351,251 @@ func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
 		t.Fatalf("NewSite(AllowMissingBuild, Warmup): %v", err)
 	}
 	defer missingSite.Close()
+}
+
+func TestSiteHandlerPrecedence(t *testing.T) {
+	files := fstest.MapFS{
+		"index.html": {Data: []byte(`<!doctype html><html><body>SHELL</body></html>`)},
+		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+			async fetch(req) {
+				const res = await fetch('/api/ping');
+				return new Response(await res.text(), { headers: { 'content-type': 'text/html' } });
+			}
+		};`)},
+	}
+
+	siteHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("from-site-handler"))
+	})
+	rendererHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("from-renderer-handler"))
+	})
+
+	// 1. SiteConfig.Handler populates Renderer.Handler when Renderer.Handler is nil.
+	s1, err := NewSite(SiteConfig{
+		PublicFS: files,
+		Origin:   "https://example.test",
+		Handler:  siteHandler,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+
+	w1 := httptest.NewRecorder()
+	s1.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w1.Code != http.StatusOK || w1.Body.String() != "from-site-handler" {
+		t.Fatalf("SiteConfig.Handler: %d %q", w1.Code, w1.Body.String())
+	}
+
+	// 2. Renderer.Handler takes precedence over SiteConfig.Handler.
+	s2, err := NewSite(SiteConfig{
+		PublicFS: files,
+		Origin:   "https://example.test",
+		Handler:  siteHandler,
+		Renderer: Config{Handler: rendererHandler},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	w2 := httptest.NewRecorder()
+	s2.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w2.Code != http.StatusOK || w2.Body.String() != "from-renderer-handler" {
+		t.Fatalf("Renderer.Handler precedence: %d %q", w2.Code, w2.Body.String())
+	}
+}
+
+func TestSiteStreamingAndFallback(t *testing.T) {
+	files := fstest.MapFS{
+		"index.html": {Data: []byte(`<!doctype html><html><body>SHELL_FALLBACK</body></html>`)},
+		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+			fetch(req) {
+				const u = new URL(req.url);
+				if (u.pathname === '/fail-before') {
+					throw new Error('boom before commit');
+				}
+				if (u.pathname === '/fail-after') {
+					let sent = false;
+					const stream = new ReadableStream({
+						pull(controller) {
+							if (!sent) {
+								sent = true;
+								controller.enqueue(new TextEncoder().encode('PARTIAL:'));
+								return;
+							}
+							controller.error(new Error('boom after commit'));
+						}
+					});
+					return new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } });
+				}
+				const stream = new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode('chunk1-'));
+						controller.enqueue(new TextEncoder().encode('chunk2'));
+						controller.close();
+					}
+				});
+				return new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } });
+			}
+		};`)},
+	}
+
+	var mu sync.Mutex
+	var observed []error
+	site, err := NewSite(SiteConfig{
+		PublicFS: files,
+		Stream:   true,
+		Cache:    &CacheConfig{TTL: time.Minute},
+		OnError: func(_ *http.Request, err error) {
+			mu.Lock()
+			observed = append(observed, err)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer site.Close()
+
+	// Successful stream.
+	wOK := httptest.NewRecorder()
+	site.ServeHTTP(wOK, httptest.NewRequest(http.MethodGet, "/", nil))
+	if wOK.Code != http.StatusOK || wOK.Body.String() != "chunk1-chunk2" {
+		t.Fatalf("stream OK: %d %q", wOK.Code, wOK.Body.String())
+	}
+
+	// Error before headers commit invokes fallback/shell.
+	wBefore := httptest.NewRecorder()
+	site.ServeHTTP(wBefore, httptest.NewRequest(http.MethodGet, "/fail-before", nil))
+	if wBefore.Code != http.StatusOK || !strings.Contains(wBefore.Body.String(), "SHELL_FALLBACK") {
+		t.Fatalf("fail-before: %d %q", wBefore.Code, wBefore.Body.String())
+	}
+
+	// Error after headers commit reports to OnError without rewriting committed body/headers.
+	wAfter := httptest.NewRecorder()
+	site.ServeHTTP(wAfter, httptest.NewRequest(http.MethodGet, "/fail-after", nil))
+	if wAfter.Code != http.StatusOK || strings.Contains(wAfter.Body.String(), "SHELL_FALLBACK") || !strings.Contains(wAfter.Body.String(), "PARTIAL:") {
+		t.Fatalf("fail-after: %d %q", wAfter.Code, wAfter.Body.String())
+	}
+
+	mu.Lock()
+	errCount := len(observed)
+	mu.Unlock()
+	if errCount != 2 {
+		t.Fatalf("expected 2 observed errors, got %d (%v)", errCount, observed)
+	}
+}
+
+func TestSiteDevErrorVisibility(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(`<html>SHELL</html>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundle := `globalThis.__PB_SSR__ = {
+		fetch(req) {
+			if (new URL(req.url).pathname === '/500') {
+				return new Response('err', { status: 500, headers: { 'content-type': 'text/html' } });
+			}
+			throw new Error('dev boom');
+		}
+	};`
+	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(bundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dev=true with Renderer.Logger logs when OnError is nil.
+	var mu sync.Mutex
+	var logged []string
+	devSite, err := NewSite(SiteConfig{
+		PublicDir: dir,
+		Dev:       true,
+		Renderer: Config{
+			Logger: func(level string, args ...any) {
+				mu.Lock()
+				logged = append(logged, level+":"+strings.TrimSpace(strings.Join(func() []string {
+					s := make([]string, len(args))
+					for i, a := range args {
+						s[i] = strings.TrimSpace(strings.ReplaceAll(func() string {
+							if err, ok := a.(error); ok {
+								return err.Error()
+							}
+							if str, ok := a.(string); ok {
+								return str
+							}
+							return ""
+						}(), "\n", " "))
+					}
+					return s
+				}(), " ")))
+				mu.Unlock()
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devSite.Close()
+
+	w1 := httptest.NewRecorder()
+	devSite.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "/throw", nil))
+	w2 := httptest.NewRecorder()
+	devSite.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/500", nil))
+
+	mu.Lock()
+	gotLogs := strings.Join(logged, "\n")
+	mu.Unlock()
+	if !strings.Contains(gotLogs, "dev boom") || !strings.Contains(gotLogs, "status 500") {
+		t.Fatalf("expected dev logs for throw and 500, got:\n%s", gotLogs)
+	}
+
+	// 2. Dev=true without Renderer.Logger falls back to slog.Default().Error.
+	var slogBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&slogBuf, nil)))
+	defer slog.SetDefault(origLogger)
+
+	devSiteSlog, err := NewSite(SiteConfig{
+		PublicDir: dir,
+		Dev:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devSiteSlog.Close()
+
+	w3 := httptest.NewRecorder()
+	devSiteSlog.ServeHTTP(w3, httptest.NewRequest(http.MethodGet, "/throw", nil))
+	if !strings.Contains(slogBuf.String(), "pbssr dev SSR error") || !strings.Contains(slogBuf.String(), "dev boom") {
+		t.Fatalf("expected slog output, got %q", slogBuf.String())
+	}
+
+	// 3. Dev=false (production) does not log when OnError is nil.
+	slogBuf.Reset()
+	prodLogged := 0
+	prodSite, err := NewSite(SiteConfig{
+		PublicDir: dir,
+		Dev:       false,
+		Renderer: Config{
+			Logger: func(level string, args ...any) {
+				if level == "error" {
+					prodLogged++
+				}
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prodSite.Close()
+
+	w4 := httptest.NewRecorder()
+	prodSite.ServeHTTP(w4, httptest.NewRequest(http.MethodGet, "/throw", nil))
+	if prodLogged != 0 || slogBuf.Len() != 0 {
+		t.Fatalf("expected silent production fallback when OnError is nil, got prodLogged=%d slog=%q", prodLogged, slogBuf.String())
+	}
 }

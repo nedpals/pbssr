@@ -195,7 +195,7 @@ func (pvm *pooledVM) invokeFetchEntry(req *http.Request, options FetchOptions, r
 		return nil, 0, nil, err
 	}
 	if !vm.InstanceOf(value, vm.Get("Response").ToObject(vm)) {
-		return nil, 0, nil, errors.New("pbssr: fetch entry must return a Response")
+		return nil, 0, nil, fmt.Errorf("pbssr: fetch entry must return a Response (got %s)", summarizeJSValue(value))
 	}
 	response := value.ToObject(vm)
 	code := int(response.Get("status").ToInteger())
@@ -209,6 +209,28 @@ func (pvm *pooledVM) invokeFetchEntry(req *http.Request, options FetchOptions, r
 	header := make(http.Header)
 	extractHeadersInto(vm, jsHeaders, header)
 	return response, code, header, nil
+}
+
+func summarizeJSValue(v goja.Value) string {
+	if v == nil || goja.IsUndefined(v) {
+		return "undefined"
+	}
+	if goja.IsNull(v) {
+		return "null"
+	}
+	if obj, ok := v.(*goja.Object); ok {
+		return obj.ClassName()
+	}
+	t := v.ExportType()
+	typeName := "value"
+	if t != nil {
+		typeName = t.String()
+	}
+	s := v.String()
+	if len(s) > 48 {
+		s = s[:45] + "..."
+	}
+	return fmt.Sprintf("%s (%s)", typeName, s)
 }
 
 func (pvm *pooledVM) readResponseBytes(response *goja.Object, maxRespBytes int64) ([]byte, error) {

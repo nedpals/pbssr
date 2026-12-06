@@ -3,6 +3,7 @@ package pbssr
 import (
 	"errors"
 	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -40,5 +41,30 @@ func TestBuildManifestContract(t *testing.T) {
 	}
 	if _, err := LoadBuildManifest(fstest.MapFS{}); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
+	}
+
+	// Verify actionable diagnostics include BuildManifestPath and exact missing fields.
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{"bad-json", `{not json`, []string{BuildManifestPath, "decode build manifest"}},
+		{"bad-version", `{"version":2}`, []string{BuildManifestPath, "version 2"}},
+		{"bad-path", `{"version":1,"entry":"../secret.js","template":"index.html","globalName":"app"}`, []string{BuildManifestPath, "../secret.js"}},
+		{"missing-all", `{"version":1}`, []string{BuildManifestPath, "entry", "template", "globalName"}},
+		{"missing-global", `{"version":1,"entry":"server/app.cjs","template":"index.html"}`, []string{BuildManifestPath, "missing globalName"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(tc.raw)}})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Fatalf("err=%q missing %q", err.Error(), w)
+				}
+			}
+		})
 	}
 }

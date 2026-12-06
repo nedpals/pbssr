@@ -152,4 +152,179 @@ func TestCheckSplitClientServerBuildDir(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("-dir split with manifest failed: %v", err)
 	}
+	if !strings.Contains(out.String(), "ms)") {
+		t.Fatalf("expected duration in PASS output, got %q", out.String())
+	}
+}
+
+func TestCheckConsoleStderrDiagnostics(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "entry.js")
+	src := `globalThis.__PB_SSR__ = {
+		fetch() {
+			console.log("debug-ignored");
+			console.warn("hydration warning", 42);
+			console.error("render error detail");
+			return new Response("ok", { status: 200 });
+		}
+	};`
+	if err := os.WriteFile(bundle, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	var out, errOut bytes.Buffer
+	if err := check(ctx, checkOptions{
+		bundle:     bundle,
+		requestURL: "http://127.0.0.1/",
+		wantStatus: 200,
+		output:     &out,
+		errOutput:  &errOut,
+	}); err != nil {
+		t.Fatalf("check failed: %v", err)
+	}
+
+	gotErr := errOut.String()
+	if strings.Contains(gotErr, "debug-ignored") {
+		t.Fatalf("unexpected console.log in errOutput: %q", gotErr)
+	}
+	if !strings.Contains(gotErr, "[console.warn] hydration warning 42") || !strings.Contains(gotErr, "[console.error] render error detail") {
+		t.Fatalf("missing console.warn/error in errOutput: %q", gotErr)
+	}
+}
+
+func TestCheckFixtures(t *testing.T) {
+	dir := t.TempDir()
+	fixturePath := filepath.Join(dir, "fixtures.json")
+	fixtureJSON := `{
+		"/api/text": {
+			"status": 200,
+			"headers": { "content-type": "text/plain" },
+			"body": "hello-text"
+		},
+		"/api/posts": {
+			"status": 201,
+			"body": { "items": [{ "id": 1, "title": "First" }] }
+		}
+	}`
+	if err := os.WriteFile(fixturePath, []byte(fixtureJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bundlePath := filepath.Join(dir, "entry.cjs")
+	bundle := `globalThis.__PB_SSR__ = {
+		async fetch() {
+			const textRes = await fetch('/api/text');
+			const txt = await textRes.text();
+			const postsRes = await fetch('/api/posts');
+			const ct = postsRes.headers.get('content-type') || '';
+			const posts = await postsRes.json();
+			if (postsRes.status !== 201 || !ct.includes('application/json')) {
+				return new Response('bad posts response', { status: 500 });
+			}
+			let outboundBlocked = false;
+			try {
+				await fetch('https://example.com/external');
+			} catch (e) {
+				outboundBlocked = true;
+			}
+			if (!outboundBlocked) {
+				return new Response('outbound was not blocked', { status: 500 });
+			}
+			return new Response(txt + ':' + posts.items[0].title, { status: 200 });
+		}
+	};`
+	if err := os.WriteFile(bundlePath, []byte(bundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	var out bytes.Buffer
+	if err := check(ctx, checkOptions{
+		bundle:     bundlePath,
+		fixture:    fixturePath,
+		requestURL: "http://127.0.0.1/",
+		wantStatus: 200,
+		output:     &out,
+	}); err != nil {
+		t.Fatalf("fixture check failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "PASS: Goja rendered HTTP 200 (16 bytes,") {
+		t.Fatalf("unexpected output: %q", out.String())
+	}
+}
+
+func TestCheckStagesAndManifestValidation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	t.Run("invalid manifest", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{dir: dir, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") {
+			t.Fatalf("got %v, want manifest: prefix", err)
+		}
+	})
+
+	t.Run("missing clientDir", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"version":1,"entry":"server/app.cjs","globalName":"__PB_SSR__","template":"index.html","clientDir":"missing-client"}`
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{dir: dir, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !strings.Contains(err.Error(), "clientDir") {
+			t.Fatalf("got %v, want manifest: clientDir error", err)
+		}
+	})
+
+	t.Run("bundle stage error", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		if err := os.WriteFile(bundle, []byte(`const x = 1;`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundle, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "bundle:") {
+			t.Fatalf("got %v, want bundle: prefix", err)
+		}
+	})
+
+	t.Run("render stage error", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		if err := os.WriteFile(bundle, []byte(`globalThis.__PB_SSR__ = { fetch() { throw new Error('boom'); } };`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundle, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "render:") {
+			t.Fatalf("got %v, want render: prefix", err)
+		}
+	})
+
+	t.Run("status stage error", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		if err := os.WriteFile(bundle, []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response('no', { status: 404 }); } };`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundle, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "status:") {
+			t.Fatalf("got %v, want status: prefix", err)
+		}
+	})
 }

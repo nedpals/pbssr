@@ -179,7 +179,7 @@ func (r *Renderer) loadState() (*bundleState, error) {
 		}
 		prog, err := goja.Compile(name, string(r.cfg.BundleBytes), false)
 		if err != nil {
-			return nil, fmt.Errorf("pbssr: compile bundle: %w", err)
+			return nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 		}
 		st = &bundleState{
 			program: prog,
@@ -229,7 +229,7 @@ func (r *Renderer) loadState() (*bundleState, error) {
 	}
 	prog, err := goja.Compile(name, string(src), false)
 	if err != nil {
-		return nil, fmt.Errorf("pbssr: compile bundle: %w", err)
+		return nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 	}
 	st = &bundleState{
 		modTime: info.ModTime(),
@@ -244,6 +244,20 @@ func (r *Renderer) loadState() (*bundleState, error) {
 		drainIdlePool(old.idle)
 	}
 	return st, nil
+}
+
+var browserOnlyGlobals = []string{"window", "document", "HTMLElement", "Element", "MutationObserver"}
+
+func wrapBundleExecError(err error) error {
+	msg := err.Error()
+	if strings.Contains(msg, "ReferenceError:") {
+		for _, g := range browserOnlyGlobals {
+			if strings.Contains(msg, g+" is not defined") {
+				return fmt.Errorf("pbssr: execute bundle (%s is browser-only; configure clientOnlyPackages/clientStubs in pbssr/vite or guard with typeof window !== 'undefined'): %w", g, err)
+			}
+		}
+	}
+	return fmt.Errorf("pbssr: execute bundle: %w", err)
 }
 
 func drainIdlePool(ch chan *pooledVM) {
@@ -359,13 +373,13 @@ func (r *Renderer) newVM(vm *goja.Runtime, prog *goja.Program) (*pooledVM, error
 		}
 	}
 	if _, err := vm.RunProgram(prog); err != nil {
-		return nil, fmt.Errorf("pbssr: execute bundle: %w", err)
+		return nil, wrapBundleExecError(err)
 	}
 	ctx.snapshotGlobals()
 
 	globalObj := vm.Get(r.cfg.GlobalName)
 	if globalObj == nil || goja.IsUndefined(globalObj) || goja.IsNull(globalObj) {
-		return nil, fmt.Errorf("pbssr: global %q not found after executing bundle", r.cfg.GlobalName)
+		return nil, fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
 	}
 	r.vmCreations.Add(1)
 	return &pooledVM{vm: vm, ctx: ctx, entry: globalObj.ToObject(vm)}, nil
@@ -500,6 +514,9 @@ func runWithOptions[T any](r *Renderer, ctx context.Context, freshVM bool, execu
 func (pvm *pooledVM) call(entry *goja.Object, name string, args ...goja.Value) (goja.Value, error) {
 	fn, ok := goja.AssertFunction(entry.Get(name))
 	if !ok {
+		if name == "fetch" {
+			return nil, fmt.Errorf("pbssr: entry %q is not a function (expected `export default (req, ctx) => Response` or `export default { fetch(req, ctx) {} }`)", name)
+		}
 		return nil, fmt.Errorf("pbssr: entry %q is not a function", name)
 	}
 	val, err := fn(entry, args...)
