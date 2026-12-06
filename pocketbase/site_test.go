@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -867,5 +868,174 @@ func TestSiteStreamingAndPrecedence(t *testing.T) {
 	mux.ServeHTTP(wErr, httptest.NewRequest("GET", "/fail-before", nil))
 	if wErr.Code != http.StatusOK || wErr.Body.String() != "<html>SHELL</html>" {
 		t.Fatalf("GET /fail-before = %d %q", wErr.Code, wErr.Body.String())
+	}
+}
+
+func TestSiteServePageStreamingAndPostCommitError(t *testing.T) {
+	baseApp, err := tests.NewTestAppWithConfig(core.BaseAppConfig{IsDev: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer baseApp.Cleanup()
+
+	var logBuf bytes.Buffer
+	app := &loggerCaptureApp{
+		TestApp: baseApp,
+		logger:  slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	}
+
+	var onErrorMu sync.Mutex
+	var onErrors []error
+
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html>SHELL</html>")},
+		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+			fetch(req) {
+				const u = new URL(req.url);
+				if (u.pathname === '/fail-before') {
+					throw new Error('pre-commit boom');
+				}
+				if (u.pathname === '/fail-after') {
+					const stream = new ReadableStream({
+						start(c) {
+							c.enqueue(new TextEncoder().encode('PARTIAL:'));
+						},
+						pull(c) {
+							c.error(new Error('post-commit boom'));
+						}
+					});
+					return new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } });
+				}
+				const stream = new ReadableStream({
+					start(c) {
+						c.enqueue(new TextEncoder().encode('CHUNK1|'));
+						c.enqueue(new TextEncoder().encode('CHUNK2'));
+						c.close();
+					}
+				});
+				return new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } });
+			}
+		};`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		PublicFS: files,
+		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
+			return site.ServePage(re, pbssr.FetchOptions{})
+		},
+		Handler: pbadapter.HandlerOptions{
+			Stream: true,
+			OnError: func(re *core.RequestEvent, err error) {
+				onErrorMu.Lock()
+				onErrors = append(onErrors, err)
+				onErrorMu.Unlock()
+			},
+		},
+	})
+
+	mux := buildTestMux(t, app)
+
+	// 1. Custom Page calling site.ServePage streams chunks when Handler.Stream is true.
+	wOK := httptest.NewRecorder()
+	mux.ServeHTTP(wOK, httptest.NewRequest("GET", "/ok", nil))
+	if wOK.Code != http.StatusOK || wOK.Body.String() != "CHUNK1|CHUNK2" {
+		t.Fatalf("GET /ok = %d %q", wOK.Code, wOK.Body.String())
+	}
+	if got := wOK.Header().Get("X-PBSSR-Fallback"); got != "" {
+		t.Fatalf("expected no X-PBSSR-Fallback on streamed SSR, got %q", got)
+	}
+
+	// 2. Pre-commit error falls back via handlePageError with X-PBSSR-Fallback: 1 in dev.
+	wBefore := httptest.NewRecorder()
+	mux.ServeHTTP(wBefore, httptest.NewRequest("GET", "/fail-before", nil))
+	if wBefore.Code != http.StatusOK || wBefore.Body.String() != "<html>SHELL</html>" {
+		t.Fatalf("GET /fail-before = %d %q", wBefore.Code, wBefore.Body.String())
+	}
+	if got := wBefore.Header().Get("X-PBSSR-Fallback"); got != "1" {
+		t.Fatalf("expected X-PBSSR-Fallback=1 on dev pre-commit fallback, got %q", got)
+	}
+
+	// 3. Post-commit stream error logs via app.Logger().Error and reports via OnError without replacing body.
+	wAfter := httptest.NewRecorder()
+	mux.ServeHTTP(wAfter, httptest.NewRequest("GET", "/fail-after", nil))
+	if wAfter.Code != http.StatusOK || wAfter.Body.String() != "PARTIAL:" {
+		t.Fatalf("GET /fail-after = %d %q, want 200 PARTIAL:", wAfter.Code, wAfter.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "level=ERROR") || !strings.Contains(logBuf.String(), "post-commit boom") {
+		t.Fatalf("expected ERROR log for post-commit stream error, got %q", logBuf.String())
+	}
+	onErrorMu.Lock()
+	errCount := len(onErrors)
+	onErrorMu.Unlock()
+	if errCount != 2 {
+		t.Fatalf("expected 2 OnError calls (pre-commit + post-commit), got %d", errCount)
+	}
+}
+
+func TestSiteDevFallbackHeaderAndMissingBuildWarning(t *testing.T) {
+	// 1. Dev mode logs WARN on missing bundle and sets X-PBSSR-Fallback: 1.
+	devBase, err := tests.NewTestAppWithConfig(core.BaseAppConfig{IsDev: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devBase.Cleanup()
+
+	var devLogBuf bytes.Buffer
+	devApp := &loggerCaptureApp{
+		TestApp: devBase,
+		logger:  slog.New(slog.NewTextHandler(&devLogBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	}
+
+	pbadapter.RegisterSite(devApp, pbadapter.SiteConfig{
+		PublicFS: fstest.MapFS{
+			"index.html": {Data: []byte("<html>SHELL</html>")},
+		},
+		AllowMissingBuild: true,
+	})
+
+	devMux := buildTestMux(t, devApp)
+	wDev := httptest.NewRecorder()
+	devMux.ServeHTTP(wDev, httptest.NewRequest("GET", "/", nil))
+	if wDev.Code != http.StatusOK || wDev.Body.String() != "<html>SHELL</html>" {
+		t.Fatalf("dev missing bundle = %d %q", wDev.Code, wDev.Body.String())
+	}
+	if got := wDev.Header().Get("X-PBSSR-Fallback"); got != "1" {
+		t.Fatalf("expected X-PBSSR-Fallback=1 in dev mode, got %q", got)
+	}
+	if !strings.Contains(devLogBuf.String(), "level=WARN") || !strings.Contains(devLogBuf.String(), "bundle not found") {
+		t.Fatalf("expected WARN log for missing bundle in dev mode, got %q", devLogBuf.String())
+	}
+
+	// 2. Non-dev mode keeps missing-build quiet and omits X-PBSSR-Fallback.
+	prodBase, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prodBase.Cleanup()
+
+	var prodLogBuf bytes.Buffer
+	prodApp := &loggerCaptureApp{
+		TestApp: prodBase,
+		logger:  slog.New(slog.NewTextHandler(&prodLogBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	}
+
+	pbadapter.RegisterSite(prodApp, pbadapter.SiteConfig{
+		PublicFS: fstest.MapFS{
+			"index.html": {Data: []byte("<html>SHELL</html>")},
+		},
+		AllowMissingBuild: true,
+	})
+
+	prodMux := buildTestMux(t, prodApp)
+	wProd := httptest.NewRecorder()
+	prodMux.ServeHTTP(wProd, httptest.NewRequest("GET", "/", nil))
+	if wProd.Code != http.StatusOK || wProd.Body.String() != "<html>SHELL</html>" {
+		t.Fatalf("prod missing bundle = %d %q", wProd.Code, wProd.Body.String())
+	}
+	if got := wProd.Header().Get("X-PBSSR-Fallback"); got != "" {
+		t.Fatalf("expected no X-PBSSR-Fallback in prod mode, got %q", got)
+	}
+	if prodLogBuf.Len() != 0 {
+		t.Fatalf("expected no WARN/ERROR logs for missing bundle in prod mode, got %q", prodLogBuf.String())
 	}
 }

@@ -65,6 +65,7 @@ type SiteConfig struct {
 type Site struct {
 	core     *pbssr.Site
 	origin   string
+	stream   bool
 	onError  func(*core.RequestEvent, error)
 	fallback func(*core.RequestEvent, error) error
 }
@@ -128,6 +129,27 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 		return s.handlePageError(re, err)
 	}
 
+	if s.stream {
+		tw := &trackingResponseWriter{w: re.Response}
+		if err := s.Renderer().ServeFetch(tw, re.Request, opts); err != nil {
+			if !tw.wroteHeader {
+				return s.handlePageError(re, err)
+			}
+			if re.App != nil {
+				reqPath := ""
+				if re.Request != nil && re.Request.URL != nil {
+					reqPath = re.Request.URL.Path
+				}
+				re.App.Logger().Error("pbssr stream failed after headers sent", "path", reqPath, "error", err)
+			}
+			if s.onError != nil {
+				s.onError(re, err)
+			}
+			return nil
+		}
+		return nil
+	}
+
 	res, err := s.Fetch(re.Request, opts)
 	if err != nil {
 		return s.handlePageError(re, err)
@@ -150,8 +172,15 @@ func (s *Site) handlePageError(re *core.RequestEvent, err error) error {
 	if s.fallback != nil {
 		return s.fallback(re, err)
 	}
+	isDev := re.App != nil && re.App.IsDev()
+	if isDev {
+		re.Response.Header().Set("X-PBSSR-Fallback", "1")
+	}
 	if shellErr := s.ServeShell(re, http.StatusOK); shellErr == nil {
 		return nil
+	}
+	if isDev {
+		re.Response.Header().Del("X-PBSSR-Fallback")
 	}
 	return handleRenderError(re, err, nil)
 }
@@ -160,12 +189,18 @@ func logSSRError(app core.App, req *http.Request, err error) {
 	if app == nil || err == nil {
 		return
 	}
-	if errors.Is(err, pbssr.ErrBundleNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) {
 		return
 	}
 	reqPath := ""
 	if req != nil && req.URL != nil {
 		reqPath = req.URL.Path
+	}
+	if errors.Is(err, pbssr.ErrBundleNotFound) || errors.Is(err, fs.ErrNotExist) {
+		if app.IsDev() {
+			app.Logger().Warn("pbssr bundle not found, falling back to shell", "path", reqPath, "error", err)
+		}
+		return
 	}
 	if errors.Is(err, pbssr.ErrBusy) {
 		app.Logger().Debug("pbssr busy, falling back", "path", reqPath, "error", err)
@@ -264,6 +299,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 		site := &Site{
 			core:     coreSite,
 			origin:   origin,
+			stream:   config.Handler.Stream,
 			onError:  config.Handler.OnError,
 			fallback: config.Handler.Fallback,
 		}
@@ -354,40 +390,6 @@ func RegisterSite(app core.App, config SiteConfig) {
 }
 
 func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.RequestEvent) error {
-	if opts.Stream {
-		streamOpts := opts
-		streamOpts.Origin = site.origin
-		streamOpts.Cache = site.Cache()
-		streamOpts.FallbackOn5xx = true
-		if streamOpts.Fallback == nil {
-			streamOpts.Fallback = func(re *core.RequestEvent, err error) error {
-				logSSRError(re.App, re.Request, err)
-				if shellErr := site.ServeShell(re, http.StatusOK); shellErr == nil {
-					return nil
-				}
-				return handleRenderError(re, err, nil)
-			}
-		}
-		origOptions := streamOpts.Options
-		streamOpts.Options = func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
-			var fetchOpts pbssr.FetchOptions
-			if origOptions != nil {
-				var err error
-				fetchOpts, err = origOptions(re)
-				if err != nil {
-					return pbssr.FetchOptions{}, err
-				}
-			} else {
-				fetchOpts.FreshVM = FreshOnAuth(re)
-			}
-			if fetchOpts.Origin == "" {
-				fetchOpts.Origin = site.origin
-			}
-			return site.core.PreparePageOptions(re.Request, fetchOpts)
-		}
-		return Handler(site.Renderer(), streamOpts)
-	}
-
 	return func(re *core.RequestEvent) error {
 		fetchOpts := pbssr.FetchOptions{
 			Origin:  site.origin,

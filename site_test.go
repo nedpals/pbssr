@@ -599,3 +599,80 @@ func TestSiteDevErrorVisibility(t *testing.T) {
 		t.Fatalf("expected silent production fallback when OnError is nil, got prodLogged=%d slog=%q", prodLogged, slogBuf.String())
 	}
 }
+
+func TestSiteDevFallbackHeader(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>SHELL</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundle := `globalThis.__PB_SSR__ = {
+		fetch(req) {
+			const p = new URL(req.url).pathname;
+			if (p === '/throw') {
+				throw new Error('dev boom');
+			}
+			if (p === '/500') {
+				return new Response('err', { status: 500, headers: { 'content-type': 'text/html' } });
+			}
+			return new Response('<html>SSR OK</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+		}
+	};`
+	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(bundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	devSite, err := NewSite(SiteConfig{PublicDir: dir, Dev: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devSite.Close()
+
+	// Normal SSR render in dev mode must NOT set X-PBSSR-Fallback.
+	wOK := httptest.NewRecorder()
+	devSite.ServeHTTP(wOK, httptest.NewRequest(http.MethodGet, "/", nil))
+	if wOK.Code != http.StatusOK || wOK.Body.String() != "<html>SSR OK</html>" {
+		t.Fatalf("dev normal SSR = %d %q", wOK.Code, wOK.Body.String())
+	}
+	if got := wOK.Header().Get("X-PBSSR-Fallback"); got != "" {
+		t.Fatalf("expected no X-PBSSR-Fallback on normal dev SSR, got %q", got)
+	}
+
+	// Dev fallback on thrown error sets X-PBSSR-Fallback: 1.
+	wThrow := httptest.NewRecorder()
+	devSite.ServeHTTP(wThrow, httptest.NewRequest(http.MethodGet, "/throw", nil))
+	if wThrow.Code != http.StatusOK || wThrow.Body.String() != "<html>SHELL</html>" {
+		t.Fatalf("dev throw fallback = %d %q", wThrow.Code, wThrow.Body.String())
+	}
+	if got := wThrow.Header().Get("X-PBSSR-Fallback"); got != "1" {
+		t.Fatalf("expected X-PBSSR-Fallback=1 on dev throw fallback, got %q", got)
+	}
+
+	// Dev fallback on 5xx sets X-PBSSR-Fallback: 1.
+	w500 := httptest.NewRecorder()
+	devSite.ServeHTTP(w500, httptest.NewRequest(http.MethodGet, "/500", nil))
+	if w500.Code != http.StatusOK || w500.Body.String() != "<html>SHELL</html>" {
+		t.Fatalf("dev 500 fallback = %d %q", w500.Code, w500.Body.String())
+	}
+	if got := w500.Header().Get("X-PBSSR-Fallback"); got != "1" {
+		t.Fatalf("expected X-PBSSR-Fallback=1 on dev 500 fallback, got %q", got)
+	}
+
+	// Production fallback must NOT set X-PBSSR-Fallback.
+	prodSite, err := NewSite(SiteConfig{PublicDir: dir, Dev: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prodSite.Close()
+
+	wProd := httptest.NewRecorder()
+	prodSite.ServeHTTP(wProd, httptest.NewRequest(http.MethodGet, "/throw", nil))
+	if wProd.Code != http.StatusOK || wProd.Body.String() != "<html>SHELL</html>" {
+		t.Fatalf("prod throw fallback = %d %q", wProd.Code, wProd.Body.String())
+	}
+	if got := wProd.Header().Get("X-PBSSR-Fallback"); got != "" {
+		t.Fatalf("expected no X-PBSSR-Fallback on prod fallback, got %q", got)
+	}
+}

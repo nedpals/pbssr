@@ -328,3 +328,149 @@ func TestCheckStagesAndManifestValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckCompileOnly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	t.Run("valid bundle skips fetch", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		src := `globalThis.__PB_SSR__ = {
+			fetch() {
+				throw new Error('fetch should not be called in compile-only mode');
+			}
+		};`
+		if err := os.WriteFile(bundle, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{
+			bundle:      bundle,
+			compileOnly: true,
+			output:      &out,
+		})
+		if err != nil {
+			t.Fatalf("compile-only failed: %v", err)
+		}
+		if !strings.HasPrefix(out.String(), "PASS: Goja compiled and initialized bundle (") {
+			t.Fatalf("unexpected output: %q", out.String())
+		}
+	})
+
+	t.Run("syntax error", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		if err := os.WriteFile(bundle, []byte(`globalThis.__PB_SSR__ = { fetch( {};`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{
+			bundle:      bundle,
+			compileOnly: true,
+			output:      &out,
+		})
+		if err == nil || !strings.HasPrefix(err.Error(), "bundle:") {
+			t.Fatalf("got %v, want bundle: prefix", err)
+		}
+	})
+
+	t.Run("browser global ReferenceError", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		src := `const el = document.createElement('div');
+		globalThis.__PB_SSR__ = { fetch() { return new Response(String(el)); } };`
+		if err := os.WriteFile(bundle, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{
+			bundle:      bundle,
+			compileOnly: true,
+			output:      &out,
+		})
+		if err == nil || !strings.HasPrefix(err.Error(), "bundle:") || !strings.Contains(err.Error(), "document") {
+			t.Fatalf("got %v, want bundle: ReferenceError for document", err)
+		}
+	})
+
+	t.Run("dir manifest validation", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{
+			dir:         dir,
+			compileOnly: true,
+			output:      &out,
+		})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") {
+			t.Fatalf("got %v, want manifest: prefix", err)
+		}
+	})
+}
+
+func TestCheckMultipleURLs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	bundle := filepath.Join(t.TempDir(), "entry.js")
+	src := `let initCount = 0;
+	initCount++;
+	globalThis.__PB_SSR__ = {
+		fetch(req) {
+			const u = new URL(req.url);
+			if (u.pathname === '/missing') {
+				return new Response('nope', { status: 404 });
+			}
+			return new Response('init=' + initCount + ':' + u.pathname + u.search, { status: 200 });
+		}
+	};`
+	if err := os.WriteFile(bundle, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("repeatable and comma-separated URLs reuse warmed VM", func(t *testing.T) {
+		var flagURLs urlListFlag
+		if err := flagURLs.Set("http://127.0.0.1/, http://127.0.0.1/about?tab=1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := flagURLs.Set("http://127.0.0.1/pricing"); err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{
+			bundle:      bundle,
+			requestURLs: flagURLs,
+			wantStatus:  200,
+			output:      &out,
+		})
+		if err != nil {
+			t.Fatalf("multi-URL check failed: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 PASS lines, got %d:\n%s", len(lines), out.String())
+		}
+		for i, wantPath := range []string{"/", "/about?tab=1", "/pricing"} {
+			if !strings.Contains(lines[i], "PASS: "+wantPath+" -> Goja rendered HTTP 200") {
+				t.Fatalf("line %d = %q, want PASS for %s", i, lines[i], wantPath)
+			}
+		}
+	})
+
+	t.Run("failure reports failing URL path", func(t *testing.T) {
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{
+			bundle:      bundle,
+			requestURLs: []string{"http://127.0.0.1/", "http://127.0.0.1/missing"},
+			wantStatus:  200,
+			output:      &out,
+		})
+		if err == nil || !strings.Contains(err.Error(), "/missing") || !strings.Contains(err.Error(), "404") {
+			t.Fatalf("got %v, want /missing 404 error", err)
+		}
+	})
+}

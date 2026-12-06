@@ -21,14 +21,65 @@ import (
 )
 
 type checkOptions struct {
-	dir        string
-	bundle     string
-	template   string
-	fixture    string
-	requestURL string
-	wantStatus int
-	output     io.Writer
-	errOutput  io.Writer
+	dir         string
+	bundle      string
+	template    string
+	fixture     string
+	requestURL  string
+	requestURLs []string
+	compileOnly bool
+	wantStatus  int
+	output      io.Writer
+	errOutput   io.Writer
+}
+
+type urlListFlag []string
+
+func (u *urlListFlag) String() string {
+	return strings.Join(*u, ",")
+}
+
+func (u *urlListFlag) Set(value string) error {
+	for _, part := range strings.Split(value, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			*u = append(*u, trimmed)
+		}
+	}
+	return nil
+}
+
+func resolveRequestURLs(opts checkOptions) ([]*url.URL, error) {
+	if opts.compileOnly {
+		return nil, nil
+	}
+	var raw []string
+	for _, entry := range opts.requestURLs {
+		for _, part := range strings.Split(entry, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				raw = append(raw, trimmed)
+			}
+		}
+	}
+	if len(raw) == 0 && opts.requestURL != "" {
+		for _, part := range strings.Split(opts.requestURL, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				raw = append(raw, trimmed)
+			}
+		}
+	}
+	if len(raw) == 0 {
+		raw = []string{"http://127.0.0.1/"}
+	}
+
+	parsedURLs := make([]*url.URL, 0, len(raw))
+	for _, r := range raw {
+		parsed, err := url.Parse(r)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
+			return nil, fmt.Errorf("url must be an absolute HTTP or HTTPS URL without credentials")
+		}
+		parsedURLs = append(parsedURLs, parsed)
+	}
+	return parsedURLs, nil
 }
 
 type fixtureEntry struct {
@@ -183,10 +234,32 @@ func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, 
 	return bundlePath, globalName, ctxData, nil
 }
 
+func checkURL(ctx context.Context, renderer *pbssr.Renderer, parsed *url.URL, ctxData map[string]any, wantStatus int) (int, int64, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("render: %w", err)
+	}
+
+	start := time.Now()
+	response, err := renderer.Fetch(req, pbssr.FetchOptions{
+		Origin:  parsed.Scheme + "://" + parsed.Host,
+		Context: ctxData,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("render: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != wantStatus {
+		return 0, 0, 0, fmt.Errorf("status: unexpected HTTP status %d (wanted %d)", response.StatusCode, wantStatus)
+	}
+	return response.StatusCode, response.ContentLength, elapsed, nil
+}
+
 func check(ctx context.Context, opts checkOptions) error {
-	parsed, err := url.Parse(opts.requestURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil {
-		return fmt.Errorf("url must be an absolute HTTP or HTTPS URL without credentials")
+	urls, err := resolveRequestURLs(opts)
+	if err != nil {
+		return err
 	}
 	bundlePath, globalName, ctxData, err := resolveBundleAndContext(opts)
 	if err != nil {
@@ -229,29 +302,32 @@ func check(ctx context.Context, opts checkOptions) error {
 	renderer := pbssr.New(rcfg)
 	defer renderer.Close()
 
+	warmStart := time.Now()
 	if err := renderer.Warmup(ctx, 1); err != nil {
 		return fmt.Errorf("bundle: %w", err)
 	}
+	warmElapsed := time.Since(warmStart)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, opts.requestURL, nil)
-	if err != nil {
-		return fmt.Errorf("render: %w", err)
+	if opts.compileOnly {
+		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized bundle (%.1fms)\n", float64(warmElapsed.Microseconds())/1000.0)
+		return nil
 	}
 
-	start := time.Now()
-	response, err := renderer.Fetch(req, pbssr.FetchOptions{
-		Origin:  parsed.Scheme + "://" + parsed.Host,
-		Context: ctxData,
-	})
-	elapsed := time.Since(start)
-	if err != nil {
-		return fmt.Errorf("render: %w", err)
+	multi := len(urls) > 1
+	for _, parsed := range urls {
+		statusCode, contentLen, elapsed, err := checkURL(ctx, renderer, parsed, ctxData, opts.wantStatus)
+		if err != nil {
+			if multi {
+				return fmt.Errorf("%s: %w", parsed.RequestURI(), err)
+			}
+			return err
+		}
+		if multi {
+			fmt.Fprintf(opts.output, "PASS: %s -> Goja rendered HTTP %d (%d bytes, %.1fms)\n", parsed.RequestURI(), statusCode, contentLen, float64(elapsed.Microseconds())/1000.0)
+		} else {
+			fmt.Fprintf(opts.output, "PASS: Goja rendered HTTP %d (%d bytes, %.1fms)\n", statusCode, contentLen, float64(elapsed.Microseconds())/1000.0)
+		}
 	}
-	defer response.Body.Close()
-	if response.StatusCode != opts.wantStatus {
-		return fmt.Errorf("status: unexpected HTTP status %d (wanted %d)", response.StatusCode, opts.wantStatus)
-	}
-	fmt.Fprintf(opts.output, "PASS: Goja rendered HTTP %d (%d bytes, %.1fms)\n", response.StatusCode, response.ContentLength, float64(elapsed.Microseconds())/1000.0)
 	return nil
 }
 
@@ -260,7 +336,9 @@ func main() {
 	bundle := flag.String("bundle", "", "trusted bundle to execute (defaults to manifest entry or dist/server/entry-server.cjs)")
 	template := flag.String("template", "", "HTML template file to pass as context.template")
 	fixture := flag.String("fixture", "", "JSON file mapping URL paths to fixture responses for in-process fetch()")
-	requestURL := flag.String("url", "http://127.0.0.1/", "GET URL for a route that does not need backend subrequests")
+	var requestURLs urlListFlag
+	flag.Var(&requestURLs, "url", "GET URL for a route that does not need backend subrequests (repeatable or comma-separated; defaults to http://127.0.0.1/)")
+	compileOnly := flag.Bool("compile-only", false, "validate manifest and compile/initialize bundle in Goja without rendering a URL")
 	status := flag.Int("status", 200, "expected response status")
 	timeout := flag.Duration("timeout", 3*time.Second, "maximum render duration")
 	flag.Parse()
@@ -271,14 +349,15 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	err := check(ctx, checkOptions{
-		dir:        *dir,
-		bundle:     *bundle,
-		template:   *template,
-		fixture:    *fixture,
-		requestURL: *requestURL,
-		wantStatus: *status,
-		output:     os.Stdout,
-		errOutput:  os.Stderr,
+		dir:         *dir,
+		bundle:      *bundle,
+		template:    *template,
+		fixture:     *fixture,
+		requestURLs: requestURLs,
+		compileOnly: *compileOnly,
+		wantStatus:  *status,
+		output:      os.Stdout,
+		errOutput:   os.Stderr,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)

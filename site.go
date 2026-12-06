@@ -371,8 +371,14 @@ func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) 
 		s.cfg.Fallback(w, req, err)
 		return
 	}
+	if s.cfg.Dev {
+		w.Header().Set("X-PBSSR-Fallback", "1")
+	}
 	if shellErr := s.serveShellForRequest(w, req, http.StatusOK); shellErr == nil {
 		return
+	}
+	if s.cfg.Dev {
+		w.Header().Del("X-PBSSR-Fallback")
 	}
 	code := http.StatusInternalServerError
 	switch {
