@@ -357,6 +357,22 @@ During `vite build`, the plugin emits client assets to `dist/client/`, builds a 
 
 During `vite dev`, the plugin intercepts HTML navigations, runs `server.transformIndexHtml` and `server.ssrLoadModule`, merges `devContext(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the dev server origin (through Vite's `server.proxy`) with same-origin cookies, and falls back to the SPA shell on errors.
 
+### Vite dev (Node) vs production (Goja)
+
+Because `vite dev` runs your server entry in Node while production runs the compiled bundle in Goja, code that passes in dev can still fail in production. Keep these differences in mind:
+
+| Dimension | Vite dev (Node) | Production (Goja) |
+| --- | --- | --- |
+| JS engine | V8 with JIT compilation | Pure-Go ECMAScript interpreter (no JIT) |
+| Syntax target | Native Node ESM (ES2022+) | Compiled ES2020 IIFE bundle |
+| Node built-ins | Full Node standard library | Disabled by default; `Buffer`, `util`, and `url` require `pbssr/nodejs` |
+| Timers | Real wall-clock `setTimeout` and `setInterval` | Microtasks and `delay <= 0` drain; `delay > 0` timers are ignored |
+| `Intl` / CLDR | Full ICU data from Node | Go-backed `Intl` with common locales and English month/weekday fallback |
+| `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | In-process `http.Handler` for same-origin; SSRF-safe transport for outbound |
+| Error behavior | Logs error and falls back to the SPA shell | `Fallback` / `ServeShell` (or 5xx if disabled), plus `OnError` hook |
+
+Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020 bundle in real Goja rather than relying on `vite dev` alone. See [Checking bundles and deploying](#checking-bundles-and-deploying).
+
 ### `pbssr/server`
 
 - `createRequestHandler(render, options?)`: wraps a function returning a `Response`, a `DocumentPage` (`{ html, headHtml?, bootstrap?, status?, headers? }`), or a `StreamDocumentPage` (`{ stream, headHtml?, bootstrap?, status?, headers? }`). Raw `Response` objects pass through untouched.

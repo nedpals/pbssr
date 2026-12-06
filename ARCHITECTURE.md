@@ -49,6 +49,10 @@ All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecode
 
 `pbssr/nodejs` lives in its own Go module and hooks into `Config.OnInitVM` (which runs before bundle execution and before `snapshotGlobals()`, so enabled globals survive `cleanGlobals()` across pooled renders). It shares one `require.Registry` across pooled VMs with a locked-down default `SourceLoader` (denying host file reads unless `Options.FS` or a custom `SourceLoader` is provided), enables `Buffer` (which subclasses `Uint8Array` and interoperates with `pbssr`'s `extractBytes`, `TextDecoder`, `crypto.subtle`, `Blob`, and `fetch`), and exposes `util` and `url` via `require()`. It overrides `process` and `node:process` on the registry so host `os.Environ()` cannot leak even when another package in the same binary imports `goja_nodejs/process`, and leaves `goja_nodejs/eventloop` out because `eventloop` constructs its own `*goja.Runtime` and blocks on non-zero timers that conflict with SSR pooling and timeouts.
 
+### Vite Environment API assessment
+
+`pbssr/vite` keeps its `closeBundle` secondary `build()` orchestration for v0.1.0 instead of adopting Vite's Environment API (`environments.ssr` / `createBuilder`). The current approach runs identically across Vite 5, 6, 7, and 8 (covering both Rollup and Rolldown), whereas Vite 5 predates the Environment API. Migrating to `environments.ssr` and `createBuilder` is deferred until Vite 5 support is dropped and a prototype proves simpler plugin inheritance for the ES2020 IIFE server bundle.
+
 ## Remaining limitations of Goja SSR
 
 Goja is a pure-Go ECMAScript interpreter without a JIT compiler. Several constraints remain inherent to the engine and bundle model:

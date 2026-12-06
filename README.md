@@ -107,6 +107,8 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
+See the [React + Vite starter](examples/react-vite/README.md) for a complete runnable `net/http` + React 19 project.
+
 ## What is included
 
 - Bounded VM pool with production defaults out of the box: `3s` render timeout, concurrency and memory caps, VM recycling after 500 renders, idle eviction, and `CGO_ENABLED=0` static compilation.
@@ -146,7 +148,7 @@ pbssr/
 ├── pocketbase/                                  # RegisterSite, Handler, BindJSVM ($app), RegisterJSVM ($ssr)
 ├── nodejs/                                      # optional goja_nodejs adapter (Buffer, util, url, require)
 ├── js/, js-test/                                # npm package (vite, server, client, react, react-server)
-└── examples/                                    # vanilla starter and React 19 / Preact / Vue 3 fixtures
+└── examples/                                    # vanilla, react-vite, and React 19 / Preact / Vue 3 fixtures
 ```
 
 ## Documentation

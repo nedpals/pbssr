@@ -51,8 +51,7 @@ Run `go run . -dev`, edit the JavaScript/HTML, and refresh. It requires neither 
 nor a frontend build. Keep mutable application data in your Go backend; create JS
 request state inside `fetch`.
 
-**A component app:** write a server entry exporting the same fetch contract, build
-it with the Vite plugin, and mount `pbssr.Handler` or `pocketbase.RegisterSite`.
+**A component app:** start from [the React + Vite starter](examples/react-vite/README.md) or write a server entry exporting the same fetch contract, build it with the Vite plugin, and mount `pbssr.NewSite`, `pbssr.Handler`, or `pocketbase.RegisterSite`.
 `pbssr/server` provides document assembly, head extraction, and safe bootstrap
 serialization. `pbssr/react` mounts React apps; `pbssr/client` supports
 other frameworks through render/hydrate callbacks. You still own asset references,
@@ -61,7 +60,7 @@ outputs client assets to `dist/client/` and private server artifacts to `dist/se
 includes dev SSR middleware (`devSsr: true` by default via `configureServer`, with optional
 `devContext(req)` and automatic resolution of root-relative `fetch('/api/...')` + same-origin
 cookies through Vite's `server.proxy`) for executing the server entry during `vite dev`,
-though it is not a framework HMR/router adapter. Vite 5-8 are exercised in CI. Target
+though it is not a framework HMR/router adapter. See [Vite dev (Node) vs production (Goja)](DOCS.md#vite-dev-node-vs-production-goja) for runtime differences between `vite dev` and Goja, and run `pbssr-check` on the built bundle. Vite 5-8 are exercised in CI. Target
 ES2020 and bundle dependencies into one IIFE.
 
 **An existing Go server:** mount APIs, assets, and SSR on separate mux routes using
