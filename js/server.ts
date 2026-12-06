@@ -254,6 +254,101 @@ export function extractHoistedHeadTags(rawHtml: string, markerAttribute = 'data-
   return { headHtml: tags.join('\n'), bodyHtml: rest };
 }
 
+export interface TemplateInlineScript {
+  type?: string;
+  content: string;
+}
+
+export interface TemplateAssets {
+  /** External executable `<script src="...">` URLs (including Vite hashed entries and `/@vite/client`). */
+  scripts: string[];
+  /** `<link rel="stylesheet" href="...">` URLs from the template. */
+  stylesheets: string[];
+  /** `<link rel="modulepreload" href="...">` URLs from the template. */
+  modulePreloads: string[];
+  /** Executable inline `<script>` blocks (such as Vite dev's React Refresh preamble). */
+  inlineScripts: TemplateInlineScript[];
+}
+
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
+const ATTR_PAIR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const LINK_TAG = /<link\b((?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/?>/gi;
+const SCRIPT_TAG = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script>/gi;
+const EXECUTABLE_SCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript']);
+
+function decodeHtmlAttr(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+}
+
+function parseTagAttributes(rawAttrs: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  ATTR_PAIR.lastIndex = 0;
+  for (let match = ATTR_PAIR.exec(rawAttrs); match !== null; match = ATTR_PAIR.exec(rawAttrs)) {
+    const name = match[1]!.toLowerCase();
+    const rawValue = match[2] ?? match[3] ?? match[4] ?? '';
+    attrs.set(name, decodeHtmlAttr(rawValue));
+  }
+  return attrs;
+}
+
+/**
+ * Extract Vite-built client script, stylesheet, modulepreload, and inline script assets
+ * from `context.template` for full-document renderers (such as TanStack Router or `renderReactStream`).
+ */
+export function extractTemplateAssets(template: string): TemplateAssets {
+  const cleaned = template.replace(HTML_COMMENT, '');
+  const scripts: string[] = [];
+  const stylesheets: string[] = [];
+  const modulePreloads: string[] = [];
+  const inlineScripts: TemplateInlineScript[] = [];
+  const seenScripts = new Set<string>();
+  const seenStylesheets = new Set<string>();
+  const seenPreloads = new Set<string>();
+
+  LINK_TAG.lastIndex = 0;
+  for (let match = LINK_TAG.exec(cleaned); match !== null; match = LINK_TAG.exec(cleaned)) {
+    const attrs = parseTagAttributes(match[1] ?? '');
+    const href = attrs.get('href')?.trim();
+    if (!href) continue;
+    const relTokens = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (relTokens.includes('stylesheet') && !seenStylesheets.has(href)) {
+      seenStylesheets.add(href);
+      stylesheets.push(href);
+    } else if (relTokens.includes('modulepreload') && !seenPreloads.has(href)) {
+      seenPreloads.add(href);
+      modulePreloads.push(href);
+    }
+  }
+
+  SCRIPT_TAG.lastIndex = 0;
+  for (let match = SCRIPT_TAG.exec(cleaned); match !== null; match = SCRIPT_TAG.exec(cleaned)) {
+    const attrs = parseTagAttributes(match[1] ?? '');
+    const rawType = attrs.get('type')?.trim();
+    const normalizedType = (rawType ?? '').toLowerCase().split(';', 1)[0]!.trim();
+    if (!EXECUTABLE_SCRIPT_TYPES.has(normalizedType)) continue;
+
+    const src = attrs.get('src')?.trim();
+    if (src) {
+      if (!seenScripts.has(src)) {
+        seenScripts.add(src);
+        scripts.push(src);
+      }
+      continue;
+    }
+    const content = (match[2] ?? '').trim();
+    if (content) {
+      inlineScripts.push(rawType ? { type: rawType, content } : { content });
+    }
+  }
+
+  return { scripts, stylesheets, modulePreloads, inlineScripts };
+}
+
 export type RequestHandler<Context = unknown> = (request: Request, context: Context) => Response | Promise<Response>;
 
 function isStreamDocumentPage<T>(

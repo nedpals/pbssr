@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRequestHandler, renderDocument, renderDocumentStream, serializeBootstrap, extractHoistedHeadTags } from '../js/server.js';
+import {
+  createRequestHandler,
+  extractHoistedHeadTags,
+  extractTemplateAssets,
+  renderDocument,
+  renderDocumentStream,
+  serializeBootstrap,
+} from '../js/server.js';
 import { mountDocument } from '../js/client.js';
 
 afterEach(() => { document.head.innerHTML = ''; document.body.innerHTML = ''; });
@@ -314,5 +321,60 @@ describe('streaming document rendering', () => {
     expect(parsed.getElementById('app')!.querySelector('script')).toBeNull();
     expect(parsed.getElementById('__PB_SSR_DATA__')!.parentElement).toBe(parsed.body);
     expect(JSON.parse(parsed.getElementById('__PB_SSR_DATA__')!.textContent!)).toEqual({ ok: true });
+  });
+});
+
+describe('extractTemplateAssets', () => {
+  it('extracts hashed scripts, stylesheets, and modulepreloads from a Vite production index.html', () => {
+    const prodHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.ico" />
+    <script type="module" crossorigin src="/assets/index-ABC123.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-DEF456.js">
+    <link href="/assets/index-GHI789.css" rel="stylesheet" crossorigin>
+    <!-- <script type="module" src="/assets/commented-out.js"></script> -->
+  </head>
+  <body>
+    <div id="root"></div>
+    <script id="__PB_SSR_DATA__" type="application/json">{"ignored":true}</script>
+  </body>
+</html>`;
+
+    expect(extractTemplateAssets(prodHtml)).toEqual({
+      scripts: ['/assets/index-ABC123.js'],
+      stylesheets: ['/assets/index-GHI789.css'],
+      modulePreloads: ['/assets/vendor-DEF456.js'],
+      inlineScripts: [],
+    });
+  });
+
+  it('extracts dev client scripts and inline module preambles from Vite transformIndexHtml output', () => {
+    const devHtml = `<!doctype html>
+<html>
+  <head>
+    <script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window);</script>
+    <script type="module" src="/@vite/client"></script>
+    <link rel='stylesheet' href='/styles.css?v=1&amp;lang=en' />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+    <script type="application/ld+json">{"@type":"WebSite"}</script>
+  </body>
+</html>`;
+
+    expect(extractTemplateAssets(devHtml)).toEqual({
+      scripts: ['/@vite/client', '/src/main.tsx'],
+      stylesheets: ['/styles.css?v=1&lang=en'],
+      modulePreloads: [],
+      inlineScripts: [
+        {
+          type: 'module',
+          content: 'import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window);',
+        },
+      ],
+    });
   });
 });

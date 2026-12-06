@@ -382,7 +382,8 @@ Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020
 - `createRequestHandler(render, options?)`: wraps a function returning a `Response`, a `DocumentPage` (`{ html, headHtml?, bootstrap?, status?, headers? }`), or a `StreamDocumentPage` (`{ stream, headHtml?, bootstrap?, status?, headers? }`). Raw `Response` objects pass through untouched.
 - `renderDocument(template, page, options?)`: assembles HTML into `<div id="root"></div>` or Vite's `<!--ssr-outlet-->` and safely serializes `bootstrap` into `<script id="__PB_SSR_DATA__" type="application/json">`. When `index.html` has no head marker and `headHtml` is non-empty, `headHtml` is injected right before `</head>`. You can also wrap static fallback tags in `<!--pbssr-head-->...<!--/pbssr-head-->` in `index.html` so SPA and offline shells ship default metadata while SSR replaces the entire block with route-specific tags.
 - `renderDocumentStream(template, page, options?)`: splits `template` around the root/outlet, flushes the `<head>` and Vite CSS/JS prefix immediately, pipes chunks from `page.stream` with backpressure and cancellation propagation, then appends closing tags and the serialized bootstrap script.
-- `extractHoistedHeadTags(rawHtml)`, `serializeBootstrap(value)`, `escapeHtml(value)`.
+- `extractHoistedHeadTags(rawHtml)`, `extractTemplateAssets(template)`, `serializeBootstrap(value)`, `escapeHtml(value)`.
+- `extractTemplateAssets(template)` parses Vite's built or dev-transformed `context.template` HTML into `{ scripts, stylesheets, modulePreloads, inlineScripts }`, letting full-document renderers (such as TanStack Router or `renderReactStream`) inject Vite's hashed client assets without a custom manifest parser.
 
 ### `pbssr/react-server`
 
@@ -428,6 +429,50 @@ React and other client hydrators compare the server-rendered DOM against the fir
 - **Query cache freshness:** dehydrate query results into `bootstrap` and hydrate the query client inside `prepare` before `hydrateRoot` runs so the first client render sees the same data without triggering an immediate refetch mismatch.
 - **Offline and browser storage restoration:** defer reading IndexedDB, `localStorage`, or offline queues until `onMounted` when hydrating, because those values do not exist on the server.
 - **Module-level request state:** pooled VMs keep module-level variables across renders. Create stores, routers, and query clients inside `fetch()`, never at module scope.
+
+## TanStack Router SSR (experimental)
+
+`@tanstack/react-router/ssr/server` (`createRequestHandler`, `defaultRenderHandler`, `defaultStreamHandler`) and `@tanstack/react-router/ssr/client` (`RouterClient`) execute in Goja when `node:stream` is stubbed at bundle time (TanStack's server barrel imports `node:stream` for Node's `renderToPipeableStream` fallback, which Goja never invokes under `worker`/`browser` conditions).
+
+1. Stub `node:stream` in `vite.config.ts`:
+
+```ts
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import { pbssr } from 'pbssr/vite';
+
+export default defineConfig({
+  plugins: [
+    react(),
+    pbssr({
+      clientStubs: {
+        'node:stream': 'export const Readable = {}; export const PassThrough = {};',
+      },
+    }),
+  ],
+});
+```
+
+2. Pass Vite's client assets from `context.template` into your router context in `src/entry-server.tsx`:
+
+```tsx
+import { extractTemplateAssets } from 'pbssr/server';
+import { createRequestHandler, defaultRenderHandler } from '@tanstack/react-router/ssr/server';
+import { createAppRouter } from './router';
+
+export default {
+  fetch(request: Request, context: { template?: string }) {
+    const assets = context.template ? extractTemplateAssets(context.template) : undefined;
+    const handler = createRequestHandler({
+      request,
+      createRouter: () => createAppRouter({ assets }),
+    });
+    return handler(defaultRenderHandler);
+  },
+};
+```
+
+3. Render `assets.stylesheets`, `assets.modulePreloads`, `assets.inlineScripts`, and `assets.scripts` in your root route alongside `<HeadContent />` and `<Scripts />`, configure TanStack Query with a positive `staleTime` (using router `dehydrate` / `hydrate` options so queries do not refetch immediately on mount), and hydrate in `src/main.tsx` with `hydrateRoot(document, <RouterClient router={router} />)`. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md) for the verified fixture and caveats.
 
 ## Checking bundles and deploying
 

@@ -117,9 +117,4 @@ a shared lifecycle, not a full framework router or compiler adapter.
 
 ## Existing framework handlers
 
-Export a native `(request, context) => Response` handler directly. PBSSR also
-accepts `createRequestHandler(renderPage)` from `pbssr/server`: it assembles returned
-page objects using `context.template`, while returning framework-owned Responses
-unchanged. The outlet follows Vite's conventional `<!--ssr-outlet-->`; it is not a
-framework router or hydration protocol. Full metaframework bundles still require
-compatibility proof for their runtime dependencies.
+Export a native `(request, context) => Response` handler directly. Full-document renderers (such as TanStack Router or `renderReactStream`) can call `extractTemplateAssets(context.template)` from `pbssr/server` to read Vite's hashed `scripts`, `stylesheets`, `modulePreloads`, and dev `inlineScripts` directly out of `context.template`. PBSSR also accepts `createRequestHandler(renderPage)` from `pbssr/server`: it assembles returned page objects using `context.template`, while returning framework-owned Responses unchanged. The outlet follows Vite's conventional `<!--ssr-outlet-->`; it is not a framework router or hydration protocol. Full metaframework bundles still require compatibility proof for their runtime dependencies.
