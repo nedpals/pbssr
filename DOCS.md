@@ -474,6 +474,14 @@ export default {
 
 3. Render `assets.stylesheets`, `assets.modulePreloads`, `assets.inlineScripts`, and `assets.scripts` in your root route alongside `<HeadContent />` and `<Scripts />`, configure TanStack Query with a positive `staleTime` (using router `dehydrate` / `hydrate` options so queries do not refetch immediately on mount), and hydrate in `src/main.tsx` with `hydrateRoot(document, <RouterClient router={router} />)`. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md) for the verified fixture and caveats.
 
+For a framework-owned full document, export its `Response` directly: do not pass it
+through `renderDocument` or extract its head tags. The root layout owns `<html>`,
+`<head>`, `<body>`, `<HeadContent />`, and `<Scripts />`; the client hydrates `document`.
+Keep `client/index.html` as a separate empty-root shell when offline navigation or
+SSR fallback needs client rendering. Place App demonstrates this arrangement in
+[`src/entry-server.tsx`](../place-app/web/src/entry-server.tsx) and
+[`src/app/Document.tsx`](../place-app/web/src/app/Document.tsx).
+
 ## Checking bundles and deploying
 
 Smoke-test any built `dist/` directory inside real Goja before shipping:

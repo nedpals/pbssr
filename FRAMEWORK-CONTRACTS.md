@@ -104,13 +104,14 @@ privacy-specific 403-to-404 behavior and timestamp rebasing as application polic
 [External data integration](https://tanstack.com/router/latest/docs/guide/external-data-loading).
 
 `HeadContent` already handles route metadata. A full-document React layout with
-it in `head` and `Scripts` in `body` can avoid extracting hoisted tags; the current
-fragment/root-div layout still needs a template/head integration.
+it in `head` and `Scripts` in `body` can avoid extracting hoisted tags; a
+fragment/root-div layout needs a template/head integration.
 [Head management](https://tanstack.com/router/latest/docs/guide/document-head-management).
 
 Limitations: these SSR APIs are documented as experimental. Installed server
 exports transitively import `node:stream`, including string rendering's HTML
-transform; streaming explicitly uses Node streams. Prove bundling, serialization,
+transform; browser/worker conditions select Web Streams instead of the Node fallback.
+Prove bundling, serialization,
 abort handling, and browser hydration in Goja before replacing the working path.
 Source inspection establishes available APIs, not runtime compatibility.
 
@@ -187,11 +188,17 @@ inside real Goja (`pbssr.Renderer.Fetch` and `pbssr-check`) using `esbuild`
   `router.load()` calls `loadServerRoute`, which catches `isRedirect(cause)`
   internally and stores `{ type: 'redirect', redirect }` on `router._serverResult`
   without rethrowing. `@tanstack/react-router/ssr/server`'s `createRequestHandler`
-  itself reads `router._serverResult`. Because Place App's
-  `place-app/web/src/entry-server.tsx` uses `pbssr/server`'s template-fragment
-  contract (`{ status, headHtml, html, bootstrap }`) and intentionally follows
-  same-origin `validateSearch` redirects once in SSR (returning `200` instead of
-  `307`), `_serverResult` cannot be replaced by a public TanStack Router API in
-  v1.170.46 without restructuring `entry-server.tsx` around
-  `@tanstack/react-router/ssr/server` and stubbing `node:stream` in Vite's SSR
-  build. `_serverResult` therefore remains in Place App for now.
+  itself reads `router._serverResult`. The previous Place App fragment renderer
+  read that private field to follow one local canonicalization redirect.
+  PR #107 migrates Place App to `createRequestHandler` and `renderRouterToString`,
+  follows redirects through public HTTP responses, and hydrates the full document
+  with `RouterClient`. Its root renders `HeadContent` and `Scripts`; Vite assets
+  come from `extractTemplateAssets(context.template)`. PBSSR passes the returned
+  Response through without head extraction or template assembly. Filtered Query,
+  sanitized auth, clock, and form data remain application-owned bootstrap state.
+
+The non-streaming full-document path has Goja and browser integration coverage.
+The basic stream-handler experiment above does not establish deferred-loader streaming,
+progressive browser hydration, and cancellation together; verify those before adopting
+streaming for an application. The `node:stream` workaround remains necessary for the
+installed TanStack versions and is tracked in [#106](https://github.com/nedpals/playground/issues/106).
