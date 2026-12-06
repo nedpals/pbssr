@@ -24,3 +24,15 @@ done
   pnpm run build
   PBSSR_REQUIRE_FIXTURES=1 go test -race ./...
 )
+(
+  cd "$pbssr_root/examples/react-vite/web"
+  pnpm install --frozen-lockfile
+  pnpm run typecheck
+  pnpm run build
+)
+(
+  cd "$pbssr_root/examples/react-vite"
+  PBSSR_REQUIRE_FIXTURES=1 go test -race ./...
+  go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json
+  go run ../../cmd/pbssr-check -dir ./web/dist -compile-only
+)
