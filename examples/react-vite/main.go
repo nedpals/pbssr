@@ -1,0 +1,110 @@
+// The react-vite starter hosts a Vite + React 19 SSR app over net/http with an in-process Go API.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"time"
+
+	"github.com/nedpals/playground/pbssr"
+)
+
+type Post struct {
+	ID      int    `json:"id"`
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+}
+
+func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
+	posts := []Post{
+		{
+			ID:      1,
+			Title:   "Server-rendered in Goja",
+			Summary: "Initial HTML and bootstrap JSON come from the in-process Go API.",
+		},
+		{
+			ID:      2,
+			Title:   "Hydrated in React 19",
+			Summary: "Client state attaches cleanly without re-fetching initial posts.",
+		},
+		{
+			ID:      3,
+			Title:   "Built with Vite",
+			Summary: "One Vite build emits isolated client assets and the Goja server bundle.",
+		},
+	}
+
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /api/posts", func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(posts)
+	})
+
+	site, err := pbssr.NewSite(pbssr.SiteConfig{
+		PublicDir:         "web/dist",
+		Dev:               dev,
+		AllowMissingBuild: dev,
+		Origin:            origin,
+		Handler:           apiMux,
+		Warmup:            1,
+		Renderer: pbssr.Config{
+			AllowFetch: func(req *http.Request) bool {
+				return req.URL.Path == "/api/posts" && req.Method == http.MethodGet
+			},
+			MaxFetchCount: 4,
+		},
+		OnError: func(req *http.Request, err error) {
+			log.Printf("SSR %s: %v", req.URL.Path, err)
+		},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rootMux := http.NewServeMux()
+	rootMux.Handle("/api/", apiMux)
+	rootMux.Handle("/", site)
+	return rootMux, site, nil
+}
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
+	origin := flag.String("origin", "http://localhost:8080", "public origin used by the JavaScript Request")
+	dev := flag.Bool("dev", false, "enable development mode (skip warmup and reload builds from disk)")
+	flag.Parse()
+
+	handler, site, err := newApp(*dev, *origin)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer site.Close()
+
+	server := &http.Server{
+		Addr:              *addr,
+		Handler:           handler,
+		ReadTimeout:       10 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       time.Minute,
+	}
+
+	stopping, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go func() {
+		<-stopping.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	}()
+
+	log.Printf("pbssr react-vite listening on http://%s (dev=%v)", *addr, *dev)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}

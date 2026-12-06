@@ -1,0 +1,45 @@
+# React + Vite + Go starter
+
+Minimal runnable starter for `pbssr` with Vite, React 19, and a standalone Go `net/http` server.
+
+## Install
+
+```sh
+make install
+```
+
+## Development
+
+Run the Go `/api/posts` server and Vite dev server (with live dev SSR and `/api` proxying) together:
+
+```sh
+make dev
+```
+
+Open <http://localhost:5173>.
+
+## Build and smoke-check in Goja
+
+Build the client assets and ES2020 Goja server bundle (`web/dist`), plus the Go binary:
+
+```sh
+make build
+```
+
+Smoke-test the built SSR bundle directly in Goja against `fixtures.json` without starting a server:
+
+```sh
+make check
+```
+
+## Run the Go integration test
+
+```sh
+make test
+```
+
+Start the production Go server on `http://127.0.0.1:8080`:
+
+```sh
+./react-vite
+```

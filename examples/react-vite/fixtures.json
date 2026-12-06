@@ -1,0 +1,20 @@
+{
+  "/api/posts": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": [
+      {
+        "id": 1,
+        "title": "Server-rendered in Goja",
+        "summary": "Initial HTML and bootstrap JSON come from the in-process Go API."
+      },
+      {
+        "id": 2,
+        "title": "Hydrated in React 19",
+        "summary": "Client state attaches cleanly without re-fetching initial posts."
+      }
+    ]
+  }
+}
