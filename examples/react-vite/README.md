@@ -38,6 +38,14 @@ make check
 make test
 ```
 
+## Run the browser regression check
+
+Build `web/dist` and run the Playwright check against the compiled Go server:
+
+```sh
+make e2e
+```
+
 Start the production Go server on `http://127.0.0.1:8080`:
 
 ```sh

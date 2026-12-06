@@ -1,4 +1,4 @@
-.PHONY: install dev build test check
+.PHONY: install dev build test check e2e
 
 install:
 	cd web && pnpm install
@@ -17,3 +17,7 @@ test:
 
 check:
 	go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json
+
+e2e:
+	cd web && pnpm run build
+	node e2e/ssr.mjs
