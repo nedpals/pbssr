@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, createElement, StrictMode, useEffect, useId, useState } from 'react';
+import { act, createElement, StrictMode, Suspense, use, useEffect, useId, useState } from 'react';
 import { renderToString } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountReact } from '../js/react.js';
-import { renderDocument } from '../js/server.js';
+import { createRequestHandler, renderDocument } from '../js/server.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let mounted: Root | undefined;
@@ -138,4 +138,46 @@ it('streams a React tree to a Response with renderReactStream', async () => {
   const html = await res.text();
   expect(html).toContain('id="_pb-');
   expect(html).toContain('streamed');
+});
+
+it('streams React Suspense into Vite index.html via renderReactPageStream and createRequestHandler', async () => {
+  const { renderReactPageStream } = await import('../js/react-server.js');
+  let resolveData!: (value: string) => void;
+  const dataPromise = new Promise<string>((resolve) => { resolveData = resolve; });
+
+  function AsyncGreeting() {
+    const greeting = use(dataPromise);
+    return createElement('p', null, greeting);
+  }
+
+  function App() {
+    return createElement(
+      Suspense,
+      { fallback: createElement('p', null, 'loading...') },
+      createElement(AsyncGreeting),
+    );
+  }
+
+  const handler = createRequestHandler(async () => ({
+    ...(await renderReactPageStream(createElement(App), {
+      status: 200,
+      headers: { 'x-react-stream': '1' },
+    })),
+    bootstrap: { ready: true },
+  }));
+
+  const responsePromise = handler(new Request('https://example.test/'), {
+    template: '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+  });
+
+  // Resolve async data so the Suspense boundary completes and streams out.
+  resolveData('hello from suspense');
+  const response = await responsePromise;
+  expect(response.status).toBe(200);
+  expect(response.headers.get('x-react-stream')).toBe('1');
+  const html = await response.text();
+  expect(html).toContain('<!doctype html><html><head></head><body><div id="root">');
+  expect(html).toContain('hello from suspense');
+  expect(html).toContain('<script id="__PB_SSR_DATA__" type="application/json">{"ready":true}</script>');
+  expect(html.endsWith('</body></html>')).toBe(true);
 });

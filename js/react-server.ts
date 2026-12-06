@@ -5,7 +5,7 @@ import {
   type ServerOptions,
 } from 'react-dom/server';
 import type { ReactNode } from 'react';
-import { extractHoistedHeadTags, type DocumentPage } from './server.js';
+import { extractHoistedHeadTags, type DocumentPage, type StreamDocumentPage } from './server.js';
 
 export interface RenderReactStreamOptions extends RenderToReadableStreamOptions {
   status?: number;
@@ -17,6 +17,19 @@ export interface RenderReactStreamOptions extends RenderToReadableStreamOptions 
 export function renderReactPage<State = unknown>(app: ReactNode, options?: ServerOptions): DocumentPage<State> {
   const { headHtml, bodyHtml } = extractHoistedHeadTags(renderToString(app, options));
   return { html: bodyHtml, headHtml };
+}
+
+/** Render a React tree to a StreamDocumentPage for streaming into a document template. */
+export async function renderReactPageStream<State = unknown>(
+  app: ReactNode,
+  options: RenderReactStreamOptions = {},
+): Promise<StreamDocumentPage<State>> {
+  const { status, headers, allReady, ...reactOptions } = options;
+  const stream = await renderToReadableStream(app, reactOptions);
+  if (allReady) {
+    await stream.allReady;
+  }
+  return { stream, status, headers };
 }
 
 /** Render a React tree to a streaming HTML Response using React's Web Streams server renderer. */

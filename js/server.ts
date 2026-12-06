@@ -15,6 +15,14 @@ export interface DocumentPage<T> {
   headers?: HeadersInit;
 }
 
+export interface StreamDocumentPage<T = unknown> {
+  stream: ReadableStream<Uint8Array>;
+  headHtml?: string;
+  bootstrap?: T;
+  status?: number;
+  headers?: HeadersInit;
+}
+
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -92,12 +100,20 @@ function resolveHeadReplacement(
   return { index: closingHeads[0]!.index!, length: 0, value: headHtml };
 }
 
-/** Assemble an HTML document and its hydration state without rescanning inserted content. */
-export function renderDocument<T>(
+function applyReplacements(text: string, replacements: Replacement[]): string {
+  const sorted = [...replacements].sort((a, b) => b.index - a.index);
+  let result = text;
+  for (const replacement of sorted) {
+    result = result.slice(0, replacement.index) + replacement.value + result.slice(replacement.index + replacement.length);
+  }
+  return result;
+}
+
+function splitDocumentTemplate<T>(
   template: string,
-  page: DocumentPage<T>,
+  page: Pick<DocumentPage<T>, 'headHtml' | 'bootstrap'>,
   options: DocumentOptions = {},
-): Response {
+): { prefix: string; suffix: string } {
   const rootId = escapeHtml(options.rootId ?? 'root');
   const emptyRoot = `<div id="${rootId}"></div>`;
   const outlet = options.outlet ?? '<!--ssr-outlet-->';
@@ -108,29 +124,114 @@ export function renderDocument<T>(
   }
   const bootstrap = page.bootstrap === undefined ? '' :
     `\n<script id="${escapeHtml(options.bootstrapId ?? '__PB_SSR_DATA__')}" type="application/json">${serializeBootstrap(page.bootstrap)}</script>`;
-  const replacements: Replacement[] = [
-    {
-      index: template.indexOf(root),
-      length: root.length,
-      value: usingOutlet ? page.html : `<div id="${rootId}">${page.html}</div>${bootstrap}`,
-    },
-  ];
+
+  const rootIndex = template.indexOf(root);
+  const afterRootOffset = rootIndex + root.length;
+  const beforeRoot = template.slice(0, rootIndex);
+  const afterRoot = template.slice(afterRootOffset);
+
+  const beforeReplacements: Replacement[] = [];
+  const afterReplacements: Replacement[] = [];
+
   const headReplacement = resolveHeadReplacement(template, page.headHtml ?? '', options.headMarker);
   if (headReplacement) {
-    replacements.push(headReplacement);
+    if (headReplacement.index + headReplacement.length <= rootIndex) {
+      beforeReplacements.push(headReplacement);
+    } else if (headReplacement.index >= afterRootOffset) {
+      afterReplacements.push({
+        index: headReplacement.index - afterRootOffset,
+        length: headReplacement.length,
+        value: headReplacement.value,
+      });
+    } else {
+      throw new Error('pbssr: head marker cannot overlap root/outlet');
+    }
   }
+
   if (usingOutlet && bootstrap) {
-    const closingBody = template.toLowerCase().lastIndexOf('</body>');
-    replacements.push({ index: closingBody < 0 ? template.length : closingBody, length: 0, value: bootstrap });
+    const closingBody = afterRoot.toLowerCase().lastIndexOf('</body>');
+    afterReplacements.push({
+      index: closingBody < 0 ? afterRoot.length : closingBody,
+      length: 0,
+      value: bootstrap,
+    });
   }
-  replacements.sort((a, b) => b.index - a.index);
-  let html = template;
-  for (const replacement of replacements) {
-    html = html.slice(0, replacement.index) + replacement.value + html.slice(replacement.index + replacement.length);
-  }
-  const headers = new Headers(page.headers);
+
+  const resolvedBefore = applyReplacements(beforeRoot, beforeReplacements);
+  const resolvedAfter = applyReplacements(afterRoot, afterReplacements);
+
+  return usingOutlet
+    ? { prefix: resolvedBefore, suffix: resolvedAfter }
+    : { prefix: `${resolvedBefore}<div id="${rootId}">`, suffix: `</div>${bootstrap}${resolvedAfter}` };
+}
+
+function buildDocumentHeaders(initHeaders?: HeadersInit): Headers {
+  const headers = new Headers(initHeaders);
   if (!headers.has('content-type')) headers.set('content-type', 'text/html; charset=utf-8');
-  return new Response(html, { status: page.status ?? 200, headers });
+  return headers;
+}
+
+/** Assemble an HTML document and its hydration state without rescanning inserted content. */
+export function renderDocument<T>(
+  template: string,
+  page: DocumentPage<T>,
+  options: DocumentOptions = {},
+): Response {
+  const { prefix, suffix } = splitDocumentTemplate(template, page, options);
+  return new Response(prefix + page.html + suffix, {
+    status: page.status ?? 200,
+    headers: buildDocumentHeaders(page.headers),
+  });
+}
+
+/** Stream an HTML body into a document template with optional head and bootstrap state. */
+export function renderDocumentStream<T = unknown>(
+  template: string,
+  page: StreamDocumentPage<T>,
+  options: DocumentOptions = {},
+): Response {
+  const { prefix, suffix } = splitDocumentTemplate(template, page, options);
+  const encoder = new TextEncoder();
+  const prefixBytes = encoder.encode(prefix);
+  const suffixBytes = encoder.encode(suffix);
+  const reader = page.stream.getReader();
+
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (prefixBytes.byteLength > 0) {
+        controller.enqueue(prefixBytes);
+      }
+    },
+    async pull(controller) {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (suffixBytes.byteLength > 0) {
+              controller.enqueue(suffixBytes);
+            }
+            controller.close();
+            return;
+          }
+          if (value && value.byteLength > 0) {
+            controller.enqueue(value);
+            return;
+          }
+        }
+      } catch (err) {
+        await reader.cancel(err).catch(() => {});
+        throw err;
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+
+  return new Response(body, {
+    status: page.status ?? 200,
+    headers: buildDocumentHeaders(page.headers),
+  });
 }
 
 const LEADING_HEAD_TAG = /^\s*(?:<(title)\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/title>|<(meta|link)\b((?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/?>)/i;
@@ -155,9 +256,18 @@ export function extractHoistedHeadTags(rawHtml: string, markerAttribute = 'data-
 
 export type RequestHandler<Context = unknown> = (request: Request, context: Context) => Response | Promise<Response>;
 
+function isStreamDocumentPage<T>(
+  page: DocumentPage<T> | StreamDocumentPage<T>,
+): page is StreamDocumentPage<T> {
+  return 'stream' in page && page.stream instanceof ReadableStream;
+}
+
 /** Adapt page renderers while preserving framework-owned Responses without modification. */
 export function createRequestHandler<Context = unknown, State = unknown>(
-  render: (request: Request, context: Context) => Response | DocumentPage<State> | Promise<Response | DocumentPage<State>>,
+  render: (
+    request: Request,
+    context: Context,
+  ) => Response | DocumentPage<State> | StreamDocumentPage<State> | Promise<Response | DocumentPage<State> | StreamDocumentPage<State>>,
   options: DocumentOptions = {},
 ): RequestHandler<Context> {
   return async (request, context) => {
@@ -165,6 +275,9 @@ export function createRequestHandler<Context = unknown, State = unknown>(
     if (result instanceof Response) return result;
     const template = context && typeof context === 'object' && 'template' in context ? context.template : undefined;
     if (typeof template !== 'string') throw new TypeError('pbssr: page rendering requires context.template');
+    if (isStreamDocumentPage(result)) {
+      return renderDocumentStream(template, result, options);
+    }
     return renderDocument(template, result, options);
   };
 }

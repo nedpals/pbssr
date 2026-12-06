@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { build, type BuildOptions, type Plugin, type ResolvedConfig } from 'vite';
 import {
@@ -79,6 +81,78 @@ export interface PbSsrPluginOptions {
    * @default true
    */
   devSsr?: boolean;
+  /**
+   * Optional per-request context factory for Vite dev SSR.
+   * Merged with `{ template }` before invoking the SSR handler.
+   */
+  devContext?: (req: IncomingMessage) => Record<string, unknown> | Promise<Record<string, unknown>>;
+}
+
+interface DevFetchStore {
+  origin: string;
+  cookie?: string;
+}
+
+const devFetchStorage = new AsyncLocalStorage<DevFetchStore>();
+const DEV_FETCH_WRAPPED = Symbol.for('pbssr.devFetchWrapped');
+
+/** Install a single idempotent fetch wrapper that resolves relative URLs and forwards same-origin cookies during dev SSR. */
+function installDevFetchWrapper(): void {
+  const g = globalThis as typeof globalThis & { [DEV_FETCH_WRAPPED]?: boolean };
+  if (g[DEV_FETCH_WRAPPED] || typeof g.fetch !== 'function') return;
+  g[DEV_FETCH_WRAPPED] = true;
+  const originalFetch = g.fetch.bind(globalThis);
+
+  g.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const store = devFetchStorage.getStore();
+    if (!store) {
+      return originalFetch(input, init);
+    }
+
+    let nextInput: RequestInfo | URL = input;
+    let resolvedUrl: URL | undefined;
+
+    if (typeof input === 'string') {
+      if (input.startsWith('/') && !input.startsWith('//')) {
+        resolvedUrl = new URL(input, store.origin);
+        nextInput = resolvedUrl.href;
+      } else {
+        try {
+          resolvedUrl = new URL(input);
+        } catch {
+          // Let originalFetch handle non-standard URL inputs.
+        }
+      }
+    } else if (input instanceof URL) {
+      resolvedUrl = input;
+    } else if (typeof Request !== 'undefined' && input instanceof Request) {
+      if (input.url.startsWith('/') && !input.url.startsWith('//')) {
+        resolvedUrl = new URL(input.url, store.origin);
+        nextInput = new Request(resolvedUrl.href, input);
+      } else {
+        try {
+          resolvedUrl = new URL(input.url);
+        } catch {
+          // Let originalFetch handle non-standard Request URLs.
+        }
+      }
+    }
+
+    let nextInit = init;
+    if (resolvedUrl && resolvedUrl.origin === store.origin && store.cookie) {
+      const existingHeaders = init?.headers !== undefined
+        ? new Headers(init.headers)
+        : nextInput instanceof Request
+          ? new Headers(nextInput.headers)
+          : new Headers();
+      if (!existingHeaders.has('cookie')) {
+        existingHeaders.set('cookie', store.cookie);
+        nextInit = { ...init, headers: existingHeaders };
+      }
+    }
+
+    return originalFetch(nextInput, nextInit);
+  };
 }
 
 function toRequestHeaders(nodeHeaders: Record<string, string | string[] | undefined>): Headers {
@@ -112,6 +186,7 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
   const devSsr = options.devSsr ?? true;
 
   let resolvedConfig: ResolvedConfig | undefined;
+  let rootOutDir = 'dist';
   let buildingSsr = false;
   const devStubPlugin = createClientStubPlugin(clientOnlyPackages, clientStubs);
   const devStubResolve = devStubPlugin.resolveId as ((id: string) => string | null) | undefined;
@@ -119,6 +194,18 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
 
   return {
     name: 'pb-ssr',
+    config(userConfig) {
+      if (userConfig.build?.ssr) return;
+      const rawOutDir = (userConfig.build?.outDir ?? 'dist').replace(/\/+$/, '') || 'dist';
+      rootOutDir = rawOutDir.endsWith('/client')
+        ? rawOutDir.slice(0, -'/client'.length) || '.'
+        : rawOutDir;
+      return {
+        build: {
+          outDir: path.posix.join(rootOutDir, 'client'),
+        },
+      };
+    },
     configResolved(config) {
       resolvedConfig = config;
     },
@@ -136,6 +223,7 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
     },
     configureServer(server) {
       if (!devSsr) return;
+      installDevFetchWrapper();
       server.middlewares.use(async (req, res, next) => {
           const url = req.url ?? '/';
           if (!shouldHandleDevRequest(req.method, url, req.headers.accept)) {
@@ -163,7 +251,12 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
               method: req.method,
               headers: toRequestHeaders(req.headers),
             });
-            const response = await handler(request, { template });
+            const extraContext = (await options.devContext?.(req)) ?? {};
+            const context = { ...extraContext, template };
+            const response = await devFetchStorage.run(
+              { origin, cookie: req.headers.cookie },
+              () => handler(request, context),
+            );
             if (!(response instanceof Response)) {
               return next();
             }
@@ -211,11 +304,13 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
 
       const entryAbs = resolveEntryPath(resolvedConfig.root, options.entry);
       const clientOutDir = path.resolve(resolvedConfig.root, resolvedConfig.build.outDir);
-      const outAbs = path.resolve(clientOutDir, outFile);
-      const entryRelative = path.relative(clientOutDir, outAbs).split(path.sep).join('/');
+      const rootOutDirAbs = path.resolve(resolvedConfig.root, rootOutDir);
+      const outAbs = path.resolve(rootOutDirAbs, outFile);
+      const entryRelative = path.relative(rootOutDirAbs, outAbs).split(path.sep).join('/');
       if (entryRelative.startsWith('../') || path.isAbsolute(entryRelative)) {
         throw new Error('pb-ssr: outFile must stay inside the build output directory');
       }
+      const clientDirRelative = path.relative(rootOutDirAbs, clientOutDir).split(path.sep).join('/');
       const outDir = path.dirname(outAbs);
       const fileName = path.basename(outAbs);
 
@@ -283,11 +378,12 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
 
         const descriptor = {
           version: 1,
+          clientDir: clientDirRelative,
           entry: entryRelative,
           globalName,
-          template: 'index.html',
+          template: path.posix.join(clientDirRelative, 'index.html'),
         };
-        const descriptorPath = path.join(clientOutDir, 'server/pbssr-manifest.json');
+        const descriptorPath = path.join(rootOutDirAbs, 'server/pbssr-manifest.json');
         fs.mkdirSync(path.dirname(descriptorPath), { recursive: true });
         fs.writeFileSync(descriptorPath, JSON.stringify(descriptor, null, 2) + '\n');
       } finally {

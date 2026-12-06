@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRequestHandler, renderDocument, serializeBootstrap, extractHoistedHeadTags } from '../js/server.js';
+import { createRequestHandler, renderDocument, renderDocumentStream, serializeBootstrap, extractHoistedHeadTags } from '../js/server.js';
 import { mountDocument } from '../js/client.js';
 
 afterEach(() => { document.head.innerHTML = ''; document.body.innerHTML = ''; });
@@ -153,4 +153,100 @@ it('preserves a framework-owned Response and its streaming body by identity', as
   expect(await handler(new Request('https://example.test'), undefined)).toBe(response);
   expect(response.status).toBe(302);
   expect(await response.text()).toBe('framework');
+});
+
+describe('streaming document rendering', () => {
+  it('streams prefix immediately, pipes chunks in order, and appends XSS-safe bootstrap in suffix', async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let pushSecond!: () => void;
+    let closeStream!: () => void;
+
+    const bodyStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('<span>chunk1</span>'));
+        pushSecond = () => controller.enqueue(encoder.encode('<span>chunk2</span>'));
+        closeStream = () => controller.close();
+      },
+    });
+
+    const response = renderDocumentStream(
+      '<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>',
+      {
+        stream: bodyStream,
+        headHtml: '<title>Streamed</title>',
+        bootstrap: { evil: '</script><img src=x onerror=alert(1)>' },
+        status: 201,
+        headers: { 'x-stream': 'yes' },
+      },
+    );
+
+    expect(response.status).toBe(201);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(response.headers.get('x-stream')).toBe('yes');
+
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    expect(decoder.decode(first.value)).toBe('<html><head><title>Streamed</title></head><body><div id="root">');
+
+    const second = await reader.read();
+    expect(decoder.decode(second.value)).toBe('<span>chunk1</span>');
+
+    pushSecond();
+    const third = await reader.read();
+    expect(decoder.decode(third.value)).toBe('<span>chunk2</span>');
+
+    closeStream();
+    const fourth = await reader.read();
+    const suffixText = decoder.decode(fourth.value);
+    expect(suffixText).toContain('</div>\n<script id="__PB_SSR_DATA__" type="application/json">');
+    expect(suffixText).not.toContain('</script><img');
+    expect(suffixText).toContain('\\u003c/script\\u003e');
+    expect(suffixText.endsWith('</body></html>')).toBe(true);
+
+    const end = await reader.read();
+    expect(end.done).toBe(true);
+  });
+
+  it('propagates stream cancellation to the underlying page stream reader', async () => {
+    const cancelSpy = vi.fn();
+    const bodyStream = new ReadableStream<Uint8Array>({
+      cancel: cancelSpy,
+    });
+
+    const response = renderDocumentStream(
+      '<html><head></head><body><div id="root"></div></body></html>',
+      { stream: bodyStream },
+    );
+
+    await response.body!.cancel('client disconnected');
+    expect(cancelSpy).toHaveBeenCalledWith('client disconnected');
+  });
+
+  it('supports StreamDocumentPage in createRequestHandler with <!--ssr-outlet-->', async () => {
+    const encoder = new TextEncoder();
+    const handler = createRequestHandler(() => ({
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('<p>streamed-outlet</p>'));
+          controller.close();
+        },
+      }),
+      headHtml: '<title>Outlet Stream</title>',
+      bootstrap: { ok: true },
+    }));
+
+    const response = await handler(new Request('https://example.test/'), {
+      template: '<html><head></head><body><main id="app"><!--ssr-outlet--></main></body></html>',
+    });
+
+    const html = await response.text();
+    const parsed = new DOMParser().parseFromString(html, 'text/html');
+    expect(parsed.title).toBe('Outlet Stream');
+    expect(parsed.getElementById('app')!.innerHTML).toBe('<p>streamed-outlet</p>');
+    expect(parsed.getElementById('app')!.querySelector('script')).toBeNull();
+    expect(parsed.getElementById('__PB_SSR_DATA__')!.parentElement).toBe(parsed.body);
+    expect(JSON.parse(parsed.getElementById('__PB_SSR_DATA__')!.textContent!)).toEqual({ ok: true });
+  });
 });

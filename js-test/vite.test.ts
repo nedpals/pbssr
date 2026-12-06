@@ -188,19 +188,22 @@ export function fetch(req: { url: string }) {
     });
 
     const distDir = path.join(root, 'dist');
+    const clientDir = path.join(distDir, 'client');
     const ssrBundlePath = path.join(distDir, 'server/entry-server.cjs');
 
-    expect(fs.existsSync(path.join(distDir, 'index.html'))).toBe(true);
+    expect(fs.existsSync(path.join(clientDir, 'index.html'))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'index.html'))).toBe(false);
     expect(fs.existsSync(ssrBundlePath)).toBe(true);
     expect(fs.existsSync(path.join(distDir, 'server/template.html'))).toBe(false);
-    expect(fs.existsSync(path.join(distDir, '.vite/manifest.json'))).toBe(false);
+    expect(fs.existsSync(path.join(clientDir, '.vite/manifest.json'))).toBe(false);
 
     const descriptor = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
     expect(descriptor).toEqual({
       version: 1,
+      clientDir: 'client',
       entry: 'server/entry-server.cjs',
       globalName: '__PB_SSR__',
-      template: 'index.html',
+      template: 'client/index.html',
     });
 
     const bundleCode = fs.readFileSync(ssrBundlePath, 'utf8');
@@ -274,7 +277,7 @@ export function fetch(req: { url: string }) {
       | ((req: Request, ctx: { template: string }) => Promise<Response>)
       | { default: (req: Request, ctx: { template: string }) => Promise<Response> };
     const handler = typeof ssrGlobal === 'function' ? ssrGlobal : ssrGlobal.default;
-    const template = fs.readFileSync(path.join(root, 'dist/index.html'), 'utf8');
+    const template = fs.readFileSync(path.join(root, 'dist/client/index.html'), 'utf8');
     const res = await handler(new Request('https://example.test/'), { template });
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('<div id="root"><p>portable</p></div>');
@@ -348,6 +351,65 @@ export function fetch(req: { url: string }) {
       expect(await res.text()).toContain('<!--ssr-outlet-->');
     } finally {
       await disabledServer.close();
+    }
+  }, 120_000);
+
+  it('resolves relative fetch(/api/...) with cookies and passes devContext in Vite dev SSR', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<!doctype html><html><head><title>App</title></head><body><div id="root"><!--ssr-outlet--></div></body></html>',
+    );
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      `export default async function (_request: Request, context: { template: string; requestId?: string }) {
+  const apiRes = await fetch('/api/greeting');
+  const data = await apiRes.json() as { greeting: string };
+  return new Response(
+    context.template.replace('<!--ssr-outlet-->', \`<p>\${data.greeting}:\${context.requestId ?? 'missing'}</p>\`),
+    { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+  );
+}`,
+    );
+
+    const apiPlugin: Plugin = {
+      name: 'test-api',
+      configureServer(server) {
+        server.middlewares.use('/api/greeting', (req, res) => {
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ greeting: `cookie=${req.headers.cookie ?? 'none'}` }));
+        });
+      },
+    };
+
+    const server = await createServer({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0 },
+      plugins: [
+        apiPlugin,
+        pbssr({
+          devContext: (req) => ({ requestId: String(req.headers['x-req-id'] ?? 'none') }),
+        }),
+      ],
+    });
+    await server.listen();
+    try {
+      const base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
+      const res = await fetch(`${base}/`, {
+        headers: {
+          accept: 'text/html',
+          cookie: 'pb_auth=secret123',
+          'x-req-id': 'req-42',
+        },
+      });
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain('<p>cookie=pb_auth=secret123:req-42</p>');
+    } finally {
+      await server.close();
     }
   }, 120_000);
 });
