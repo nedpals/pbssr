@@ -8,6 +8,7 @@ import { build, createLogger, createServer, type Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import pbssrDefault, { pbssr } from '../js/vite.js';
 import {
+  createBoundaryGuardPlugin,
   createClientStubPlugin,
   extractFetchHandler,
   filterInheritedPlugins,
@@ -73,6 +74,43 @@ describe('createClientStubPlugin', () => {
     const resolvedSubpath = resolveId('my-client-lib/sub');
     expect(resolvedSubpath).toBe('\0pb-ssr-stub:my-client-lib/sub');
     expect(load(resolvedSubpath!)).toBe('export const init = () => "ok"; export default {};');
+  });
+});
+
+describe('createBoundaryGuardPlugin', () => {
+  it('rejects server-only entrypoints in client mode and allows browser entrypoints and ssr mode', () => {
+    const plugin = createBoundaryGuardPlugin('client');
+    const resolveId = plugin.resolveId as (
+      id: string,
+      importer?: string,
+      opts?: { ssr?: boolean },
+    ) => string | null;
+
+    for (const specifier of ['pbssr/server', 'pbssr/react-server', 'pbssr/vite', 'server-only']) {
+      expect(() => resolveId(specifier, '/app/src/client.ts', { ssr: false })).toThrow(
+        new RegExp(`cannot import server-only module "${specifier}".*imported from /app/src/client\\.ts`),
+      );
+      expect(resolveId(specifier, '/app/src/entry-server.ts', { ssr: true })).toBeNull();
+    }
+
+    expect(resolveId('pbssr/client', '/app/src/client.ts', { ssr: false })).toBeNull();
+    expect(resolveId('pbssr/react', '/app/src/client.ts', { ssr: false })).toBeNull();
+    expect(resolveId('pbssr/nodejs', '/app/src/client.ts', { ssr: false })).toBeNull();
+  });
+
+  it('rejects unstubbed Node.js built-ins in ssr mode with actionable hints', () => {
+    const plugin = createBoundaryGuardPlugin('ssr');
+    const resolveId = plugin.resolveId as (id: string, importer?: string) => string | null;
+
+    expect(() => resolveId('node:fs', '/app/src/entry-server.ts')).toThrow(
+      /Goja SSR runtime does not include Node\.js built-in "node:fs".*imported from \/app\/src\/entry-server\.ts/,
+    );
+    expect(() => resolveId('fs', '/app/src/entry-server.ts')).toThrow(
+      /Goja SSR runtime does not include Node\.js built-in "fs"/,
+    );
+    expect(() => resolveId('node:buffer', '/app/src/entry-server.ts')).toThrow(/pbssr\/nodejs/);
+    expect(resolveId('\0pb-ssr-stub:node:stream', '/app/src/entry-server.ts')).toBeNull();
+    expect(resolveId('react', '/app/src/entry-server.ts')).toBeNull();
   });
 });
 
@@ -467,5 +505,137 @@ export function fetch(req: { url: string }) {
     } finally {
       await server2.close();
     }
+  }, 120_000);
+
+  it.each(['pbssr/server', 'pbssr/react-server', 'server-only'])(
+    'fails client build with actionable error when importing %s',
+    async (specifier) => {
+      const root = makeTempDir();
+      fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, 'index.html'),
+        '<div id="root"></div><script type="module" src="/src/entry-client.ts"></script>',
+      );
+      fs.writeFileSync(
+        path.join(root, 'src/entry-client.ts'),
+        `import * as mod from ${JSON.stringify(specifier)}; console.log(mod);\n`,
+      );
+      fs.writeFileSync(path.join(root, 'src/entry-server.ts'), 'export default () => new Response("ok");\n');
+
+      await expect(
+        build({
+          configFile: false,
+          root,
+          logLevel: 'silent',
+          plugins: [pbssr({ enableInTest: true })],
+        }),
+      ).rejects.toThrow(new RegExp(`cannot import server-only module "${specifier}".*entry-client\\.ts`));
+    },
+    120_000,
+  );
+
+  it('fails SSR build with actionable error when importing an unstubbed Node.js built-in', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<div id="root"></div><script type="module" src="/src/entry-client.ts"></script>',
+    );
+    fs.writeFileSync(path.join(root, 'src/entry-client.ts'), 'console.log("client");\n');
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      `import fs from 'node:fs'; export default () => new Response(String(typeof fs));\n`,
+    );
+
+    await expect(
+      build({
+        configFile: false,
+        root,
+        logLevel: 'silent',
+        plugins: [pbssr({ enableInTest: true })],
+      }),
+    ).rejects.toThrow(/Goja SSR runtime does not include Node\.js built-in "node:fs".*entry-server\.ts/);
+  }, 120_000);
+
+  it('allows SSR build when node:stream is explicitly stubbed via clientStubs', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<div id="root"></div><script type="module" src="/src/entry-client.ts"></script>',
+    );
+    fs.writeFileSync(path.join(root, 'src/entry-client.ts'), 'console.log("client");\n');
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      `import { Readable } from 'node:stream'; export default () => new Response(String(typeof Readable));\n`,
+    );
+
+    await build({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      plugins: [
+        pbssr({
+          enableInTest: true,
+          clientStubs: {
+            'node:stream': 'export class Readable {}; export default { Readable };',
+          },
+        }),
+      ],
+    });
+
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const sandbox: Record<string, unknown> = { Response };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bundleCode, sandbox);
+    const ssrGlobal = sandbox.__PB_SSR__ as (() => Response) | { default: () => Response };
+    const handler = typeof ssrGlobal === 'function' ? ssrGlobal : ssrGlobal.default;
+    expect(await handler().text()).toBe('function');
+  }, 120_000);
+
+  it('opts out of both client and SSR boundary checks when enforceBoundaries is false', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<div id="root"></div><script type="module" src="/src/entry-client.ts"></script>',
+    );
+    fs.writeFileSync(
+      path.join(root, 'src/entry-client.ts'),
+      `import s from 'server-only'; console.log(s);\n`,
+    );
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      `import fs from 'node:fs'; export default () => new Response(String(typeof fs));\n`,
+    );
+
+    const resolveVirtualServerOnly: Plugin = {
+      name: 'test-virtual-server-only',
+      resolveId(id) {
+        if (id === 'server-only') return '\0virtual-server-only';
+        return null;
+      },
+      load(id) {
+        if (id === '\0virtual-server-only') return 'export default {};';
+        return null;
+      },
+    };
+
+    await build({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      build: {
+        rollupOptions: {
+          external: ['node:fs'],
+        },
+      },
+      plugins: [
+        pbssr({ enableInTest: true, enforceBoundaries: false }),
+        resolveVirtualServerOnly,
+      ],
+    });
+
+    expect(fs.existsSync(path.join(root, 'dist/server/entry-server.cjs'))).toBe(true);
   }, 120_000);
 });

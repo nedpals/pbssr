@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { build, type BuildOptions, type Plugin, type ResolvedConfig } from 'vite';
 import {
+  createBoundaryGuardPlugin,
   createClientStubPlugin,
   DEFAULT_CONDITIONS,
   DEFAULT_EXCLUDE_PLUGINS,
@@ -86,6 +87,13 @@ export interface PbSsrPluginOptions {
    * Merged with `{ template }` before invoking the SSR handler.
    */
   devContext?: (req: IncomingMessage) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  /**
+   * Enforce build-time import boundaries:
+   * - Reject server-only entrypoints (`pbssr/server`, `pbssr/react-server`, `pbssr/vite`, `server-only`) in browser code.
+   * - Reject unstubbed Node.js built-in modules in the Goja SSR bundle.
+   * @default true
+   */
+  enforceBoundaries?: boolean;
 }
 
 interface DevFetchStore {
@@ -184,6 +192,7 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
   const sourcemap = options.sourcemap ?? false;
   const enableInTest = options.enableInTest ?? false;
   const devSsr = options.devSsr ?? true;
+  const enforceBoundaries = options.enforceBoundaries ?? true;
 
   let resolvedConfig: ResolvedConfig | undefined;
   let rootOutDir = 'dist';
@@ -191,6 +200,10 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
   const devStubPlugin = createClientStubPlugin(clientOnlyPackages, clientStubs);
   const devStubResolve = devStubPlugin.resolveId as ((id: string) => string | null) | undefined;
   const devStubLoad = devStubPlugin.load as ((id: string) => string | null) | undefined;
+  const clientGuardPlugin = enforceBoundaries ? createBoundaryGuardPlugin('client') : undefined;
+  const clientGuardResolve = clientGuardPlugin?.resolveId as
+    | ((id: string, importer: string | undefined, opts?: { ssr?: boolean }) => string | null)
+    | undefined;
 
   return {
     name: 'pb-ssr',
@@ -209,9 +222,16 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
     configResolved(config) {
       resolvedConfig = config;
     },
-    resolveId(id, _importer, opts) {
+    resolveId(id, importer, opts) {
       if (resolvedConfig?.command === 'serve' && opts?.ssr && devStubResolve) {
         return devStubResolve(id);
+      }
+      if (
+        clientGuardResolve &&
+        (resolvedConfig?.command === 'build' || resolvedConfig?.command === 'serve') &&
+        !opts?.ssr
+      ) {
+        return clientGuardResolve(id, importer, opts);
       }
       return null;
     },
@@ -362,7 +382,11 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
           envDir: resolvedConfig.envDir,
           envPrefix: resolvedConfig.envPrefix,
           logLevel: resolvedConfig.logLevel,
-          plugins: [createClientStubPlugin(clientOnlyPackages, clientStubs), ...inheritedPlugins],
+          plugins: [
+            createClientStubPlugin(clientOnlyPackages, clientStubs),
+            ...(enforceBoundaries ? [createBoundaryGuardPlugin('ssr')] : []),
+            ...inheritedPlugins,
+          ],
           resolve: {
             alias: resolvedConfig.resolve.alias,
             conditions,

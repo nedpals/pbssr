@@ -95,9 +95,75 @@ describe('document and bootstrap contract', () => {
   it.each(['', 'invalid json', 'null'])('falls back when markup or validated bootstrap is missing: %s', async (raw) => {
     document.body.innerHTML = '<div id="root"><p>old</p></div><script id="__PB_SSR_DATA__" type="application/json"></script>';
     document.getElementById('__PB_SSR_DATA__')!.textContent = raw;
-    const render = vi.fn(() => 'client');
-    expect(await mountDocument({ parse: (text) => JSON.parse(text) ?? undefined, render, hydrate: () => 'hydrated' })).toBe('client');
-    expect(render).toHaveBeenCalledOnce();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const render = vi.fn(() => 'client');
+      expect(await mountDocument({ parse: (text) => JSON.parse(text) ?? undefined, render, hydrate: () => 'hydrated' })).toBe('client');
+      expect(render).toHaveBeenCalledOnce();
+      if (raw === '') {
+        expect(warn).not.toHaveBeenCalled();
+      } else {
+        expect(warn).toHaveBeenCalledOnce();
+        expect(warn.mock.calls[0]?.[0]).toContain('pbssr: invalid or rejected SSR bootstrap data');
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('invokes onBootstrapError on JSON syntax error and undefined parse result without warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      document.body.innerHTML = '<div id="root"><p>old</p></div><script id="__PB_SSR_DATA__" type="application/json">{bad</script>';
+      const onSyntaxError = vi.fn();
+      const render1 = vi.fn(() => 'client1');
+      expect(await mountDocument({ onBootstrapError: onSyntaxError, render: render1, hydrate: () => 'hydrated' })).toBe('client1');
+      expect(render1).toHaveBeenCalledOnce();
+      expect(onSyntaxError).toHaveBeenCalledOnce();
+      expect(onSyntaxError.mock.calls[0]?.[0]).toBeInstanceOf(SyntaxError);
+      expect(onSyntaxError.mock.calls[0]?.[1]).toBe('{bad');
+
+      document.getElementById('__PB_SSR_DATA__')!.textContent = '{"ok":false}';
+      const onRejected = vi.fn();
+      const render2 = vi.fn(() => 'client2');
+      expect(
+        await mountDocument({
+          parse: () => undefined,
+          onBootstrapError: onRejected,
+          render: render2,
+          hydrate: () => 'hydrated',
+        }),
+      ).toBe('client2');
+      expect(render2).toHaveBeenCalledOnce();
+      expect(onRejected).toHaveBeenCalledOnce();
+      expect(onRejected.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+      expect(onRejected.mock.calls[0]?.[1]).toBe('{"ok":false}');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not warn in render mode and invokes onBootstrapError before throwing in hydrate mode', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      document.body.innerHTML = '<div id="root"><p>old</p></div><script id="__PB_SSR_DATA__" type="application/json">{bad</script>';
+      const onRenderErr = vi.fn();
+      expect(await mountDocument({ mode: 'render', onBootstrapError: onRenderErr, render: () => 'rendered', hydrate: () => 'hydrated' })).toBe('rendered');
+      expect(onRenderErr).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+
+      const onHydrateErr = vi.fn();
+      await expect(
+        mountDocument({ mode: 'hydrate', onBootstrapError: onHydrateErr, render: () => 'rendered', hydrate: () => 'hydrated' }),
+      ).rejects.toThrow('explicit hydration');
+      expect(onHydrateErr).toHaveBeenCalledOnce();
+      expect(onHydrateErr.mock.calls[0]?.[0]).toBeInstanceOf(SyntaxError);
+      expect(onHydrateErr.mock.calls[0]?.[1]).toBe('{bad');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('does not mount or remove server head when state preparation fails', async () => {

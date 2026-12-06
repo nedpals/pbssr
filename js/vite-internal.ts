@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
 import * as vite from 'vite';
 import type { Plugin, PluginOption, ResolvedConfig } from 'vite';
@@ -16,6 +17,16 @@ export const DEFAULT_CONDITIONS = ['worker', 'browser', 'module', 'import', 'def
 
 const STUB_PREFIX = '\0pb-ssr-stub:';
 const INTERNAL_DEV_PREFIX = /^\/(?:api\/|_\/|@|src\/|node_modules\/|__vite)/;
+const CLIENT_FORBIDDEN_MODULES = new Set([
+  'pbssr/server',
+  'pbssr/react-server',
+  'pbssr/vite',
+  'server-only',
+]);
+const NODE_BUILTINS = new Set(
+  builtinModules.flatMap((mod) => (mod.startsWith('node:') ? [mod, mod.slice(5)] : [mod, `node:${mod}`])),
+);
+const NODEJS_POLYFILL_MODULES = new Set(['buffer', 'util', 'url']);
 
 export type DevFetchHandler = (
   request: Request,
@@ -43,6 +54,44 @@ function findCustomStub(specifier: string, clientStubs: Record<string, string>):
     }
   }
   return undefined;
+}
+
+/**
+ * Create a resolveId guard plugin that enforces import boundaries:
+ * - `client`: rejects server/build-only entrypoints in browser code.
+ * - `ssr`: rejects unstubbed Node.js built-in modules in the Goja SSR bundle.
+ */
+export function createBoundaryGuardPlugin(mode: 'client' | 'ssr'): Plugin {
+  return {
+    name: `pb-ssr-boundary-guard-${mode}`,
+    enforce: 'pre',
+    resolveId(id, importer, opts) {
+      if (id.startsWith('\0')) return null;
+      const cleanId = id.split('?', 1)[0] ?? id;
+      const fromSuffix = importer ? ` (imported from ${importer})` : '';
+
+      if (mode === 'client') {
+        if (opts?.ssr) return null;
+        if (CLIENT_FORBIDDEN_MODULES.has(cleanId)) {
+          throw new Error(
+            `pb-ssr: cannot import server-only module "${cleanId}" in browser code${fromSuffix}. Move server logic to src/entry-server.* or a server-only module.`,
+          );
+        }
+        return null;
+      }
+
+      if (cleanId.startsWith('node:') || NODE_BUILTINS.has(cleanId)) {
+        const bareId = cleanId.startsWith('node:') ? cleanId.slice(5) : cleanId;
+        const nodejsHint = NODEJS_POLYFILL_MODULES.has(bareId)
+          ? `, or use "pbssr/nodejs" instead of "${cleanId}"`
+          : '';
+        throw new Error(
+          `pb-ssr: Goja SSR runtime does not include Node.js built-in "${cleanId}"${fromSuffix}. Remove the Node dependency, stub it with clientOnlyPackages/clientStubs${nodejsHint}.`,
+        );
+      }
+      return null;
+    },
+  };
 }
 
 /**
