@@ -11,13 +11,10 @@ const BuildManifestPath = "server/pbssr-manifest.json"
 // BuildManifest connects the Vite output to a Go host. It is a PBSSR descriptor,
 // separate from Vite's client asset manifest and SSR preload manifest.
 type BuildManifest struct {
-	Version        int    `json:"version"`
-	Entry          string `json:"entry"`
-	GlobalName     string `json:"globalName"`
-	Template       string `json:"template"`
-	Base           string `json:"base"`
-	ClientManifest string `json:"clientManifest,omitempty"`
-	SSRManifest    string `json:"ssrManifest,omitempty"`
+	Version    int    `json:"version"`
+	Entry      string `json:"entry"`
+	GlobalName string `json:"globalName"`
+	Template   string `json:"template"`
 }
 
 // LoadBuildManifest reads and validates the versioned descriptor in a build FS.
@@ -34,7 +31,7 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 	if manifest.Version != 1 {
 		return nil, fmt.Errorf("pbssr: unsupported build manifest version %d", manifest.Version)
 	}
-	for _, path := range []string{manifest.Entry, manifest.Template, manifest.ClientManifest, manifest.SSRManifest} {
+	for _, path := range []string{manifest.Entry, manifest.Template} {
 		if path != "" && (!fs.ValidPath(path) || path == ".") {
 			return nil, fmt.Errorf("pbssr: invalid build manifest path %q", path)
 		}

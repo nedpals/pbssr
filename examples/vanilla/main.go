@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ import (
 //go:embed web
 var web embed.FS
 
-func newApp(dev bool, origin string) (http.Handler, *pbssr.Renderer, error) {
+func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 	mux := http.NewServeMux()
 	var mu sync.Mutex
 	messages := []string{"HTML rendered by JavaScript, served by Go."}
@@ -48,42 +49,49 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Renderer, error) {
 		mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	})
-	var source fs.FS = web
-	if dev {
-		source = os.DirFS(".")
+
+	siteCfg := pbssr.SiteConfig{
+		Dev:          dev,
+		Origin:       origin,
+		AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
+		Renderer: pbssr.Config{
+			Handler: mux,
+			AllowFetch: func(req *http.Request) bool {
+				return req.URL.Path == "/api/messages" && (req.Method == "GET" || req.Method == "POST")
+			},
+			MaxRequestBodyBytes: 4096,
+			MaxFetchCount:       4,
+		},
+		OnError: func(req *http.Request, err error) { log.Printf("SSR %s: %v", req.URL.Path, err) },
+		Fallback: func(w http.ResponseWriter, req *http.Request, err error) {
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		},
 	}
-	assets, err := fs.Sub(source, "web/assets")
+	if dev {
+		siteCfg.PublicDir = "web"
+		siteCfg.Renderer.BundlePath = filepath.Join("web", "entry-server.js")
+	} else {
+		sub, err := fs.Sub(web, "web")
+		if err != nil {
+			return nil, nil, err
+		}
+		siteCfg.PublicFS = sub
+		siteCfg.Renderer.BundleFS = sub
+		siteCfg.Renderer.BundlePath = "entry-server.js"
+	}
+
+	site, err := pbssr.NewSite(siteCfg)
 	if err != nil {
 		return nil, nil, err
 	}
-	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(assets))))
-	renderer := pbssr.New(pbssr.Config{
-		BundleFS: source, BundlePath: "web/entry-server.js", FixedBundle: !dev,
-		Handler: mux, HostCredentialsOnly: true,
-		AllowFetch: func(req *http.Request) bool {
-			return req.URL.Path == "/api/messages" && (req.Method == "GET" || req.Method == "POST")
-		},
-		RenderTimeout: 3 * time.Second, MaxConcurrent: 4, PoolSize: 4, MaxRendersPerVM: 500,
-		MaxRequestBodyBytes: 4096, MaxResponseBodyBytes: 1 << 20, MaxFetchCount: 4, MaxFetchResponseBytes: 1 << 20,
-	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := renderer.Warmup(ctx, 1); err != nil {
-		renderer.Close()
+	if err := site.Renderer().Warmup(ctx, 1); err != nil {
+		site.Close()
 		return nil, nil, err
 	}
-	mux.Handle("/", pbssr.Handler(renderer, pbssr.HandlerOptions{
-		Origin: origin,
-		Options: func(req *http.Request) (pbssr.FetchOptions, error) {
-			template, err := fs.ReadFile(source, "web/index.html")
-			return pbssr.FetchOptions{
-				Context:        map[string]string{"template": string(template)},
-				RequestHeaders: http.Header{"Content-Type": req.Header.Values("Content-Type")},
-			}, err
-		},
-		OnError: func(req *http.Request, err error) { log.Printf("SSR %s: %v", req.URL.Path, err) },
-	}))
-	return mux, renderer, nil
+	mux.Handle("/", site)
+	return mux, site, nil
 }
 
 func main() {
@@ -91,11 +99,11 @@ func main() {
 	origin := flag.String("origin", "http://localhost:8080", "public origin used by the JavaScript Request")
 	dev := flag.Bool("dev", false, "reload JavaScript, HTML, and assets from disk on each request")
 	flag.Parse()
-	handler, renderer, err := newApp(*dev, *origin)
+	handler, site, err := newApp(*dev, *origin)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer renderer.Close()
+	defer site.Close()
 	server := &http.Server{Addr: *address, Handler: handler, ReadTimeout: 10 * time.Second, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	stopping, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
