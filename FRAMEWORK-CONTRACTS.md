@@ -73,7 +73,7 @@ These are design recommendations inferred from the conventions above.
    React also supports hydratable markup without serialized data. Provide an
    explicit route for that case. Keep router/query policies in optional adapters.
 5. **Distribution:** one root npm package named `pbssr` can expose `/server`, `/client`, `/react`,
-   `/query`, and build-only `/vite`. Isolate optional framework peer dependencies
+   `/react-server`, and build-only `/vite`. Isolate optional framework peer dependencies
    by subpath; avoid barrel exports that pull server/build code into browsers.
    Document that the Go module/binary remains a separate host dependency.
 6. **Compatibility claims:** prove individual compiler/runtime adapters with

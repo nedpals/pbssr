@@ -17,7 +17,9 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 ### Pool, isolation, and caching
 
-`Renderer` uses a bounded channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Stats`). Idle VMs survive Go GC cycles, `MaxRendersPerVM` bounds long-term JS heap growth from module-level caches, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` drains idle VMs and rejects new work with `ErrClosed`.
+`Renderer` uses a bounded channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Stats`) with production-safe defaults (`RenderTimeout: 3s`, `MaxConcurrent: max(2, min(8, GOMAXPROCS))`, `MaxRendersPerVM: 500`, `MaxIdleTime: 5m`, `MaxFetchCount: 32`, `MaxFetchResponseBytes`/`MaxResponseBodyBytes: 8 MiB`, `AllowJSCredentials: false`; negative values opt out to unlimited). Idle VMs survive Go GC cycles, `MaxRendersPerVM` bounds long-term JS heap growth from module-level caches, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` drains idle VMs and rejects new work with `ErrClosed`.
+
+`pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`).
 
 To limit cross-request leakage in pooled VMs, `newVM` snapshots the baseline property keys on `globalThis` right after evaluating the bundle, and `reset()` deletes any own properties added to `globalThis` during a render (opt out with `DisableGlobalCleanup`). Callers that need strict isolation for authenticated requests can set `FetchOptions.FreshVM = true` (or `pocketbase.FreshOnAuth`) to run a single-use VM and discard it immediately.
 
@@ -41,7 +43,7 @@ All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecode
 
 ### PocketBase Goja integration
 
-`pbssr/pocketbase` lives in its own Go module so the core package stays free of PocketBase dependencies. It provides `NewRouterHandler` (lazy `e.Router.BuildMux()`), `Handler` (with `IsSubrequest` recursion protection, `Cache`, `Stream`, and `FreshVMFunc` / `FreshOnAuth`), `BindJSVM` (attaching `$app` and PocketBase `jsvm` bindings directly to SSR VMs), and `RegisterJSVM` (exposing `$ssr` inside PocketBase `pb_hooks` VMs).
+`pbssr/pocketbase` lives in its own Go module so the core package stays free of PocketBase dependencies. It provides `NewRouterHandler` (lazy `e.Router.BuildMux()`), `Handler` (with `IsSubrequest` recursion protection, `Options`, `Cache`, `Stream`, `Fallback`, `FallbackOn5xx`, and the `FreshOnAuth` helper), `RegisterSite` / `Site` (with `ServePage` and `ServeShell`), `BindJSVM` (attaching `$app` and PocketBase `jsvm` bindings directly to SSR VMs), and `RegisterJSVM` (exposing `$ssr.fetch`, `$ssr.isSubrequest`, and `$ssr.stats` inside PocketBase `pb_hooks` VMs).
 
 ### Optional `goja_nodejs` integration
 
@@ -56,13 +58,13 @@ Goja is a pure-Go ECMAScript interpreter without a JIT compiler. Several constra
 - Non-blocking delayed timers: Timers with `delay > 0` are ignored so background timers (such as TanStack Query's 5-minute `gcTime`) do not stall SSR. Code that waits on a real wall-clock `setTimeout(fn, 50)` delay to settle a render promise fails with an unsettled promise error.
 - Direct `$app` cancellation: Subrequests through `fetch()` receive the render `context.Context` and cancel promptly on `RenderTimeout`, while direct `$app` queries bound via `pocketbase.BindJSVM` run synchronously in Go until the query returns because PocketBase's `core.App` query helpers do not accept a per-call context.
 - ES2020 target and partial Web/Node surface: Bundles must target ES2020 (or earlier) as self-contained IIFEs without Node-only built-ins (`fs`, `net`, `node:stream`, `AsyncLocalStorage`). Browser APIs like `WeakRef`, `CompressionStream`, and `Intl.Segmenter` are not implemented, and `Intl.DateTimeFormat` ships localized month/weekday names for common languages with English fallback.
-- Trusted bundles only: Goja is not a security sandbox for untrusted code. `RenderTimeout`, `MaxConcurrent`, `AllowFetch`, `HostCredentialsOnly`, `MaxFetchCount`, and buffer limits bound accidental bugs and runaway renders in first-party bundles.
+- Trusted bundles only: Goja is not a security sandbox for untrusted code. `RenderTimeout`, `MaxConcurrent`, `AllowFetch`, `AllowJSCredentials` (`false` by default), `MaxFetchCount`, and buffer limits bound accidental bugs and runaway renders in first-party bundles.
 
 ## Public integration contract
 
 The JavaScript integrations now ship as one root npm package, `pbssr`, with isolated
-`/vite`, `/server`, `/client`, `/react`, and `/query` entry points. Only `/vite`
-loads Node build APIs, and only `/react` loads React. The Go runtime and optional
+`/vite`, `/server`, `/client`, `/react`, and `/react-server` entry points. Only `/vite`
+loads Node build APIs, and only `/react` and `/react-server` load React. The Go runtime and optional
 PocketBase/Node compatibility modules remain Go dependencies.
 
 The runtime accepts callable Fetch handlers as well as fetch-export objects. An
@@ -73,9 +75,10 @@ Vite's `<!--ssr-outlet-->` convention as well as the older empty-root div. Brows
 mounting supports stateless native hydration, validated application bootstrap, and
 explicit hydration/client-render modes.
 
-The build generates standard Vite asset/preload manifests plus a separate versioned
-PBSSR host descriptor. PocketBase sites consume the descriptor rather than repeating
-bundle/template/global names. `PublicFS` allows a complete build to be embedded in
+The build generates a minimal versioned PBSSR host descriptor (`server/pbssr-manifest.json`:
+`version`, `entry`, `globalName`, `template`) without requiring `.vite/` manifests or
+`server/template.html`. Core `pbssr.Site` and PocketBase `RegisterSite` consume the
+descriptor rather than repeating bundle/template/global names. `PublicFS` allows a complete build to be embedded in
 a Go binary, while disk builds retain development reloads. Application-specific
 auth, serialization allowlists, routing, and privacy policies stay explicit.
 

@@ -6,7 +6,7 @@ do not need to import or install React.
 
 ## Server document
 
-Use a template containing `<div id="root"><!--ssr-outlet--></div>` and `<!--pbssr-head-->` once each. Existing empty-root div templates remain supported:
+Use a template containing `<div id="root"><!--ssr-outlet--></div>` (or an empty `<div id="root"></div>`). By default, `renderDocument` requires no head marker: when `headHtml` is present and no marker is configured, it injects `headHtml` right before `</head>`. You can also include an optional replaceable `<!--pbssr-head-->...<!--/pbssr-head-->` block in `index.html` so SSR replaces static fallback tags cleanly:
 
 ```ts
 import { extractHoistedHeadTags, renderDocument } from 'pbssr/server';
@@ -23,9 +23,9 @@ export default {
 ```
 
 `renderDocument` safely serializes JSON into `__PB_SSR_DATA__`, preserves literal
-replacement tokens in content, and rejects missing/duplicate markers. Rendered HTML
+replacement tokens in content, and rejects missing/duplicate roots or markers. Rendered HTML
 is trusted renderer output; escape application values before constructing raw HTML.
-`rootId`, `bootstrapId`, and `headMarker` are configurable. Head extraction marks
+`rootId`, `bootstrapId`, `outlet`, and `headMarker` are configurable. Head extraction marks
 leading title/meta/link tags with `data-pbssr-head` for removal before browser mounting.
 
 ## Framework-owned head tags
@@ -41,19 +41,23 @@ export default createRequestHandler(() => renderReactPage(<App />));
 ```
 
 `renderReactPage` moves React's leading hoisted title/meta/link elements into the
-head slot and marks them for the browser handoff. React 18 does not hoist these
-nodes; supply `headHtml` explicitly or use a framework-owned document Response.
-The separate server import keeps React's server renderer out of browser bundles.
+head slot and marks them for the browser handoff. `pbssr/react-server` also exports
+`renderReactStream` for streaming `<Suspense>` responses via `renderToReadableStream`.
+React 18 does not hoist head nodes; supply `headHtml` explicitly or use a framework-owned
+document Response. The separate `pbssr/react-server` import keeps React's server renderer
+out of browser bundles.
 
-For a generic fallback with the same frontend metadata, configure
-`pbssr({ fallbackHead: () => renderFallbackHead() })` in Vite. The callback returns
-trusted framework-rendered head HTML. The plugin writes it into public `index.html`
-and preserves a clean `server/template.html` for per-request SSR. The build
-descriptor selects that private template automatically. Keep `server/**` and
-`.vite/**` out of service-worker precaching (for Workbox, use `globIgnores`);
-these are private host inputs and their URLs return 404. Custom templates can set
-`headMarker` to match their document helper. Fallback metadata is static: do not
-include request credentials, private data, or assumed deployment origins.
+For a generic fallback with static metadata in `index.html`, wrap the fallback tags in
+`<!--pbssr-head-->...<!--/pbssr-head-->` (for example via a Vite `transformIndexHtml` hook).
+`renderDocument` replaces the entire `<!--pbssr-head-->...<!--/pbssr-head-->` block on SSR
+renders, so no separate `server/template.html` is needed. Keep `server/**` and `.vite/**`
+out of service-worker precaching (for Workbox, use `globIgnores`); these are private host
+inputs and their URLs return 404. Custom templates can set `headMarker` to match their
+document helper. Fallback metadata is static: do not include request credentials, private
+data, or assumed deployment origins.
+
+In development, `pbssr/vite` includes `configureServer` SSR middleware (`devSsr: true` by
+default) that transforms `index.html` and executes your server entry via `ssrLoadModule`.
 
 PocketBase custom page policies can call `site.ServeShell(event, status)` when
 rendering is unavailable. This serves the built document with `Cache-Control:
@@ -87,23 +91,18 @@ once after the root commits, including under StrictMode; it does not wait for ev
 Suspense boundary to resolve. Keep offline restoration and other mutations that
 could change the initial tree after that commit when hydrating.
 
-`mountReact` resolves to the React root. React still owns hydration and reports
-mismatches through `reactOptions.onRecoverableError`; PBSSR does not hide them.
+`mountReact` resolves to the React root and skips the internal `Commit` wrapper component
+when `onMounted` is omitted. React still owns hydration and reports mismatches through
+`reactOptions.onRecoverableError`; PBSSR does not hide them.
 
 ## Other frameworks
 
 `mountDocument` from `pbssr/client` owns the same bootstrap parsing,
-preparation, and head handoff. Supply `hydrate(root, state)` and `render(root)`
-callbacks using your framework's browser APIs. The callbacks' return value is
-returned to the caller. This is a shared lifecycle, not a full framework router
-or compiler adapter.
-
-## Query freshness
-
-`normalizeQueryTimestamps` from `pbssr/query` rebases dehydrated query
-`dataUpdatedAt` values onto the browser clock before router loading. It preserves
-other state and query fields without mutating the original. It has no TanStack
-runtime dependency; apps still choose which data to dehydrate and hydrate.
+preparation, and head handoff. Its `hasRenderedMarkup` check ignores HTML comments
+(such as unreplaced `<!--ssr-outlet-->`) and whitespace-only text nodes when detecting
+server markup. Supply `hydrate(root, state)` and `render(root)` callbacks using your
+framework's browser APIs. The callbacks' return value is returned to the caller. This is
+a shared lifecycle, not a full framework router or compiler adapter.
 
 ## Existing framework handlers
 

@@ -32,20 +32,23 @@ it with the Vite plugin, and mount `pbssr.Handler` or `pocketbase.RegisterSite`.
 `pbssr/server` provides document assembly, head extraction, and safe bootstrap
 serialization. `pbssr/react` mounts React apps; `pbssr/client` supports
 other frameworks through render/hydrate callbacks. You still own asset references,
-request-scoped stores, routing, and which data is safe to serialize. The Vite plugin runs at
-build time; it does not currently provide a framework HMR/dev-server integration.
-Vite 5–8 are exercised in CI. Target ES2020 and bundle dependencies into one IIFE.
+request-scoped stores, routing, and which data is safe to serialize. The Vite plugin
+includes dev SSR middleware (`devSsr: true` by default via `configureServer`) for
+executing the server entry during `vite dev`, though it is not a framework HMR/router
+adapter. Vite 5–8 are exercised in CI. Target ES2020 and bundle dependencies into one IIFE.
 
-**An existing Go server:** mount APIs, assets, and SSR on separate mux routes.
-`pbssr.Handler` accepts per-request `FetchOptions` and guards against recursive SSR
-subrequests. Expose only client assets through your static handler; do not publicly
-serve the server bundle or its sourcemaps. `Render` remains a compatibility API
-with head/body/dehydration conventions; use `Fetch` for new integrations.
+**An existing Go server:** mount APIs, assets, and SSR on separate mux routes using
+`pbssr.Handler`, or use `pbssr.NewSite` for a framework-agnostic `net/http` handler
+covering static assets, SSR pages, and `index.html` fallback. `pbssr.Handler` accepts
+per-request `FetchOptions` and guards against recursive SSR subrequests. Expose only
+client assets through your static handler; do not publicly serve the server bundle or
+its sourcemaps. `Fetch` and `ServeFetch` are the universal Go runtime contract.
 
 **PocketBase hosting:** `RegisterSite` owns static/document routing, private server
 artifacts, template loading, bounded rendering, optional collection-change cache
-invalidation, and shutdown. Override `Page` only for application-specific policy;
-`Site.Fetch` retains the shared cache/isolation behavior. See the README's complete
+invalidation, and shutdown. Override `Page` only for application-specific policy,
+using `site.ServePage(re, opts)` (or `site.ServeShell` / `site.Fetch`) to retain the
+shared template injection, cache, and isolation behavior. See the README's complete
 hosting example.
 
 **PocketBase JS hooks:** `$ssr` requires `RegisterJSVM` registration in a custom Go

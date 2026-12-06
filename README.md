@@ -25,7 +25,7 @@ pbssr/
 ├── intl.go, crypto.go, cache.go                 # Go-backed Intl + IANA TZ, crypto.subtle, ResponseCache
 ├── nodejs/                                      # optional goja_nodejs adapter (Buffer, require, util, url, console)
 ├── pocketbase/                                  # PocketBase OnServe handler, direct $app binding, pb_hooks bridge
-├── js/                                          # one npm package: server/client/React/query/Vite subpaths
+├── js/                                          # one npm package: server/client/react/react-server/vite subpaths
 ├── js-test/                                     # browser hydration and Vite-to-Goja integration tests
 └── examples/ssr-fixtures/                       # Bundled React 19, Preact, and Vue 3 integration tests
 ```
@@ -36,22 +36,14 @@ Create a renderer pointing at an IIFE bundle (on disk, in an `fs.FS` such as `em
 
 ```go
 renderer := pbssr.New(pbssr.Config{
-	BuildDir:              "dist",
-	FixedBundle:           true,
-	Handler:               apiMux,
-	RenderTimeout:         3 * time.Second,
-	MaxConcurrent:         4,
-	PoolSize:              4,
-	MaxRendersPerVM:       500,
-	MaxIdleTime:           5 * time.Minute,
-	MaxFetchResponseBytes: 8 << 20,
-	MaxFetchCount:         32,
-	HostCredentialsOnly:   true,
+	BuildDir:    "dist",
+	FixedBundle: true,
+	Handler:     apiMux,
 })
 defer renderer.Close()
 
 if err := renderer.Warmup(ctx, 2); err != nil {
-    return err // fail startup when the bundle cannot initialize
+	return err // fail startup when the bundle cannot initialize
 }
 
 // Buffered response (inspect status/headers or wrap in ResponseCache):
@@ -68,12 +60,13 @@ err = renderer.ServeFetch(w, req, pbssr.FetchOptions{
 })
 ```
 
+`pbssr.New` is production-safe by default: `RenderTimeout` (`3s`), `MaxConcurrent` (`max(2, min(8, GOMAXPROCS))`), `PoolSize` (`MaxConcurrent`), `MaxRendersPerVM` (`500`), `MaxIdleTime` (`5m`), `MaxFetchCount` (`32`), `MaxFetchResponseBytes` (`8 MiB`), `MaxRequestBodyBytes` (`1 MiB`), `MaxResponseBodyBytes` (`8 MiB`), and `AllowJSCredentials: false`. Pass negative values to opt out of numeric limits to unlimited.
+
 Always check `err` before writing the HTTP response and close `res.Body` when done. Missing bundles return `pbssr.ErrBundleNotFound`, exhausted concurrency slots return `pbssr.ErrBusy`, closed renderers return `pbssr.ErrClosed`, and oversized payloads return `pbssr.ErrRequestBodyTooLarge` or `pbssr.ErrResponseBodyTooLarge`.
 
-## Mounting a Go HTTP route
+## Mounting a Go HTTP route or full `net/http` site
 
-Use `Handler` to add one SSR route to an existing `net/http` application. Keep APIs
-and static assets on separate routes; the adapter prevents recursive SSR subrequests.
+Use `Handler` to add one SSR route to an existing `net/http` application, or `pbssr.NewSite(pbssr.SiteConfig{...})` for a complete framework-agnostic `http.Handler` that serves static assets, SSR pages, and `index.html` shell fallback. Keep APIs and static assets on separate routes when using `Handler`; both adapters prevent recursive SSR subrequests.
 
 ```go
 mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
@@ -83,10 +76,15 @@ mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
     },
     OnError: func(req *http.Request, err error) { log.Printf("SSR %s: %v", req.URL.Path, err) },
 }))
+
+site, err := pbssr.NewSite(pbssr.SiteConfig{
+    PublicDir: "dist",
+    Origin:    "https://example.com",
+    Renderer:  pbssr.Config{Handler: apiMux},
+})
 ```
 
-`Stream: true` flushes chunks and bypasses `Cache`. `Fallback` handles failures only
-before headers are sent; `OnError` also observes failures after a stream commits.
+`Site` exposes `ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Renderer`, `Cache`, and `Close`, and reads `server/pbssr-manifest.json` automatically. For `Handler`, `Stream: true` flushes chunks and bypasses `Cache`. `Fallback` handles failures only before headers are sent; `OnError` also observes failures after a stream commits.
 The default error handler hides JavaScript stacks and returns 503 for unavailable
 bundles/capacity, 413 for oversized requests, and 504 for render deadlines.
 
@@ -140,43 +138,30 @@ For a frontend using `pbssr/server`, the complete hosting setup can be:
 app := pocketbase.New()
 pbadapter.RegisterSite(app, pbadapter.SiteConfig{
     PublicDir: "./web/dist",
-    Handler: pbadapter.HandlerOptions{Origin: "http://localhost:8090"},
 })
 if err := app.Start(); err != nil { log.Fatal(err) }
 ```
 
-The Vite plugin writes `server/pbssr-manifest.json`. The site reads its versioned
-entry/template/global-name settings automatically, so those paths do not have to
-be repeated in Go. Existing builds without a descriptor retain the legacy defaults.
+The Vite plugin writes a minimal `server/pbssr-manifest.json` (`version`, `entry`, `globalName`, `template`). `RegisterSite` reads it automatically, so those paths do not have to be repeated in Go and no separate `server/template.html` or `.vite/` manifest is required. Existing builds without a descriptor retain the legacy defaults.
 Set `PublicFS` to an `embed.FS` rooted at the built output to host the template,
 client assets, descriptor, and JS bundle entirely inside the Go executable. Disk
 paths and a separate runtime frontend directory are then unnecessary.
 
-Vite's own `.vite/manifest.json` and `.vite/ssr-manifest.json` remain separate asset
-and preload manifests; the PBSSR descriptor does not replace their formats.
-
 `RegisterSite` owns bounded renderer configuration, in-process API routing, static
 files, private server artifacts, the `index.html` template (`context.template`),
-and shutdown. Development reloads the bundle/template and disables response caching.
-Production keeps them fixed. Optional `Cache` and `InvalidateCollections` configure
-cache lifecycle; the default template-only context can be publicly cached, while
-custom context needs an explicit partition. Authenticated request events use fresh
-VMs by default. `AllowMissingBuild` allows API/static development before a full build.
+and shutdown. By default, `Origin` falls back to `app.Settings().Meta.AppURL`, `Renderer.Logger` forwards `error`/`warn` to `app.Logger()`, `AllowMethods` defaults to `GET` and `HEAD`, and `Fallback` serves `site.ServeShell(re, 200)` (including on 5xx or non-HTML 2xx responses via `FallbackOn5xx`). Development reloads the bundle/template and disables response caching; production keeps them fixed. Optional `Cache` and `InvalidateCollections` configure cache lifecycle; the default template-only context can be publicly cached, while custom context needs an explicit partition. Authenticated request events use fresh VMs by default (`FreshOnAuth`). `AllowMissingBuild` allows API/static development before a full build.
 
-Use `Page` for application-specific auth/SEO decisions and `Site.Fetch` to keep the
-shared cache/isolation policy. `Handler.Context` may return a `map[string]any`; the
-site inserts its own template. `IsPage` can customize document route detection.
-`/api`, `/_`, `/server`, and the configured server bundle/sourcemap are protected
+Use `Page` for application-specific auth/SEO decisions with `site.ServePage(re, opts)` (or `site.ServeShell` / `site.Fetch`) to retain the shared template injection, cache, and isolation policy. `Handler.Options` may return custom `pbssr.FetchOptions`; `ServePage` inserts its own template when `Context` does not already set one. `IsPage` can customize document route detection.
+`/api`, `/_`, `/server`, `.vite`, and the configured server bundle/sourcemap are protected
 from the static frontend handler. Existing API routes remain on PocketBase's router.
 
 For custom integration at a lower level:
 
-
 The `pbssr/pocketbase` sub-module integrates `pbssr` with PocketBase in three ways without adding PocketBase to the core `pbssr` dependency tree:
 
-1. In-process `OnServe` SSR handler using `pocketbase.NewRouterHandler(app, e)` and `pocketbase.Handler(renderer, opts)` with automatic `pbssr.IsSubrequest` recursion protection, optional `Cache: responseCache`, optional `Stream: true` incremental streaming, and `FreshVMFunc: pocketbase.FreshOnAuth` to isolate authenticated requests in a single-use VM.
+1. In-process `OnServe` SSR handler using `pocketbase.NewRouterHandler(app, e)` and `pocketbase.Handler(renderer, opts)` with automatic `pbssr.IsSubrequest` recursion protection, `Options func(*core.RequestEvent) (pbssr.FetchOptions, error)`, optional `Cache`, `Stream`, `OnError`, `Fallback`, `FallbackOn5xx`, and `pocketbase.FreshOnAuth(re)` to isolate authenticated requests in a single-use VM.
 2. Direct PocketBase Goja bindings inside SSR VMs via `Config.OnInitVM: pocketbase.BindJSVM(app)`, which attaches `$app`, `jsvm.BindCore`, `jsvm.BindDbx`, `jsvm.BindSecurity`, `jsvm.BindApis`, and `jsvm.FieldMapper{}` so bundles can query collections in-process without HTTP serialization.
-3. Calling `pbssr` from `pb_hooks/*.pb.js` via `pocketbase.RegisterJSVM(vm, renderer)` inside `jsvm.Config.OnInit`, exposing `$ssr.fetch(e, opts)`, `$ssr.render(opts)`, `$ssr.isSubrequest(e)`, and `$ssr.stats()`.
+3. Calling `pbssr` from `pb_hooks/*.pb.js` via `pocketbase.RegisterJSVM(vm, renderer)` inside `jsvm.Config.OnInit`, exposing `$ssr.fetch(e, opts)`, `$ssr.isSubrequest(e)`, and `$ssr.stats()`.
 
 ```go
 app.OnServe().BindFunc(func(e *core.ServeEvent) error {
@@ -191,10 +176,12 @@ app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		StaleWhileRevalidate: 2 * time.Minute,
 	})
 	e.Router.GET("/pages/{path...}", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
-		Origin:      os.Getenv("PUBLIC_ORIGIN"),
-		Cache:       cache,
-		FreshVMFunc: pbadapter.FreshOnAuth,
-		Fallback:    serveSPAShell,
+		Origin: os.Getenv("PUBLIC_ORIGIN"),
+		Cache:  cache,
+		Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
+			return pbssr.FetchOptions{FreshVM: pbadapter.FreshOnAuth(re)}, nil
+		},
+		Fallback: serveSPAShell,
 	}))
 	return e.Next()
 })
@@ -222,7 +209,7 @@ By default, `nodejs.Init` shares a single mutex-safe `require.Registry` across p
 
 ## Vite plugin
 
-`pbssr/vite` from the single root npm package emits the Goja-compatible IIFE SSR bundle alongside the client build and detects Vite 5-7 (`rollupOptions`) vs Vite 8 (`rolldownOptions`) automatically:
+`pbssr/vite` from the single root npm package provides dev SSR middleware (`devSsr: true` by default via `configureServer`), sets `process.env.NODE_ENV` from the Vite mode, emits the Goja-compatible IIFE SSR bundle alongside the client build, and detects Vite 5-7 (`rollupOptions`) vs Vite 8 (`rolldownOptions`) automatically:
 
 ```ts
 import { pbssr } from 'pbssr/vite';
@@ -243,7 +230,7 @@ export default defineConfig({
 ## Shared document and hydration helpers
 
 The root npm package is `pbssr`. Use one version for all JavaScript integration:
-`pbssr/vite`, `pbssr/server`, `pbssr/client`, `pbssr/react`, and `pbssr/query`.
+`pbssr/vite`, `pbssr/server`, `pbssr/client`, `pbssr/react`, and `pbssr/react-server`.
 Vite and React are optional peers loaded only through their subpaths. The Go host
 remains a Go module; the old separate JS package directories have been consolidated.
 
@@ -259,15 +246,12 @@ when the root commits. Place App uses it while retaining auth/router/query polic
 From `pbssr/`, smoke-test a trusted bundle before deployment:
 
 ```sh
-go run ./cmd/pbssr-check -bundle /absolute/path/to/dist/server/entry-server.cjs -url https://example.com/health
+go run ./cmd/pbssr-check -dir /absolute/path/to/dist -url https://example.com/health
+# Or specify explicit paths:
+go run ./cmd/pbssr-check -bundle /absolute/path/to/dist/server/entry-server.cjs -template /absolute/path/to/dist/index.html -url https://example.com/health
 ```
 
-The command executes a GET request, checks that the entry returns a real `Response`,
-and expects HTTP 200 within three seconds. Use `-status` or `-timeout` to override
-those checks. It provides an empty JSON context and no backend handler; choose a
-self-contained health route. Apps needing backend data should use integration tests
-with their actual Go handler. Vite plugin tests use this command to execute their
-built bundle in Goja.
+With `-dir`, `pbssr-check` reads `server/pbssr-manifest.json` automatically (falling back to `server/entry-server.cjs` and `index.html`) and passes the loaded HTML as `context.template`. It executes a GET request, checks that the entry returns a real `Response`, and expects HTTP 200 within three seconds. Use `-status` or `-timeout` to override those checks. It provides no backend handler; choose a self-contained health route. Apps needing backend data should use integration tests with their actual Go handler. Vite plugin tests use this command to execute their built bundle in Goja.
 
 ## Benchmarks and memory
 
