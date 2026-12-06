@@ -2,7 +2,9 @@ package pbssr
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -554,4 +556,280 @@ func TestFetchAcceptsPortableFunctionEntries(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+}
+
+func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
+	// 1. Default Transport blocks loopback (httptest.NewServer) and link-local (169.254.169.254) SSRF at dial time
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte("external-ok"))
+	}))
+	defer extSrv.Close()
+
+	rDefaultSSRF := New(Config{
+		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
+			const results = [];
+			for (const target of [%q, 'http://169.254.169.254/latest/meta-data/']) {
+				try {
+					await fetch(target);
+					results.push('unexpected-success');
+				} catch (e) {
+					results.push(e instanceof TypeError && e.message.includes('SSRF protection') ? 'ssrf-blocked' : ('wrong:' + e.message));
+				}
+			}
+			return new Response(results.join(','));
+		}};`, extSrv.URL)),
+	})
+	res, err := rDefaultSSRF.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rDefaultSSRF.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "ssrf-blocked,ssrf-blocked" {
+		t.Fatalf("default SSRF protection got %q, want ssrf-blocked,ssrf-blocked", got)
+	}
+
+	// 2. DisableOutboundFetch: true rejects all cross-origin requests even before dialing (even with Transport set)
+	dialed := false
+	rDisabled := New(Config{
+		DisableOutboundFetch: true,
+		Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			dialed = true
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("nope"))}, nil
+		}),
+		BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(){
+			try {
+				await fetch('https://example.com/api');
+				return new Response('unexpected-success');
+			} catch (e) {
+				return new Response(e instanceof TypeError ? 'disabled' : 'wrong-err');
+			}
+		}};`),
+	})
+	res, err = rDisabled.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rDisabled.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "disabled" || dialed {
+		t.Fatalf("DisableOutboundFetch got %q (dialed=%v), want disabled (dialed=false)", got, dialed)
+	}
+
+	// 3. Passing Transport allows hitting httptest.NewServer without Config.Handler;
+	//    does not leak host SubrequestHeaders; allows JS Authorization header on outbound request.
+	var seenHostSecret, seenCookie, seenAuth string
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		seenHostSecret = req.Header.Get("X-Host-Secret")
+		seenCookie = req.Header.Get("Cookie")
+		seenAuth = req.Header.Get("Authorization")
+		_, _ = w.Write([]byte("from-api"))
+	}))
+	defer apiSrv.Close()
+
+	rOutboundOnly := New(Config{
+		Transport: apiSrv.Client().Transport,
+		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
+			const res = await fetch(%q, { headers: { Authorization: 'Bearer api-token' } });
+			return new Response(await res.text());
+		}};`, apiSrv.URL)),
+	})
+	res, err = rOutboundOnly.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{
+		SubrequestHeaders: http.Header{
+			"X-Host-Secret": {"top-secret"},
+			"Cookie":        {"session=host"},
+		},
+	})
+	rOutboundOnly.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "from-api" {
+		t.Fatalf("outbound-only got %q, want from-api", got)
+	}
+	if seenHostSecret != "" || seenCookie != "" {
+		t.Fatalf("host headers leaked to outbound: secret=%q cookie=%q", seenHostSecret, seenCookie)
+	}
+	if seenAuth != "Bearer api-token" {
+		t.Fatalf("expected JS Authorization header on outbound, got %q", seenAuth)
+	}
+
+	// 4. AllowOutboundFetch restricts cross-origin requests
+	rAllowlist := New(Config{
+		Transport: extSrv.Client().Transport,
+		AllowOutboundFetch: func(req *http.Request) bool {
+			return req.URL.Path == "/allowed"
+		},
+		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
+			const okRes = await fetch(%q);
+			let denied = false;
+			try { await fetch(%q); } catch (e) { denied = e instanceof TypeError; }
+			if (!denied) throw new Error('disallowed path should reject');
+			return new Response(await okRes.text());
+		}};`, extSrv.URL+"/allowed", extSrv.URL+"/denied")),
+	})
+	res, err = rAllowlist.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rAllowlist.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "external-ok" {
+		t.Fatalf("allowlist got %q, want external-ok", got)
+	}
+
+	// 5. Cross-origin redirect strips Authorization and Cookie
+	var hop2Auth, hop2Cookie string
+	hop2Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		hop2Auth = req.Header.Get("Authorization")
+		hop2Cookie = req.Header.Get("Cookie")
+		_, _ = w.Write([]byte("hop2"))
+	}))
+	defer hop2Srv.Close()
+	hop1Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, hop2Srv.URL+"/final", http.StatusFound)
+	}))
+	defer hop1Srv.Close()
+
+	rRedirectStrip := New(Config{
+		Transport: hop1Srv.Client().Transport,
+		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
+			const res = await fetch(%q, { headers: { Authorization: 'Bearer s3cr3t', Cookie: 'a=1' } });
+			return new Response(await res.text());
+		}};`, hop1Srv.URL+"/start")),
+	})
+	res, err = rRedirectStrip.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rRedirectStrip.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "hop2" {
+		t.Fatalf("redirect strip got %q, want hop2", got)
+	}
+	if hop2Auth != "" || hop2Cookie != "" {
+		t.Fatalf("cross-origin redirect leaked credentials: auth=%q cookie=%q", hop2Auth, hop2Cookie)
+	}
+
+	// 6. Same-origin -> blocked external host redirect is rejected
+	rSameToExt := New(Config{
+		AllowOutboundFetch: func(req *http.Request) bool { return false },
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			http.Redirect(w, req, extSrv.URL+"/blocked", http.StatusFound)
+		}),
+		BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(){
+			try {
+				await fetch('/go-external');
+				return new Response('should-have-failed');
+			} catch (e) {
+				return new Response(e instanceof TypeError ? 'blocked-redirect' : 'wrong');
+			}
+		}};`),
+	})
+	res, err = rSameToExt.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rSameToExt.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "blocked-redirect" {
+		t.Fatalf("same->ext redirect got %q, want blocked-redirect", got)
+	}
+
+	// 7. External -> same-origin redirect respects AllowFetch
+	extToSameSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "http://127.0.0.1/internal-secret", http.StatusFound)
+	}))
+	defer extToSameSrv.Close()
+
+	rExtToSame := New(Config{
+		Transport: extToSameSrv.Client().Transport,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			_, _ = w.Write([]byte("internal"))
+		}),
+		AllowFetch: func(req *http.Request) bool {
+			return req.URL.Path != "/internal-secret"
+		},
+		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
+			try {
+				await fetch(%q);
+				return new Response('should-have-failed');
+			} catch (e) {
+				return new Response(e instanceof TypeError ? 'ssrf-blocked' : 'wrong');
+			}
+		}};`, extToSameSrv.URL)),
+	})
+	res, err = rExtToSame.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rExtToSame.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "ssrf-blocked" {
+		t.Fatalf("ext->same SSRF redirect got %q, want ssrf-blocked", got)
+	}
+
+	// 8. MaxFetchResponseBytes enforced on outbound response
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 64))
+	}))
+	defer bigSrv.Close()
+
+	rMaxBytes := New(Config{
+		Transport:             bigSrv.Client().Transport,
+		MaxFetchResponseBytes: 16,
+		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
+			try {
+				await fetch(%q);
+				return new Response('too-big-allowed');
+			} catch (e) {
+				return new Response(e instanceof TypeError ? 'limit-enforced' : 'wrong');
+			}
+		}};`, bigSrv.URL)),
+	})
+	res, err = rMaxBytes.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rMaxBytes.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBodyString(t, res); got != "limit-enforced" {
+		t.Fatalf("max bytes got %q, want limit-enforced", got)
+	}
+
+	// 9. AbortSignal / RenderTimeout cancels slow outbound request
+	slowStarted := make(chan struct{})
+	slowCanceled := make(chan struct{})
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-slowStarted:
+		default:
+			close(slowStarted)
+		}
+		<-req.Context().Done()
+		select {
+		case <-slowCanceled:
+		default:
+			close(slowCanceled)
+		}
+	}))
+	defer slowSrv.Close()
+
+	rTimeout := New(Config{
+		Transport:     slowSrv.Client().Transport,
+		RenderTimeout: 150 * time.Millisecond,
+		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
+			await fetch(%q);
+			return new Response('ok');
+		}};`, slowSrv.URL)),
+	})
+	_, err = rTimeout.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+	rTimeout.Close()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	select {
+	case <-slowCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("slow outbound request was not canceled on RenderTimeout")
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }

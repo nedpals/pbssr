@@ -376,3 +376,225 @@ func TestFetchCustomURLSearchParamsBodyContentType(t *testing.T) {
 		t.Fatalf("body = %q, want hello=world&n=1", gotBody)
 	}
 }
+
+func TestWebAPIStreamsEncodingAndAsyncIteration(t *testing.T) {
+	runWebAPIScript(t, false, `
+    // TextEncoderStream: encoding, normal text, split surrogate pair, unpaired surrogate, trailing lone surrogate
+    const encStream = new TextEncoderStream();
+    if (encStream.encoding !== 'utf-8') throw new Error('TextEncoderStream.encoding mismatch');
+    const writer = encStream.writable.getWriter();
+    const encChunks = [];
+    const readEnc = (async () => {
+      for await (const chunk of encStream.readable) {
+        if (!(chunk instanceof Uint8Array)) throw new Error('expected Uint8Array from TextEncoderStream');
+        encChunks.push(...chunk);
+      }
+    })();
+    await writer.write('hi ');
+    await writer.write('\uD83D');
+    await writer.write('\uDE00');
+    await writer.write('\uD83Da');
+    await writer.write('\uD83D');
+    await writer.close();
+    await readEnc;
+    const expectedBytes = [
+      0x68, 0x69, 0x20,             // "hi "
+      0xF0, 0x9F, 0x98, 0x80,       // U+1F600 (split surrogate pair)
+      0xEF, 0xBF, 0xBD, 0x61,       // U+FFFD + "a"
+      0xEF, 0xBF, 0xBD              // trailing lone high surrogate flushed as U+FFFD
+    ];
+    if (encChunks.length !== expectedBytes.length || encChunks.some((b, i) => b !== expectedBytes[i])) {
+      throw new Error('TextEncoderStream bytes mismatch: ' + encChunks.join(','));
+    }
+
+    // TextDecoderStream: split multi-byte UTF-8 across chunks, ignoreBOM, fatal
+    const decStream = new TextDecoderStream();
+    if (decStream.encoding !== 'utf-8' || decStream.fatal !== false || decStream.ignoreBOM !== false) {
+      throw new Error('TextDecoderStream defaults mismatch');
+    }
+    const decSource = ReadableStream.from([
+      new Uint8Array([0xEF, 0xBB, 0xBF, 0xF0, 0x9F]),
+      new Uint8Array([0x98, 0x80, 0x21]),
+    ]);
+    let decodedText = '';
+    for await (const chunk of decSource.pipeThrough(decStream)) {
+      decodedText += chunk;
+    }
+    if (decodedText !== '\u{1F600}!') {
+      throw new Error('TextDecoderStream decoded mismatch: ' + decodedText);
+    }
+
+    // TextDecoderStream ignoreBOM: true
+    const bomKeep = new TextDecoderStream('utf-8', { ignoreBOM: true });
+    if (bomKeep.ignoreBOM !== true) throw new Error('ignoreBOM getter mismatch');
+    const bomWriter = bomKeep.writable.getWriter();
+    const bomRead = (async () => {
+      let s = '';
+      for await (const c of bomKeep.readable) s += c;
+      return s;
+    })();
+    await bomWriter.write(new Uint8Array([0xEF, 0xBB, 0xBF, 0x41]));
+    await bomWriter.close();
+    if (await bomRead !== '\uFEFFA') throw new Error('ignoreBOM=true failed');
+
+    // TextDecoderStream fatal: true rejects invalid UTF-8
+    const fatalDec = new TextDecoderStream('utf-8', { fatal: true });
+    if (fatalDec.fatal !== true) throw new Error('fatal getter mismatch');
+    const fw = fatalDec.writable.getWriter();
+    let fatalFailed = false;
+    try {
+      await fw.write(new Uint8Array([0xFF, 0xFE]));
+    } catch (e) {
+      fatalFailed = e instanceof TypeError;
+    }
+    if (!fatalFailed) throw new Error('fatal TextDecoderStream should fail on invalid UTF-8');
+
+    // ReadableStream.from async iterable + early break releases lock + values({ preventCancel })
+    const asyncIterable = {
+      [Symbol.asyncIterator]() {
+        const items = ['one', 'two', 'three'];
+        let i = 0;
+        return {
+          next() {
+            if (i < items.length) return Promise.resolve({ value: items[i++], done: false });
+            return Promise.resolve({ value: undefined, done: true });
+          },
+          return() {
+            return Promise.resolve({ value: undefined, done: true });
+          },
+        };
+      },
+    };
+    const fromAsync = ReadableStream.from(asyncIterable);
+    const collected = [];
+    for await (const item of fromAsync) {
+      collected.push(item);
+      if (item === 'two') break;
+    }
+    if (collected.join(',') !== 'one,two') throw new Error('for-await early break mismatch');
+    if (fromAsync.locked) throw new Error('lock not released after early break');
+
+    const preventStream = ReadableStream.from(['a', 'b', 'c']);
+    for await (const item of preventStream.values({ preventCancel: true })) {
+      if (item === 'a') break;
+    }
+    if (preventStream.locked) throw new Error('lock not released after preventCancel break');
+    const rest = [];
+    for await (const item of preventStream) rest.push(item);
+    if (rest.join(',') !== 'b,c') throw new Error('preventCancel should allow reading remaining chunks: ' + rest.join(','));
+`, nil)
+}
+
+func TestWebAPIURLParseCanParseAndRequestRedirect(t *testing.T) {
+	runWebAPIScript(t, false, `
+    // URL.canParse & URL.parse
+    if (!URL.canParse('https://example.com/path?a=1')) throw new Error('URL.canParse valid failed');
+    if (!URL.canParse('/rel', 'https://example.com/base')) throw new Error('URL.canParse relative failed');
+    if (URL.canParse('/rel')) throw new Error('URL.canParse relative without base should be false');
+    if (URL.canParse('http://')) throw new Error('URL.canParse invalid should be false');
+
+    const parsed = URL.parse('/rel?x=1', 'https://example.com/base');
+    if (!(parsed instanceof URL) || parsed.href !== 'https://example.com/rel?x=1') {
+      throw new Error('URL.parse valid failed');
+    }
+    if (URL.parse('not a url') !== null) throw new Error('URL.parse invalid should return null');
+
+    // Request.redirect preservation across constructor and clone()
+    const rDefault = new Request('https://example.com/a');
+    if (rDefault.redirect !== 'follow') throw new Error('default Request.redirect should be follow');
+    const rManual = new Request('https://example.com/b', { redirect: 'manual' });
+    if (rManual.redirect !== 'manual') throw new Error('Request.redirect manual mismatch');
+    const rCloned = rManual.clone();
+    if (rCloned.redirect !== 'manual') throw new Error('cloned Request.redirect mismatch');
+
+    // Request.bodyUsed accuracy when reading via body stream
+    const rStream = new Request('https://example.com/c', { method: 'POST', body: 'hello' });
+    if (rStream.bodyUsed) throw new Error('bodyUsed should start false');
+    const reader = rStream.body.getReader();
+    const { value } = await reader.read();
+    if (new TextDecoder().decode(value) !== 'hello') throw new Error('stream read mismatch');
+    if (!rStream.bodyUsed) throw new Error('bodyUsed should be true after reading body stream');
+    let cloneThrew = false;
+    try { rStream.clone(); } catch (e) { cloneThrew = e instanceof TypeError; }
+    if (!cloneThrew) throw new Error('clone() after reading body stream should throw');
+`, nil)
+}
+
+func TestFetchRequestRedirectManualAndReadableStreamBody(t *testing.T) {
+	var gotBody string
+	r := New(Config{
+		MaxRequestBodyBytes: 16,
+		BundleBytes: []byte(`
+			globalThis.__PB_SSR__ = {
+				async fetch() {
+					// fetch(new Request(..., { redirect: 'manual' }))
+					const manualReq = new Request('/redir', { redirect: 'manual' });
+					const manualRes = await fetch(manualReq);
+					if (manualRes.status !== 302) {
+						throw new Error('expected 302 with redirect: manual, got ' + manualRes.status);
+					}
+
+					// fetch(url, { method: 'POST', body: ReadableStream })
+					const streamBody = ReadableStream.from([
+						new TextEncoder().encode('hello '),
+						new TextEncoder().encode('stream'),
+					]);
+					const postRes = await fetch('/echo', { method: 'POST', body: streamBody });
+					const text = await postRes.text();
+					if (text !== 'hello stream') {
+						throw new Error('echo mismatch: ' + text);
+					}
+
+					// fetch(new Request(url, { method: 'POST', body: ReadableStream }))
+					const reqStreamBody = ReadableStream.from([
+						new TextEncoder().encode('req '),
+						new TextEncoder().encode('stream'),
+					]);
+					const streamReq = new Request('/echo', { method: 'POST', body: reqStreamBody });
+					const reqPostRes = await fetch(streamReq);
+					if (await reqPostRes.text() !== 'req stream') {
+						throw new Error('Request stream echo mismatch');
+					}
+					if (!streamReq.bodyUsed) {
+						throw new Error('streamReq.bodyUsed should be true after fetch(streamReq)');
+					}
+
+					// Exceeding MaxRequestBodyBytes on ReadableStream body
+					const bigStream = ReadableStream.from([new Uint8Array(32)]);
+					let tooLarge = false;
+					try {
+						await fetch('/echo', { method: 'POST', body: bigStream });
+					} catch (e) {
+						tooLarge = e instanceof TypeError;
+					}
+					if (!tooLarge) throw new Error('expected TypeError when ReadableStream body exceeds MaxRequestBodyBytes');
+
+					return new Response('ok');
+				}
+			};
+		`),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case "/redir":
+				http.Redirect(w, req, "/target", http.StatusFound)
+			case "/echo":
+				b, _ := io.ReadAll(req.Body)
+				gotBody = string(b)
+				_, _ = w.Write(b)
+			default:
+				w.WriteHeader(http.StatusOK)
+			}
+		}),
+	})
+	defer r.Close()
+
+	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{})
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if string(b) != "ok" || gotBody != "req stream" {
+		t.Fatalf("unexpected result: body=%q gotBody=%q", string(b), gotBody)
+	}
+}

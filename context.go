@@ -67,6 +67,14 @@ type Config struct {
 	// AllowJSCredentials allows Cookie and Authorization headers supplied by JavaScript in fetch().
 	// False by default so SSR credentials come only from the host request.
 	AllowJSCredentials bool
+	// Transport is used for cross-origin http/https fetch() requests.
+	// When nil, pbssr uses a shared default http.Transport whose dialer rejects non-public IPs
+	// (loopback, private RFC1918/ULA, link-local, multicast, unspecified) to prevent SSRF.
+	Transport http.RoundTripper
+	// DisableOutboundFetch disables all cross-origin fetch() requests when true.
+	DisableOutboundFetch bool
+	// AllowOutboundFetch optionally restricts cross-origin outbound fetch() requests.
+	AllowOutboundFetch func(*http.Request) bool
 	// RenderTimeout adds a deadline to each render. Zero defaults to 3s; negative disables the extra timeout.
 	RenderTimeout time.Duration
 	// MaxConcurrent limits concurrent renders. Zero defaults to max(2, min(8, GOMAXPROCS)); negative is unlimited.
@@ -137,8 +145,12 @@ type vmContext struct {
 	reqHeaders            http.Header
 	allowFetch            func(*http.Request) bool
 	allowJSCredentials    bool
+	transport             http.RoundTripper
+	disableOutboundFetch  bool
+	allowOutboundFetch    func(*http.Request) bool
 	maxFetchResponseBytes int
 	maxFetchCount         int
+	maxRequestBodyBytes   int64
 	fetchCount            int
 	maxTimerTicks         int
 	exposeWindow          bool
@@ -162,6 +174,14 @@ func newVMContext(vm *goja.Runtime, cfg Config) *vmContext {
 	if maxTicks <= 0 {
 		maxTicks = defaultMaxTimerTicks
 	}
+	maxReqBytes := cfg.MaxRequestBodyBytes
+	if maxReqBytes == 0 {
+		maxReqBytes = defaultMaxRequestBodyBytes
+	}
+	transport := cfg.Transport
+	if transport == nil {
+		transport = defaultOutboundTransport
+	}
 	return &vmContext{
 		vm:                    vm,
 		start:                 time.Now(),
@@ -169,8 +189,12 @@ func newVMContext(vm *goja.Runtime, cfg Config) *vmContext {
 		logger:                cfg.Logger,
 		allowFetch:            cfg.AllowFetch,
 		allowJSCredentials:    cfg.AllowJSCredentials,
+		transport:             transport,
+		disableOutboundFetch:  cfg.DisableOutboundFetch,
+		allowOutboundFetch:    cfg.AllowOutboundFetch,
 		maxFetchResponseBytes: cfg.MaxFetchResponseBytes,
 		maxFetchCount:         cfg.MaxFetchCount,
+		maxRequestBodyBytes:   maxReqBytes,
 		maxTimerTicks:         maxTicks,
 		exposeWindow:          cfg.ExposeWindow,
 		disableGlobalCleanup:  cfg.DisableGlobalCleanup,

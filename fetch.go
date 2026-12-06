@@ -7,17 +7,67 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"reflect"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/dop251/goja"
 )
 
 const maxFetchRedirects = 5
+
+var defaultOutboundTransport = newSafeOutboundTransport()
+
+func newSafeOutboundTransport() *http.Transport {
+	var t *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		t = base.Clone()
+	} else {
+		t = &http.Transport{}
+	}
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(network, address string, c syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
+				return fmt.Errorf("pbssr: invalid dial address %q: %w", host, err)
+			}
+			addr = addr.Unmap()
+			if !isPublicAddr(addr) {
+				return fmt.Errorf("pbssr: SSRF protection blocked non-public address %s", addr)
+			}
+			return nil
+		},
+	}
+	t.DialContext = dialer.DialContext
+	return t
+}
+
+func isPublicAddr(addr netip.Addr) bool {
+	if !addr.IsValid() ||
+		addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsInterfaceLocalMulticast() ||
+		addr.IsUnspecified() {
+		return false
+	}
+	return true
+}
 
 type subrequestContextKey struct{}
 
@@ -30,8 +80,73 @@ func IsSubrequest(r *http.Request) bool {
 	return v
 }
 
+var compiledFetchWrapper = goja.MustCompile("pbssr-fetch-wrapper.js", `
+globalThis.fetch = function fetch(input, init) {
+  const sig = (init && init.signal) || (typeof Request !== 'undefined' && input instanceof Request ? input.signal : null);
+  if (sig && sig.aborted) {
+    return Promise.reject(sig.reason !== undefined ? sig.reason : new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  const hasInitBody = init != null && init.body !== undefined && init.body !== null;
+  const isRS = (v) => typeof ReadableStream !== 'undefined' && v instanceof ReadableStream;
+  if (hasInitBody && isRS(init.body)) {
+    return __pbssrDrainStream(init.body).then((bytes) => {
+      const nextInit = Object.assign({}, init, { body: bytes });
+      return __pbssrFetch(input, nextInit);
+    });
+  }
+  if (!hasInitBody && typeof Request !== 'undefined' && input instanceof Request && input._stream) {
+    if (input.bodyUsed) {
+      return Promise.reject(new TypeError('fetch: invalid request body: request body has already been read'));
+    }
+    input._bodyUsed = true;
+    return __pbssrDrainStream(input._stream).then((bytes) => {
+      input._stream = null;
+      input._bytes = bytes;
+      const nextInit = Object.assign({}, init, { body: bytes });
+      return __pbssrFetch(input, nextInit);
+    });
+  }
+  return __pbssrFetch(input, init);
+};
+
+async function __pbssrDrainStream(stream) {
+  const maxBytes = typeof __pbssrMaxRequestBodyBytes === 'number' ? __pbssrMaxRequestBodyBytes : 0;
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined || value === null) continue;
+      let u8;
+      if (value instanceof Uint8Array) u8 = value;
+      else if (value instanceof ArrayBuffer) u8 = new Uint8Array(value);
+      else if (ArrayBuffer.isView(value)) u8 = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      else u8 = new TextEncoder().encode(String(value));
+      total += u8.byteLength;
+      if (maxBytes > 0 && total > maxBytes) {
+        try { await reader.cancel(); } catch (_) {}
+        throw new TypeError('fetch: invalid request body: pbssr: request body too large');
+      }
+      chunks.push(u8);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch (_) {}
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    merged.set(chunks[i], offset);
+    offset += chunks[i].byteLength;
+  }
+  return merged;
+}
+`, false)
+
 func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
-	_ = vm.Set("fetch", func(call goja.FunctionCall) goja.Value {
+	_ = vm.Set("__pbssrMaxRequestBodyBytes", ctx.maxRequestBodyBytes)
+	_ = vm.Set("__pbssrFetch", func(call goja.FunctionCall) goja.Value {
 		promise, resolve, reject := vm.NewPromise()
 
 		rejectTypeErr := func(msg string) goja.Value {
@@ -102,7 +217,7 @@ func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
 			if b := initObj.Get("body"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
 				initHasBody = true
 				var err error
-				bodyBytes, hasBody, err = serializeBody(vm, b, headers, false)
+				bodyBytes, hasBody, err = serializeBody(vm, ctx, b, headers, false)
 				if err != nil {
 					return rejectTypeErr("fetch: invalid request body: " + err.Error())
 				}
@@ -142,13 +257,6 @@ func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
 			sigObj = signal.ToObject(vm)
 		}
 
-		if ctx.handler == nil {
-			return rejectTypeErr("fetch: no HTTP handler configured for SSR")
-		}
-		if !ctx.allowJSCredentials && (headers["Cookie"] != nil || headers["Authorization"] != nil) {
-			return rejectTypeErr("fetch: SSR credentials must come from the host request")
-		}
-
 		base := ctx.location
 		if base == nil {
 			base, _ = url.Parse("http://127.0.0.1/")
@@ -172,16 +280,20 @@ func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
 		}
 
 		params := subrequestParams{
-			handler:      ctx.handler,
-			allowFetch:   ctx.allowFetch,
-			maxRespBytes: ctx.maxFetchResponseBytes,
-			fetchHeaders: headers.Clone(),
-			baseURL:      *base,
-			resolvedURL:  *resolved,
-			method:       method,
-			bodyBytes:    bytes.Clone(bodyBytes),
-			hasBody:      hasBody,
-			redirectMode: redirectMode,
+			handler:              ctx.handler,
+			allowFetch:           ctx.allowFetch,
+			allowJSCredentials:   ctx.allowJSCredentials,
+			transport:            ctx.transport,
+			disableOutboundFetch: ctx.disableOutboundFetch,
+			allowOutboundFetch:   ctx.allowOutboundFetch,
+			maxRespBytes:         ctx.maxFetchResponseBytes,
+			fetchHeaders:       headers.Clone(),
+			baseURL:            *base,
+			resolvedURL:        *resolved,
+			method:             method,
+			bodyBytes:          bytes.Clone(bodyBytes),
+			hasBody:            hasBody,
+			redirectMode:       redirectMode,
 		}
 		if ctx.reqHeaders != nil {
 			params.reqHeaders = ctx.reqHeaders.Clone()
@@ -294,20 +406,27 @@ func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
 
 		return vm.ToValue(promise)
 	})
+	if _, err := vm.RunProgram(compiledFetchWrapper); err != nil {
+		panic(err)
+	}
 }
 
 type subrequestParams struct {
-	handler      http.Handler
-	allowFetch   func(*http.Request) bool
-	maxRespBytes int
-	reqHeaders   http.Header
-	fetchHeaders http.Header
-	baseURL      url.URL
-	resolvedURL  url.URL
-	method       string
-	bodyBytes    []byte
-	hasBody      bool
-	redirectMode string
+	handler              http.Handler
+	allowFetch           func(*http.Request) bool
+	allowJSCredentials   bool
+	transport            http.RoundTripper
+	disableOutboundFetch bool
+	allowOutboundFetch   func(*http.Request) bool
+	maxRespBytes       int
+	reqHeaders         http.Header
+	fetchHeaders       http.Header
+	baseURL            url.URL
+	resolvedURL        url.URL
+	method             string
+	bodyBytes          []byte
+	hasBody            bool
+	redirectMode       string
 }
 
 type subrequestResult struct {
@@ -334,77 +453,139 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 			return subrequestResult{ctxErr: err}
 		}
 
+		if (resolved.Scheme != "http" && resolved.Scheme != "https") || resolved.Host == "" || resolved.User != nil || resolved.Opaque != "" {
+			return subrequestResult{typeErr: "fetch: unsupported or invalid URL: " + resolved.String()}
+		}
+
 		sameOrigin := resolved.Scheme == p.baseURL.Scheme && strings.EqualFold(resolved.Host, p.baseURL.Host)
 		// Modules initialized before a request can retain the Goja location's in-memory origin.
 		inMemoryOrigin := resolved.Scheme == "http" && resolved.Host == "127.0.0.1"
-		if (!sameOrigin && !inMemoryOrigin) || resolved.User != nil || resolved.Opaque != "" {
-			return subrequestResult{typeErr: "fetch: external network requests are disabled during SSR: " + resolved.String()}
-		}
 
-		target := resolved.RequestURI()
-		if target == "" {
-			target = "/"
-		}
 		var bodyReader io.Reader
 		if hasBody {
 			bodyReader = bytes.NewReader(bodyBytes)
 		}
-		req, err := newSubrequest(method, target, bodyReader)
-		if err != nil {
-			return subrequestResult{typeErr: "fetch: invalid subrequest"}
-		}
-		req = req.WithContext(context.WithValue(subCtx, subrequestContextKey{}, true))
-		req.Host = resolved.Host
-		req.URL.Scheme = resolved.Scheme
-		req.URL.Host = resolved.Host
-		for k, vals := range p.reqHeaders {
-			for _, v := range vals {
-				req.Header.Add(k, v)
-			}
-		}
-		for k, vals := range headers {
-			req.Header.Del(k)
-			for _, v := range vals {
-				req.Header.Add(k, v)
-			}
-		}
-		if p.allowFetch != nil && !p.allowFetch(req) {
-			return subrequestResult{typeErr: "fetch: subrequest is not allowed during SSR"}
-		}
 
-		rec := httptest.NewRecorder()
-		if p.maxRespBytes > 0 {
-			limited := &limitedRecorder{ResponseRecorder: rec, remaining: p.maxRespBytes}
-			p.handler.ServeHTTP(limited, req)
-			if limited.exceeded {
+		var statusCode int
+		var respHeaders http.Header
+		var respBody []byte
+
+		if sameOrigin || inMemoryOrigin {
+			if p.handler == nil {
+				return subrequestResult{typeErr: "fetch: no HTTP handler configured for SSR"}
+			}
+			if !p.allowJSCredentials && (headers["Cookie"] != nil || headers["Authorization"] != nil) {
+				return subrequestResult{typeErr: "fetch: SSR credentials must come from the host request"}
+			}
+
+			target := resolved.RequestURI()
+			if target == "" {
+				target = "/"
+			}
+			req, err := newSubrequest(method, target, bodyReader)
+			if err != nil {
+				return subrequestResult{typeErr: "fetch: invalid subrequest"}
+			}
+			req = req.WithContext(context.WithValue(subCtx, subrequestContextKey{}, true))
+			req.Host = resolved.Host
+			req.URL.Scheme = resolved.Scheme
+			req.URL.Host = resolved.Host
+			for k, vals := range p.reqHeaders {
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
+			}
+			for k, vals := range headers {
+				req.Header.Del(k)
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
+			}
+			if p.allowFetch != nil && !p.allowFetch(req) {
+				return subrequestResult{typeErr: "fetch: subrequest is not allowed during SSR"}
+			}
+
+			rec := httptest.NewRecorder()
+			if p.maxRespBytes > 0 {
+				limited := &limitedRecorder{ResponseRecorder: rec, remaining: p.maxRespBytes}
+				p.handler.ServeHTTP(limited, req)
+				if limited.exceeded {
+					return subrequestResult{typeErr: "fetch: SSR subresponse exceeded the buffer limit"}
+				}
+			} else {
+				p.handler.ServeHTTP(rec, req)
+			}
+
+			if err := subCtx.Err(); err != nil {
+				return subrequestResult{ctxErr: err}
+			}
+
+			res := rec.Result()
+			var readErr error
+			respBody, readErr = io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if readErr != nil {
+				return subrequestResult{goErr: readErr}
+			}
+			statusCode = res.StatusCode
+			respHeaders = res.Header
+		} else {
+			if p.disableOutboundFetch {
+				return subrequestResult{typeErr: "fetch: external network requests are disabled during SSR: " + resolved.String()}
+			}
+			req, err := http.NewRequestWithContext(subCtx, method, resolved.String(), bodyReader)
+			if err != nil {
+				return subrequestResult{typeErr: "fetch: invalid outbound request"}
+			}
+			for k, vals := range headers {
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
+			}
+			if p.allowOutboundFetch != nil && !p.allowOutboundFetch(req) {
+				return subrequestResult{typeErr: "fetch: outbound request is not allowed during SSR"}
+			}
+			transport := p.transport
+			if transport == nil {
+				transport = defaultOutboundTransport
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil {
+				if subErr := subCtx.Err(); subErr != nil {
+					return subrequestResult{ctxErr: subErr}
+				}
+				return subrequestResult{typeErr: "fetch: " + err.Error()}
+			}
+			if p.maxRespBytes > 0 {
+				respBody, err = io.ReadAll(io.LimitReader(resp.Body, int64(p.maxRespBytes)+1))
+			} else {
+				respBody, err = io.ReadAll(resp.Body)
+			}
+			_ = resp.Body.Close()
+			if err != nil {
+				if subErr := subCtx.Err(); subErr != nil {
+					return subrequestResult{ctxErr: subErr}
+				}
+				return subrequestResult{goErr: err}
+			}
+			if p.maxRespBytes > 0 && len(respBody) > p.maxRespBytes {
 				return subrequestResult{typeErr: "fetch: SSR subresponse exceeded the buffer limit"}
 			}
-		} else {
-			p.handler.ServeHTTP(rec, req)
+			statusCode = resp.StatusCode
+			respHeaders = resp.Header
 		}
 
-		if err := subCtx.Err(); err != nil {
-			return subrequestResult{ctxErr: err}
-		}
-
-		res := rec.Result()
-		respBody, err := io.ReadAll(res.Body)
-		_ = res.Body.Close()
-		if err != nil {
-			return subrequestResult{goErr: err}
-		}
-
-		loc := res.Header.Get("Location")
-		if isRedirectStatus(res.StatusCode) && loc != "" {
+		loc := respHeaders.Get("Location")
+		if isRedirectStatus(statusCode) && loc != "" {
 			switch p.redirectMode {
 			case "error":
 				return subrequestResult{typeErr: "fetch: unexpected redirect response"}
 			case "manual":
-				res.Header.Del("Set-Cookie")
+				respHeaders.Del("Set-Cookie")
 				return subrequestResult{
-					status:     res.StatusCode,
+					status:     statusCode,
 					finalURL:   resolved.String(),
-					headers:    res.Header,
+					headers:    respHeaders,
 					body:       respBody,
 					redirected: redirects > 0,
 				}
@@ -417,9 +598,14 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 					return subrequestResult{typeErr: "fetch: invalid redirect URL: " + loc}
 				}
 				redirects++
+				prevResolved := resolved
 				resolved = *resolved.ResolveReference(nextRef)
-				if res.StatusCode == http.StatusSeeOther ||
-					((res.StatusCode == http.StatusMovedPermanently || res.StatusCode == http.StatusFound) && method == http.MethodPost) {
+				if resolved.Scheme != prevResolved.Scheme || !strings.EqualFold(resolved.Host, prevResolved.Host) {
+					headers.Del("Authorization")
+					headers.Del("Cookie")
+				}
+				if statusCode == http.StatusSeeOther ||
+					((statusCode == http.StatusMovedPermanently || statusCode == http.StatusFound) && method == http.MethodPost) {
 					method = http.MethodGet
 					bodyBytes = nil
 					hasBody = false
@@ -433,11 +619,11 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 			}
 		}
 
-		res.Header.Del("Set-Cookie")
+		respHeaders.Del("Set-Cookie")
 		return subrequestResult{
-			status:     res.StatusCode,
+			status:     statusCode,
 			finalURL:   resolved.String(),
-			headers:    res.Header,
+			headers:    respHeaders,
 			body:       respBody,
 			redirected: redirects > 0,
 		}
@@ -453,53 +639,121 @@ func isRedirectStatus(code int) bool {
 }
 
 func extractRequestBody(vm *goja.Runtime, ctx *vmContext, reqObj *goja.Object, headers http.Header) ([]byte, bool, error) {
+	if used := reqObj.Get("bodyUsed"); used != nil && used.ToBoolean() {
+		return nil, false, errors.New("request body has already been read")
+	}
 	if fd := reqObj.Get("_formData"); fd != nil && !goja.IsUndefined(fd) && !goja.IsNull(fd) {
-		return serializeBody(vm, fd, headers, true)
+		_ = reqObj.Set("bodyUsed", true)
+		return serializeBody(vm, ctx, fd, headers, true)
 	}
 	if b := reqObj.Get("_bytes"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
 		raw, err := extractBytes(vm, b)
 		if err != nil {
 			return nil, false, err
 		}
+		_ = reqObj.Set("bodyUsed", true)
 		return bytes.Clone(raw), true, nil
 	}
 	if txt := reqObj.Get("_bodyText"); txt != nil && !goja.IsUndefined(txt) && !goja.IsNull(txt) {
+		_ = reqObj.Set("bodyUsed", true)
 		return []byte(txt.String()), true, nil
 	}
 	if stream := reqObj.Get("_stream"); stream != nil && !goja.IsUndefined(stream) && !goja.IsNull(stream) {
-		if readFn, ok := goja.AssertFunction(reqObj.Get("_readBytes")); ok {
-			val, err := readFn(reqObj)
-			if err != nil {
-				return nil, false, err
-			}
-			if val != nil && val.ExportType() == reflect.TypeFor[*goja.Promise]() {
-				p := val.Export().(*goja.Promise)
-				if p.State() == goja.PromiseStatePending && ctx != nil && len(ctx.zeroTimers) > 0 {
-					if err := ctx.drainZeroTimers(func() bool {
-						return p.State() != goja.PromiseStatePending
-					}); err != nil {
-						return nil, false, err
-					}
-				}
-				switch p.State() {
-				case goja.PromiseStateFulfilled:
-					raw, err := extractBytes(vm, p.Result())
-					if err != nil {
-						return nil, false, err
-					}
-					return bytes.Clone(raw), true, nil
-				case goja.PromiseStateRejected:
-					return nil, false, errors.New(formatJSValue(p.Result()))
-				default:
-					return nil, false, errors.New("request body stream did not settle synchronously")
-				}
-			}
+		streamObj, ok := stream.(*goja.Object)
+		if !ok {
+			return nil, false, errors.New("request body stream is not an object")
 		}
+		_ = reqObj.Set("bodyUsed", true)
+		raw, err := drainReadableStream(vm, ctx, streamObj)
+		if err != nil {
+			return nil, false, err
+		}
+		return raw, true, nil
 	}
 	return nil, false, nil
 }
 
-func serializeBody(vm *goja.Runtime, body goja.Value, headers http.Header, fromRequest bool) ([]byte, bool, error) {
+func drainReadableStream(vm *goja.Runtime, ctx *vmContext, streamObj *goja.Object) ([]byte, error) {
+	getReaderFn, ok := goja.AssertFunction(streamObj.Get("getReader"))
+	if !ok {
+		return nil, errors.New("ReadableStream.getReader is not a function")
+	}
+	readerVal, err := getReaderFn(streamObj)
+	if err != nil {
+		return nil, err
+	}
+	readerObj, ok := readerVal.(*goja.Object)
+	if !ok {
+		return nil, errors.New("ReadableStream.getReader did not return an object")
+	}
+	defer func() {
+		if relFn, ok := goja.AssertFunction(readerObj.Get("releaseLock")); ok {
+			_, _ = relFn(readerObj)
+		}
+	}()
+
+	readFn, ok := goja.AssertFunction(readerObj.Get("read"))
+	if !ok {
+		return nil, errors.New("ReadableStreamDefaultReader.read is not a function")
+	}
+	cancelStream := func() {
+		if cancelFn, ok := goja.AssertFunction(readerObj.Get("cancel")); ok {
+			_, _ = cancelFn(readerObj)
+		}
+	}
+
+	var maxBytes int64
+	if ctx != nil {
+		maxBytes = ctx.maxRequestBodyBytes
+	}
+
+	var buf []byte
+	for {
+		val, err := readFn(readerObj)
+		if err != nil {
+			return nil, err
+		}
+		if val == nil || val.ExportType() != reflect.TypeFor[*goja.Promise]() {
+			return nil, errors.New("ReadableStreamDefaultReader.read did not return a Promise")
+		}
+		p := val.Export().(*goja.Promise)
+		if p.State() == goja.PromiseStatePending && ctx != nil && len(ctx.zeroTimers) > 0 {
+			if err := ctx.drainZeroTimers(func() bool {
+				return p.State() != goja.PromiseStatePending
+			}); err != nil {
+				cancelStream()
+				return nil, err
+			}
+		}
+		switch p.State() {
+		case goja.PromiseStateFulfilled:
+			resObj := p.Result().ToObject(vm)
+			if doneVal := resObj.Get("done"); doneVal != nil && doneVal.ToBoolean() {
+				return buf, nil
+			}
+			chunkVal := resObj.Get("value")
+			if chunkVal == nil || goja.IsUndefined(chunkVal) || goja.IsNull(chunkVal) {
+				continue
+			}
+			chunk, err := extractBytes(vm, chunkVal)
+			if err != nil {
+				chunk = []byte(chunkVal.String())
+			}
+			if maxBytes > 0 && int64(len(buf))+int64(len(chunk)) > maxBytes {
+				cancelStream()
+				return nil, ErrRequestBodyTooLarge
+			}
+			buf = append(buf, chunk...)
+		case goja.PromiseStateRejected:
+			return nil, errors.New(formatJSValue(p.Result()))
+		default:
+			cancelStream()
+			return nil, errors.New("request body stream did not settle synchronously")
+		}
+	}
+}
+
+func serializeBody(vm *goja.Runtime, ctx *vmContext, body goja.Value, headers http.Header, fromRequest bool) ([]byte, bool, error) {
 	if body == nil || goja.IsUndefined(body) || goja.IsNull(body) {
 		return nil, false, nil
 	}
@@ -507,6 +761,13 @@ func serializeBody(vm *goja.Runtime, body goja.Value, headers http.Header, fromR
 		return bytes.Clone(raw), true, nil
 	}
 	if obj, ok := body.(*goja.Object); ok {
+		if isReadableStream(vm, obj) {
+			raw, err := drainReadableStream(vm, ctx, obj)
+			if err != nil {
+				return nil, false, err
+			}
+			return raw, true, nil
+		}
 		if b := obj.Get("_bytes"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
 			if raw, err := extractBytes(vm, b); err == nil {
 				if headers.Get("Content-Type") == "" {
@@ -540,11 +801,19 @@ func serializeBody(vm *goja.Runtime, body goja.Value, headers http.Header, fromR
 	return []byte(body.String()), true, nil
 }
 
+func isReadableStream(vm *goja.Runtime, obj *goja.Object) bool {
+	return hasPrototype(vm, obj, "ReadableStream")
+}
+
 func isURLSearchParams(vm *goja.Runtime, obj *goja.Object) bool {
 	if p := obj.Get("_pbssrParams"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
 		return true
 	}
-	ctorVal := vm.Get("URLSearchParams")
+	return hasPrototype(vm, obj, "URLSearchParams")
+}
+
+func hasPrototype(vm *goja.Runtime, obj *goja.Object, ctorName string) bool {
+	ctorVal := vm.Get(ctorName)
 	if ctorVal == nil || goja.IsUndefined(ctorVal) || goja.IsNull(ctorVal) {
 		return false
 	}

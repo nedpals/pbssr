@@ -478,6 +478,7 @@ if (typeof ReadableStream === 'undefined') {
       const hwm = strategy && strategy.highWaterMark !== undefined ? Number(strategy.highWaterMark) : 1;
       this._source = src;
       this._state = 'readable';
+      this._disturbed = false;
       this._queue = [];
       this._readRequests = [];
       this._reader = null;
@@ -561,6 +562,7 @@ if (typeof ReadableStream === 'undefined') {
       });
     }
     _read() {
+      this._disturbed = true;
       if (this._queue.length > 0) {
         const chunk = this._queue.shift();
         if (this._queue.length === 0 && this._closeRequested) {
@@ -582,6 +584,7 @@ if (typeof ReadableStream === 'undefined') {
       });
     }
     _cancel(reason) {
+      this._disturbed = true;
       if (this._state === 'closed') return Promise.resolve(undefined);
       if (this._state === 'errored') return Promise.reject(this._storedError);
       this._queue = [];
@@ -674,26 +677,98 @@ if (typeof ReadableStream === 'undefined') {
       this.pipeTo(transform.writable).catch(() => {});
       return transform.readable;
     }
-    [Symbol.asyncIterator]() {
+    values(options = {}) {
+      const preventCancel = Boolean(options && options.preventCancel);
       const reader = this.getReader();
+      let finished = false;
+      const cleanup = () => {
+        if (!finished) {
+          finished = true;
+          try { reader.releaseLock(); } catch (_) {}
+        }
+      };
       return {
         next() {
+          if (finished) return Promise.resolve({ value: undefined, done: true });
           return reader.read().then((res) => {
-            if (res.done) reader.releaseLock();
+            if (res.done) cleanup();
             return res;
           }, (err) => {
-            reader.releaseLock();
+            cleanup();
             throw err;
           });
         },
-        return() {
-          return reader.cancel().then(() => {
-            reader.releaseLock();
-            return { value: undefined, done: true };
+        return(value) {
+          if (finished) return Promise.resolve({ value, done: true });
+          if (preventCancel) {
+            cleanup();
+            return Promise.resolve({ value, done: true });
+          }
+          return reader.cancel(value).then(() => {
+            cleanup();
+            return { value, done: true };
+          }, (err) => {
+            cleanup();
+            throw err;
           });
         },
         [Symbol.asyncIterator]() { return this; },
       };
+    }
+    [Symbol.asyncIterator]() {
+      return this.values();
+    }
+    static from(asyncIterable) {
+      if (asyncIterable === null || asyncIterable === undefined ||
+          (typeof asyncIterable !== 'object' && typeof asyncIterable !== 'function')) {
+        throw new TypeError('ReadableStream.from requires an iterable or async iterable');
+      }
+      let iteratorMethod = asyncIterable[Symbol.asyncIterator];
+      let iterator;
+      if (typeof iteratorMethod === 'function') {
+        iterator = iteratorMethod.call(asyncIterable);
+      } else {
+        iteratorMethod = asyncIterable[Symbol.iterator];
+        if (typeof iteratorMethod !== 'function') {
+          throw new TypeError('ReadableStream.from requires an iterable or async iterable');
+        }
+        const syncIter = iteratorMethod.call(asyncIterable);
+        iterator = {
+          next() {
+            try {
+              return Promise.resolve(syncIter.next());
+            } catch (e) {
+              return Promise.reject(e);
+            }
+          },
+          return(v) {
+            try {
+              if (typeof syncIter.return === 'function') {
+                return Promise.resolve(syncIter.return(v));
+              }
+              return Promise.resolve({ value: v, done: true });
+            } catch (e) {
+              return Promise.reject(e);
+            }
+          },
+        };
+      }
+      return new ReadableStream({
+        pull(controller) {
+          return Promise.resolve(iterator.next()).then((res) => {
+            if (res && res.done) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(res ? res.value : undefined);
+          });
+        },
+        cancel(reason) {
+          if (typeof iterator.return === 'function') {
+            return Promise.resolve(iterator.return(reason)).then(() => undefined);
+          }
+        },
+      });
     }
   }
 
@@ -854,6 +929,82 @@ if (typeof ReadableStream === 'undefined') {
   globalThis.ReadableStream = ReadableStream;
   globalThis.WritableStream = WritableStream;
   globalThis.TransformStream = TransformStream;
+}
+
+if (typeof TextEncoderStream === 'undefined') {
+  class TextEncoderStream {
+    constructor() {
+      const encoder = new TextEncoder();
+      let pendingHighSurrogate = '';
+      const ts = new TransformStream({
+        transform(chunk, controller) {
+          const str = String(chunk);
+          if (str.length === 0) return;
+          let input = pendingHighSurrogate + str;
+          pendingHighSurrogate = '';
+          const last = input.charCodeAt(input.length - 1);
+          if (last >= 0xD800 && last <= 0xDBFF) {
+            pendingHighSurrogate = input.slice(-1);
+            input = input.slice(0, -1);
+          }
+          if (input.length > 0) {
+            const encoded = encoder.encode(input);
+            if (encoded.byteLength > 0) {
+              controller.enqueue(encoded);
+            }
+          }
+        },
+        flush(controller) {
+          if (pendingHighSurrogate !== '') {
+            pendingHighSurrogate = '';
+            controller.enqueue(new Uint8Array([0xEF, 0xBF, 0xBD]));
+          }
+        },
+      });
+      this._encoding = 'utf-8';
+      this._readable = ts.readable;
+      this._writable = ts.writable;
+    }
+    get encoding() { return this._encoding; }
+    get readable() { return this._readable; }
+    get writable() { return this._writable; }
+  }
+  globalThis.TextEncoderStream = TextEncoderStream;
+}
+
+if (typeof TextDecoderStream === 'undefined') {
+  class TextDecoderStream {
+    constructor(label = 'utf-8', options = {}) {
+      const decoder = new TextDecoder(label, options);
+      this._decoder = decoder;
+      const ts = new TransformStream({
+        transform(chunk, controller) {
+          if (chunk === undefined || chunk === null ||
+              (!(chunk instanceof ArrayBuffer) && !ArrayBuffer.isView(chunk))) {
+            throw new TypeError('TextDecoderStream: chunk must be an ArrayBuffer or ArrayBufferView');
+          }
+          const text = decoder.decode(chunk, { stream: true });
+          if (text.length > 0) {
+            controller.enqueue(text);
+          }
+        },
+        flush(controller) {
+          const text = decoder.decode();
+          if (text.length > 0) {
+            controller.enqueue(text);
+          }
+        },
+      });
+      this._readable = ts.readable;
+      this._writable = ts.writable;
+    }
+    get encoding() { return this._decoder.encoding; }
+    get fatal() { return this._decoder.fatal; }
+    get ignoreBOM() { return this._decoder.ignoreBOM; }
+    get readable() { return this._readable; }
+    get writable() { return this._writable; }
+  }
+  globalThis.TextDecoderStream = TextDecoderStream;
 }
 
 if (typeof Blob === 'undefined') {
@@ -1045,7 +1196,8 @@ if (typeof FormData === 'undefined') {
         this.method = String(opts.method !== undefined ? opts.method : (previous ? previous.method : 'GET')).toUpperCase();
         this.headers = new Headers(opts.headers !== undefined ? opts.headers : (previous ? previous.headers : undefined));
         this.signal = opts.signal !== undefined ? opts.signal : (previous ? previous.signal : new AbortController().signal);
-        this.bodyUsed = false;
+        this.redirect = opts.redirect !== undefined ? String(opts.redirect) : (previous ? previous.redirect : 'follow');
+        this._bodyUsed = false;
 
         const hasInitBody = opts.body !== undefined && opts.body !== null;
         if (hasInitBody && (this.method === 'GET' || this.method === 'HEAD')) {
@@ -1075,6 +1227,12 @@ if (typeof FormData === 'undefined') {
           this._stream = null;
           this._formData = null;
         }
+      }
+      get bodyUsed() {
+        return this._bodyUsed || Boolean(this._stream && this._stream._disturbed);
+      }
+      set bodyUsed(v) {
+        this._bodyUsed = Boolean(v);
       }
       get body() {
         if (this._stream) return this._stream;
@@ -1161,13 +1319,19 @@ if (typeof FormData === 'undefined') {
         this.type = 'default';
         this.url = '';
         this.redirected = false;
-        this.bodyUsed = false;
+        this._bodyUsed = false;
 
         const parsed = initBody(body, this.headers);
         this._body = parsed.text;
         this._bytes = parsed.bytes;
         this._stream = parsed.stream;
         this._formData = parsed.formData;
+      }
+      get bodyUsed() {
+        return this._bodyUsed || Boolean(this._stream && this._stream._disturbed);
+      }
+      set bodyUsed(v) {
+        this._bodyUsed = Boolean(v);
       }
       get body() {
         if (this._stream) return this._stream;
