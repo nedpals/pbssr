@@ -825,6 +825,8 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 		BundlePath:      "dist/react-string.cjs",
 		Handler:         newReactStringHandler(),
 		PoolSize:        poolSize,
+		MaxConcurrent:   poolSize,
+		AcquireTimeout:  5 * time.Second,
 		MaxRendersPerVM: 50,
 	})
 	defer r.Close()

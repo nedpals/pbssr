@@ -278,8 +278,9 @@ globalThis.__PB_SSR__ = {
 	})
 
 	r := New(Config{
-		BundlePath: bundle,
-		Handler:    mux,
+		BundlePath:    bundle,
+		Handler:       mux,
+		MaxConcurrent: 8,
 	})
 	defer r.Close()
 

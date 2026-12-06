@@ -96,7 +96,11 @@ func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 }
 
 // DefaultCacheableResponse caches 200, 301, 308, and 404 responses that do not
-// set cookies, require revalidation, specify no-store/private, or carry Vary: *.
+// set cookies, require revalidation, specify no-store/private, or carry Vary
+// headers outside the safe set (Accept-Encoding, Cookie, Authorization).
+// DefaultCacheKey already bypasses requests with Cookie or Authorization and
+// does not vary on other request headers, so any other Vary token is rejected
+// to prevent cross-variant cache poisoning.
 func DefaultCacheableResponse(res *http.Response) bool {
 	if res == nil {
 		return false
@@ -113,8 +117,14 @@ func DefaultCacheableResponse(res *http.Response) bool {
 		return false
 	}
 	for _, value := range res.Header.Values("Vary") {
-		for _, field := range strings.Split(value, ",") {
-			if strings.TrimSpace(field) == "*" {
+		for _, rawField := range strings.Split(value, ",") {
+			field := strings.TrimSpace(rawField)
+			if field == "" {
+				continue
+			}
+			if !strings.EqualFold(field, "Accept-Encoding") &&
+				!strings.EqualFold(field, "Cookie") &&
+				!strings.EqualFold(field, "Authorization") {
 				return false
 			}
 		}

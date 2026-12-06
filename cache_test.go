@@ -749,3 +749,32 @@ func TestDefaultCachePolicyRejectsRevalidationAndWildcardVary(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultCacheableResponseVaryPolicy(t *testing.T) {
+	cases := []struct {
+		name      string
+		vary      []string
+		cacheable bool
+	}{
+		{name: "accept-encoding", vary: []string{"Accept-Encoding"}, cacheable: true},
+		{name: "cookie", vary: []string{"Cookie"}, cacheable: true},
+		{name: "authorization-lowercase", vary: []string{"authorization"}, cacheable: true},
+		{name: "accept-encoding-and-cookie", vary: []string{"Accept-Encoding, Cookie"}, cacheable: true},
+		{name: "accept-language", vary: []string{"Accept-Language"}, cacheable: false},
+		{name: "origin", vary: []string{"Origin"}, cacheable: false},
+		{name: "accept-encoding-and-accept-language", vary: []string{"Accept-Encoding, Accept-Language"}, cacheable: false},
+		{name: "wildcard", vary: []string{"*"}, cacheable: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hdr := http.Header{}
+			for _, v := range tc.vary {
+				hdr.Add("Vary", v)
+			}
+			got := DefaultCacheableResponse(&http.Response{StatusCode: http.StatusOK, Header: hdr})
+			if got != tc.cacheable {
+				t.Fatalf("DefaultCacheableResponse(Vary=%v) = %v, want %v", tc.vary, got, tc.cacheable)
+			}
+		})
+	}
+}
