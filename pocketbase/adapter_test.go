@@ -120,8 +120,10 @@ globalThis.__PB_SSR__ = {
 		})
 		e.Router.GET("/ssr", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Origin: "https://example.com",
-			Context: func(re *core.RequestEvent) (any, error) {
-				return map[string]string{"tag": "pb-onserve"}, nil
+			Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
+				return pbssr.FetchOptions{
+					Context: map[string]string{"tag": "pb-onserve"},
+				}, nil
 			},
 		}))
 		e.Router.HEAD("/head-only", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
@@ -391,14 +393,6 @@ globalThis.__PB_SSR__ = {
         "X-Origin": u.origin
       }
     });
-  },
-  render(input) {
-    return {
-      status: 201,
-      headHtml: "<title>Hook</title>",
-      html: "<p>" + input.url + "</p>",
-      dehydratedState: { ok: true, tag: "<script>" }
-    };
   }
 };
 `
@@ -434,14 +428,8 @@ routerAdd("GET", "/hook-ssr", (e) => {
   });
 });
 
-routerAdd("GET", "/hook-render", (e) => {
-  const res = $ssr.render({ url: "/hello" });
+routerAdd("GET", "/hook-meta", (e) => {
   return e.json(200, {
-    status: res.status,
-    headHtml: res.headHtml,
-    html: res.html,
-    dehydratedState: res.dehydratedState,
-    safeDehydratedJson: res.safeDehydratedJson,
     isSub: $ssr.isSubrequest(e),
     stats: $ssr.stats()
   });
@@ -494,35 +482,24 @@ routerAdd("GET", "/hook-stream", (e) => {
 		t.Fatalf("X-Origin = %q, want https://example.com", rec.Header().Get("X-Origin"))
 	}
 
-	// 2. Test $ssr.render, $ssr.isSubrequest, and $ssr.stats via pb_hooks.
-	renderRec := httptest.NewRecorder()
-	mux.ServeHTTP(renderRec, httptest.NewRequest(http.MethodGet, "/hook-render", nil))
-	if renderRec.Code != http.StatusOK {
-		t.Fatalf("GET /hook-render status = %d, want 200 (body: %s)", renderRec.Code, renderRec.Body.String())
+	// 2. Test $ssr.isSubrequest and $ssr.stats via pb_hooks.
+	metaRec := httptest.NewRecorder()
+	mux.ServeHTTP(metaRec, httptest.NewRequest(http.MethodGet, "/hook-meta", nil))
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("GET /hook-meta status = %d, want 200 (body: %s)", metaRec.Code, metaRec.Body.String())
 	}
 	var payload struct {
-		Status             int            `json:"status"`
-		HeadHTML           string         `json:"headHtml"`
-		HTML               string         `json:"html"`
-		DehydratedState    map[string]any `json:"dehydratedState"`
-		SafeDehydratedJson string         `json:"safeDehydratedJson"`
-		IsSub              bool           `json:"isSub"`
-		Stats              map[string]any `json:"stats"`
+		IsSub bool           `json:"isSub"`
+		Stats map[string]any `json:"stats"`
 	}
-	if err := json.Unmarshal(renderRec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal /hook-render: %v", err)
-	}
-	if payload.Status != 201 || payload.HeadHTML != "<title>Hook</title>" || payload.HTML != "<p>/hello</p>" {
-		t.Fatalf("unexpected render payload: %+v", payload)
+	if err := json.Unmarshal(metaRec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal /hook-meta: %v", err)
 	}
 	if payload.IsSub {
 		t.Fatalf("expected isSub=false for top-level request")
 	}
-	if !strings.Contains(payload.SafeDehydratedJson, `\u003cscript\u003e`) {
-		t.Fatalf("expected escaped script tag in safeDehydratedJson, got %q", payload.SafeDehydratedJson)
-	}
-	if total, ok := payload.Stats["totalRenders"].(float64); !ok || total < 2 {
-		t.Fatalf("expected totalRenders >= 2, got %#v", payload.Stats)
+	if total, ok := payload.Stats["totalRenders"].(float64); !ok || total < 1 {
+		t.Fatalf("expected totalRenders >= 1, got %#v", payload.Stats)
 	}
 
 	// 3. Test $ssr.fetch throws a catchable JS error on failure.
@@ -840,7 +817,9 @@ globalThis.__PB_SSR__ = {
 
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		e.Router.GET("/state", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
-			FreshVMFunc: pbadapter.FreshOnAuth,
+			Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
+				return pbssr.FetchOptions{FreshVM: pbadapter.FreshOnAuth(re)}, nil
+			},
 		})).BindFunc(func(re *core.RequestEvent) error {
 			if re.Request.Header.Get("X-Test-Auth") == "1" {
 				re.Auth = authRecord

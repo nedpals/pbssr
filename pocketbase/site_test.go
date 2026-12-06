@@ -3,6 +3,7 @@ package pocketbase_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/nedpals/playground/pbssr"
 	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
@@ -96,12 +98,13 @@ func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
 	if res := get("/index.html"); res.Code != 200 || strings.Contains(res.Body.String(), "posts=") || res.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatalf("bare shell: %d %s", res.Code, res.Body)
 	}
+	// Default AllowMethods rejects non-GET/HEAD requests.
 	w := httptest.NewRecorder()
 	formRequest := httptest.NewRequest("POST", "/submit", strings.NewReader("name=one"))
 	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	mux.ServeHTTP(w, formRequest)
-	if w.Code != 303 || w.Header().Get("Location") != "/?saved=one" {
-		t.Fatalf("action: %d %v", w.Code, w.Header())
+	if w.Code != 405 {
+		t.Fatalf("default POST /submit: %d %s, want 405", w.Code, w.Body.String())
 	}
 }
 
@@ -172,7 +175,7 @@ func TestSiteDevelopmentReloadsTemplateAndBundleWithoutCaching(t *testing.T) {
 	if body := fetch(); !strings.Contains(body, "Updated template") {
 		t.Fatalf("template not reloaded: %s", body)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__={fetch(req,ctx){return new Response(ctx.template+'updated bundle')}};`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__={fetch(req,ctx){return new Response(ctx.template+'updated bundle',{headers:{'content-type':'text/html'}})}};`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if body := fetch(); !strings.Contains(body, "updated bundle") {
@@ -223,10 +226,10 @@ func TestSiteUsesBuildDescriptorWithoutDuplicatingBuildPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "page.html"), []byte("<main>custom template</main>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "compiled", "app.cjs"), []byte(`globalThis.CustomApp=(request,ctx)=>new Response(ctx.template);`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "compiled", "app.cjs"), []byte(`globalThis.CustomApp=(request,ctx)=>new Response(ctx.template,{headers:{'content-type':'text/html'}});`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := pbssr.BuildManifest{Version: 1, Entry: "compiled/app.cjs", GlobalName: "CustomApp", Template: "page.html", Base: "/"}
+	manifest := pbssr.BuildManifest{Version: 1, Entry: "compiled/app.cjs", GlobalName: "CustomApp", Template: "page.html"}
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +262,7 @@ func TestSiteCanEmbedAnEntireFrontendBuild(t *testing.T) {
 	files := fstest.MapFS{
 		"index.html":            {Data: []byte("<main>embedded frontend</main>")},
 		"assets/app.js":         {Data: []byte("console.log('embedded')")},
-		"compiled/app.cjs":      {Data: []byte(`globalThis.Embedded=(req,ctx)=>new Response(ctx.template);`)},
+		"compiled/app.cjs":      {Data: []byte(`globalThis.Embedded=(req,ctx)=>new Response(ctx.template,{headers:{'content-type':'text/html'}});`)},
 		pbssr.BuildManifestPath: {Data: []byte(`{"version":1,"entry":"compiled/app.cjs","template":"index.html","globalName":"Embedded","base":"/"}`)},
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
@@ -315,5 +318,373 @@ func TestSiteServesFrontendBuiltFallbackSeparatelyFromTemplate(t *testing.T) {
 		if tc.status == 200 && response.Header().Get("Cache-Control") != "no-cache" {
 			t.Errorf("index cache header = %s", response.Header().Get("Cache-Control"))
 		}
+	}
+}
+
+func TestSiteServePageComposableHelper(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	usersCol, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authRecord := core.NewRecord(usersCol)
+	authRecord.SetEmail("embed@example.com")
+	authRecord.SetPassword("password123")
+	if err := app.Save(authRecord); err != nil {
+		t.Fatal(err)
+	}
+
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html><body>shell</body></html>")},
+		"server/entry-server.cjs": {Data: []byte(`
+let vmCounter = 0;
+globalThis.__PB_SSR__ = {
+  fetch(req, ctx) {
+    vmCounter += 1;
+    const p = new URL(req.url).pathname;
+    if (p === "/err") {
+      throw new Error("boom");
+    }
+    if (p === "/500") {
+      return new Response("bad", { status: 500, headers: { "Content-Type": "text/html" } });
+    }
+    if (p === "/json") {
+      return new Response('{"ok":true}', { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("tpl=" + ctx.template + "|extra=" + (ctx.extra || "") + "|vm=" + vmCounter, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "public, max-age=60",
+        "Vary": "Accept-Encoding"
+      }
+    });
+  }
+};
+`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		PublicFS: files,
+		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
+		Renderer: pbssr.Config{
+			PoolSize: 1,
+		},
+		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
+			switch re.Request.URL.Path {
+			case "/nil-ctx":
+				return site.ServePage(re, pbssr.FetchOptions{})
+			case "/map-ctx":
+				return site.ServePage(re, pbssr.FetchOptions{
+					Context: map[string]any{"extra": "ok"},
+				})
+			case "/custom-tpl":
+				return site.ServePage(re, pbssr.FetchOptions{
+					Context: map[string]any{"template": "CUSTOM"},
+				})
+			case "/preserve-headers":
+				re.Response.Header().Set("Cache-Control", "no-store")
+				re.Response.Header().Add("Vary", "Cookie")
+				return site.ServePage(re, pbssr.FetchOptions{})
+			case "/embed-authed":
+				re.Auth = authRecord
+				// Explicit FreshVM: false must be respected even when re.Auth != nil.
+				return site.ServePage(re, pbssr.FetchOptions{FreshVM: false})
+			default:
+				return site.ServePage(re, pbssr.FetchOptions{})
+			}
+		},
+	})
+
+	mux := buildTestMux(t, app)
+
+	// 1. Nil context injects template.
+	req := httptest.NewRequest("GET", "/nil-ctx", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "tpl=<html><body>shell</body></html>") {
+		t.Fatalf("/nil-ctx: %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. map[string]any context clones & injects template.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/map-ctx", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "tpl=<html><body>shell</body></html>|extra=ok") {
+		t.Fatalf("/map-ctx: %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. Existing template key in map[string]any is not overwritten.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/custom-tpl", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "tpl=CUSTOM|") {
+		t.Fatalf("/custom-tpl: %d %s", w.Code, w.Body.String())
+	}
+
+	// 4. Error, 5xx, and non-HTML 2xx fall back to ServeShell(re, 200).
+	for _, p := range []string{"/err", "/500", "/json"} {
+		w = httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", p, nil))
+		if w.Code != 200 || w.Body.String() != "<html><body>shell</body></html>" {
+			t.Fatalf("fallback %s: %d %s", p, w.Code, w.Body.String())
+		}
+		if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("fallback %s Cache-Control = %q, want no-store", p, cc)
+		}
+	}
+
+	// 5. Pre-set Cache-Control and Vary headers are preserved.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/preserve-headers", nil))
+	if w.Code != 200 {
+		t.Fatalf("/preserve-headers: %d", w.Code)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control clobbered: %q, want no-store", cc)
+	}
+	if vary := strings.Join(w.Header().Values("Vary"), ", "); !strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Accept-Encoding") {
+		t.Fatalf("Vary = %q, want Cookie and Accept-Encoding", vary)
+	}
+
+	// 6. Explicit FreshVM: false is respected even when re.Auth != nil (reuses pooled VM and cache).
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/embed-authed", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "|vm=") || strings.HasSuffix(w.Body.String(), "|vm=1") {
+		t.Fatalf("/embed-authed #1 (expected pooled VM reuse): %d %s", w.Code, w.Body.String())
+	}
+	firstEmbedBody := w.Body.String()
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/embed-authed", nil))
+	if w.Code != 200 || w.Body.String() != firstEmbedBody {
+		t.Fatalf("/embed-authed #2 (expected cached response %q): %d %s", firstEmbedBody, w.Code, w.Body.String())
+	}
+}
+
+func TestSiteServePageGETCacheNotBrokenByContentType(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	var siteRef *pbadapter.Site
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html>shell</html>")},
+		"server/entry-server.cjs": {Data: []byte(`
+globalThis.__PB_SSR__ = {
+  fetch() {
+    return new Response("<div>cached-page</div>", {
+      headers: { "Content-Type": "text/html" }
+    });
+  }
+};
+`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		PublicFS: files,
+		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
+		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
+			siteRef = site
+			return site.ServePage(re, pbssr.FetchOptions{})
+		},
+	})
+
+	mux := buildTestMux(t, app)
+
+	for _, ct := range []string{"application/json", "text/plain", "multipart/form-data"} {
+		req := httptest.NewRequest("GET", "/page", nil)
+		req.Header.Set("Content-Type", ct)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != 200 || w.Body.String() != "<div>cached-page</div>" {
+			t.Fatalf("GET /page (%s): %d %s", ct, w.Code, w.Body.String())
+		}
+	}
+
+	if got := siteRef.Renderer().Stats().TotalRenders; got != 1 {
+		t.Fatalf("TotalRenders = %d, want 1 (GET Content-Type must not bust cache)", got)
+	}
+}
+
+func TestSiteDirectoryNameCollisionRoutesToSSR(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html>shell</html>")},
+		"r/info.txt": {Data: []byte("static file inside r")},
+		"server/entry-server.cjs": {Data: []byte(`
+globalThis.__PB_SSR__ = {
+  fetch(req) {
+    return new Response("ssr:" + new URL(req.url).pathname, {
+      headers: { "Content-Type": "text/html" }
+    });
+  }
+};
+`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
+	mux := buildTestMux(t, app)
+
+	// Directory path "/r" must route to SSR, not static 404.
+	req := httptest.NewRequest("GET", "/r", nil)
+	req.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != 200 || w.Body.String() != "ssr:/r" {
+		t.Fatalf("GET /r: %d %s", w.Code, w.Body.String())
+	}
+
+	// Actual static file "/r/info.txt" still serves statically.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/r/info.txt", nil))
+	if w.Code != 200 || w.Body.String() != "static file inside r" {
+		t.Fatalf("GET /r/info.txt: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSiteAllowMethods(t *testing.T) {
+	t.Run("default rejects non-GET/HEAD", func(t *testing.T) {
+		app, err := tests.NewTestApp()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer app.Cleanup()
+
+		pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: writeSite(t)})
+		mux := buildTestMux(t, app)
+
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(method, "/submit", nil))
+			if w.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("%s /submit: %d %s, want 405", method, w.Code, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("AllowMethods permits POST", func(t *testing.T) {
+		app, err := tests.NewTestApp()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer app.Cleanup()
+
+		pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+			PublicDir:    writeSite(t),
+			AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
+		})
+		mux := buildTestMux(t, app)
+
+		formRequest := httptest.NewRequest("POST", "/submit", strings.NewReader("name=one"))
+		formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, formRequest)
+		if w.Code != 303 || w.Header().Get("Location") != "/?saved=one" {
+			t.Fatalf("POST /submit with AllowMethods: %d %v", w.Code, w.Header())
+		}
+	})
+}
+
+func TestSiteDefaultOriginFromAppURL(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	app.Settings().Meta.AppURL = "https://myplace.example.com/subpath"
+
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html>shell</html>")},
+		"server/entry-server.cjs": {Data: []byte(`
+globalThis.__PB_SSR__ = {
+  fetch(req) {
+    return new Response("origin=" + new URL(req.url).origin, {
+      headers: { "Content-Type": "text/html" }
+    });
+  }
+};
+`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
+	mux := buildTestMux(t, app)
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 200 || w.Body.String() != "origin=https://myplace.example.com" {
+		t.Fatalf("GET /: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSiteDefaultLoggerForwardsToAppLogger(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html>shell</html>")},
+		"server/entry-server.cjs": {Data: []byte(`
+globalThis.__PB_SSR__ = {
+  fetch() {
+    console.warn("pbssr-warn-test");
+    console.error("pbssr-error-test");
+    return new Response("<div>logged</div>", {
+      headers: { "Content-Type": "text/html" }
+    });
+  }
+};
+`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
+	mux := buildTestMux(t, app)
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 200 || w.Body.String() != "<div>logged</div>" {
+		t.Fatalf("GET /: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSitePublicFSInDevModeUsesFixedBundle(t *testing.T) {
+	app, err := tests.NewTestAppWithConfig(core.BaseAppConfig{IsDev: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+
+	files := fstest.MapFS{
+		"index.html": {Data: []byte("<html>embedded-dev</html>")},
+		"server/entry-server.cjs": {Data: []byte(`
+globalThis.__PB_SSR__ = {
+  fetch(req, ctx) {
+    return new Response(ctx.template + "|dev-embedded", {
+      headers: { "Content-Type": "text/html" }
+    });
+  }
+};
+`)},
+	}
+
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
+	mux := buildTestMux(t, app)
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 200 || w.Body.String() != "<html>embedded-dev</html>|dev-embedded" {
+		t.Fatalf("GET /: %d %s", w.Code, w.Body.String())
 	}
 }

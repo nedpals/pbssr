@@ -1,7 +1,6 @@
 package pocketbase
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -79,53 +78,6 @@ func RegisterJSVM(vm *goja.Runtime, renderer *pbssr.Renderer, name ...string) er
 		return goja.Undefined()
 	}); err != nil {
 		return fmt.Errorf("pbssr/pocketbase: bind %s.fetch: %w", globalName, err)
-	}
-
-	if err := obj.Set("render", func(call goja.FunctionCall) goja.Value {
-		req := pbssr.RenderRequest{URL: "/"}
-		if len(call.Arguments) > 0 && !isNullish(call.Argument(0)) {
-			optsObj := call.Argument(0).ToObject(vm)
-			if v := optsObj.Get("url"); !isNullish(v) {
-				req.URL = v.String()
-			}
-			if v := optsObj.Get("canonicalOrigin"); !isNullish(v) {
-				req.CanonicalOrigin = v.String()
-			}
-			if v := optsObj.Get("auth"); !isNullish(v) {
-				req.Auth = v.Export()
-			}
-			if v := optsObj.Get("now"); !isNullish(v) {
-				req.Now = v.ToInteger()
-			}
-			if v := optsObj.Get("headers"); !isNullish(v) {
-				req.Headers = extractHeaderMap(vm, v)
-			}
-			if v := optsObj.Get("freshVM"); !isNullish(v) {
-				req.FreshVM = v.ToBoolean()
-			}
-		}
-
-		res, err := renderer.Render(req)
-		if err != nil {
-			panic(vm.NewGoError(err))
-		}
-
-		var dehydrated any
-		if len(res.DehydratedState) > 0 {
-			if err := json.Unmarshal(res.DehydratedState, &dehydrated); err != nil {
-				panic(vm.NewGoError(fmt.Errorf("pbssr/pocketbase: decode dehydratedState: %w", err)))
-			}
-		}
-
-		return vm.ToValue(map[string]any{
-			"status":             res.Status,
-			"headHtml":           res.HeadHTML,
-			"html":               res.HTML,
-			"dehydratedState":    dehydrated,
-			"safeDehydratedJson": res.SafeDehydratedJSON(),
-		})
-	}); err != nil {
-		return fmt.Errorf("pbssr/pocketbase: bind %s.render: %w", globalName, err)
 	}
 
 	if err := obj.Set("isSubrequest", func(call goja.FunctionCall) goja.Value {
