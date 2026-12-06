@@ -100,3 +100,42 @@ it('lets React construct head tags and keeps them outside the hydration body', a
   expect(page.headHtml).toContain('Framework description');
   expect(page.html).toBe('<main>body</main>');
 });
+
+it('omits the Commit wrapper fiber when onMounted is not provided', async () => {
+  function App() {
+    return createElement('p', null, 'direct');
+  }
+  const app = createElement(App);
+  document.body.innerHTML = '<div id="root"></div>';
+  await act(async () => { mounted = await mountReact(app); });
+  const rootFiber = (mounted as unknown as { _internalRoot?: { current?: { child?: { type?: unknown } } } })._internalRoot?.current;
+  expect(rootFiber?.child?.type).toBe(App);
+
+  await act(async () => { mounted?.unmount(); mounted = undefined; });
+  document.body.innerHTML = '<div id="root"></div>';
+  const onMounted = vi.fn();
+  await act(async () => { mounted = await mountReact(app, { onMounted }); });
+  const wrappedFiber = (mounted as unknown as { _internalRoot?: { current?: { child?: { type?: { name?: string } } } } })._internalRoot?.current;
+  expect(wrappedFiber?.child?.type?.name).toBe('Commit');
+  expect(onMounted).toHaveBeenCalledWith({ hydrated: false });
+});
+
+it('streams a React tree to a Response with renderReactStream', async () => {
+  const { renderReactStream } = await import('../js/react-server.js');
+  function IdBox() {
+    const id = useId();
+    return createElement('div', { id }, 'streamed');
+  }
+  const res = await renderReactStream(createElement(IdBox), {
+    status: 201,
+    headers: { 'x-custom': 'ok' },
+    allReady: true,
+    identifierPrefix: 'pb-',
+  });
+  expect(res.status).toBe(201);
+  expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+  expect(res.headers.get('x-custom')).toBe('ok');
+  const html = await res.text();
+  expect(html).toContain('id="_pb-');
+  expect(html).toContain('streamed');
+});

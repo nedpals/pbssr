@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRequestHandler, renderDocument, serializeBootstrap, extractHoistedHeadTags } from '../js/server.js';
 import { mountDocument } from '../js/client.js';
-import { normalizeQueryTimestamps } from '../js/query.js';
 
 afterEach(() => { document.head.innerHTML = ''; document.body.innerHTML = ''; });
 
@@ -19,10 +18,57 @@ describe('document and bootstrap contract', () => {
     expect(() => serializeBootstrap(undefined)).toThrow();
   });
 
-  it('rejects missing or duplicate template markers', () => {
-    for (const template of ['<div id="root"></div>', '<!--pbssr-head-->', '<!--pbssr-head--><div id="root"></div><div id="root"></div>']) {
+  it('rejects missing or duplicate root/outlet markers', () => {
+    for (const template of ['<head></head>', '<!--pbssr-head-->', '<!--pbssr-head--><div id="root"></div><div id="root"></div>']) {
       expect(() => renderDocument(template, { html: 'body' })).toThrow(/exactly one/);
     }
+  });
+
+  it('injects headHtml before </head> when no head marker is present and leaves empty head unchanged', async () => {
+    const template = '<!doctype html><html><HEAD><meta charset="utf-8"></HEAD><body><div id="root"></div></body></html>';
+    const withHead = renderDocument(template, {
+      html: '<p>hi</p>',
+      headHtml: '<title>$&injected</title>',
+    });
+    expect(await withHead.text()).toBe(
+      '<!doctype html><html><HEAD><meta charset="utf-8"><title>$&injected</title></HEAD><body><div id="root"><p>hi</p></div></body></html>',
+    );
+
+    const withoutHead = renderDocument(template, { html: '<p>hi</p>' });
+    expect(await withoutHead.text()).toBe(
+      '<!doctype html><html><HEAD><meta charset="utf-8"></HEAD><body><div id="root"><p>hi</p></div></body></html>',
+    );
+
+    expect(() => renderDocument('<div><div id="root"></div></div>', { html: 'x', headHtml: '<title>t</title>' })).toThrow(/<\/head>/);
+  });
+
+  it('replaces paired <!--pbssr-head-->...<!--/pbssr-head--> blocks and single <!--pbssr-head--> markers', async () => {
+    const paired = '<html><head><!--pbssr-head--><title>Fallback</title><!--/pbssr-head--></head><body><div id="root"></div></body></html>';
+    const pairedRes = renderDocument(paired, { html: '<p>ssr</p>', headHtml: '<title>SSR</title>' });
+    expect(await pairedRes.text()).toBe('<html><head><title>SSR</title></head><body><div id="root"><p>ssr</p></div></body></html>');
+
+    const clearedRes = renderDocument(paired, { html: '<p>ssr</p>' });
+    expect(await clearedRes.text()).toBe('<html><head></head><body><div id="root"><p>ssr</p></div></body></html>');
+
+    const single = '<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>';
+    expect(await renderDocument(single, { html: '<p>ssr</p>', headHtml: '<title>One</title>' }).text())
+      .toBe('<html><head><title>One</title></head><body><div id="root"><p>ssr</p></div></body></html>');
+
+    expect(() => renderDocument('<!--/pbssr-head--><!--pbssr-head--><div id="root"></div>', { html: 'x' })).toThrow(/after opening/);
+  });
+
+  it('supports custom paired and single head markers', async () => {
+    const compact = '<html><head><!--HEAD--><title>Old</title><!--/HEAD--></head><body><div id="root"></div></body></html>';
+    expect(await renderDocument(compact, { html: 'ok', headHtml: '<title>New</title>' }, { headMarker: '<!--HEAD-->' }).text())
+      .toBe('<html><head><title>New</title></head><body><div id="root">ok</div></body></html>');
+
+    const spaced = '<html><head><!-- HEAD --><title>Old</title><!-- /HEAD --></head><body><div id="root"></div></body></html>';
+    expect(await renderDocument(spaced, { html: 'ok', headHtml: '<title>Spaced</title>' }, { headMarker: '<!-- HEAD -->' }).text())
+      .toBe('<html><head><title>Spaced</title></head><body><div id="root">ok</div></body></html>');
+
+    const singleCustom = '<html><head><!--CUSTOM--></head><body><div id="root"></div></body></html>';
+    expect(await renderDocument(singleCustom, { html: 'ok', headHtml: '<title>Single</title>' }, { headMarker: '<!--CUSTOM-->' }).text())
+      .toBe('<html><head><title>Single</title></head><body><div id="root">ok</div></body></html>');
   });
 
   it('extracts hoisted tags and marks them for browser handoff', () => {
@@ -63,10 +109,25 @@ describe('document and bootstrap contract', () => {
     expect(document.title).toBe('server');
   });
 
-  it('rebases query freshness without mutating data or losing query fields', () => {
-    const state = { queries: [{ key: 'test', state: { dataUpdatedAt: 100, data: 'unchanged' } }] };
-    expect(normalizeQueryTimestamps(state, 200, 1000)).toEqual({ queries: [{ key: 'test', state: { dataUpdatedAt: 900, data: 'unchanged' } }] });
-    expect(state.queries[0]!.state.dataUpdatedAt).toBe(100);
+  it.each([
+    '<div id="root"><!--ssr-outlet--></div>',
+    '<div id="root">   \n\t  </div>',
+  ])('does not hydrate comment-only or whitespace-only roots: %s', async (markup) => {
+    document.body.innerHTML = markup;
+    const hydrate = vi.fn(() => 'hydrated');
+    const render = vi.fn(() => 'client');
+    expect(await mountDocument({ hydrate, render })).toBe('client');
+    expect(hydrate).not.toHaveBeenCalled();
+    expect(render).toHaveBeenCalledOnce();
+  });
+
+  it('hydrates when root contains non-whitespace text', async () => {
+    document.body.innerHTML = '<div id="root">server text</div>';
+    const hydrate = vi.fn(() => 'hydrated');
+    const render = vi.fn(() => 'client');
+    expect(await mountDocument({ hydrate, render })).toBe('hydrated');
+    expect(hydrate).toHaveBeenCalledOnce();
+    expect(render).not.toHaveBeenCalled();
   });
 });
 

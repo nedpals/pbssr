@@ -1,7 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import * as vite from 'vite';
-import { build, type BuildOptions, type Plugin, type PluginOption, type ResolvedConfig } from 'vite';
+import { build, type BuildOptions, type Plugin, type ResolvedConfig } from 'vite';
+import {
+  createClientStubPlugin,
+  DEFAULT_CONDITIONS,
+  DEFAULT_EXCLUDE_PLUGINS,
+  extractFetchHandler,
+  filterInheritedPlugins,
+  resolveEntryPath,
+  shouldHandleDevRequest,
+  tryResolveEntryPath,
+  usesRolldown,
+} from './vite-internal.js';
 
 export interface PbSsrPluginOptions {
   /**
@@ -51,7 +61,7 @@ export interface PbSsrPluginOptions {
   conditions?: string[];
   /**
    * Extra `define` replacements merged with client `define` and
-   * `'process.env.NODE_ENV': JSON.stringify('production')`.
+   * `'process.env.NODE_ENV'`.
    */
   define?: Record<string, string>;
   /**
@@ -60,154 +70,33 @@ export interface PbSsrPluginOptions {
    */
   sourcemap?: boolean;
   /**
-   * Prerendered assets to emit with the client build, keyed by output path.
-   */
-  prerenderAssets?: () => Record<string, string> | Promise<Record<string, string>>;
-  /**
    * Allow the SSR sub-build to run when `process.env.VITEST` is set.
    * @default false
    */
   enableInTest?: boolean;
-  /** Framework-rendered static head for the public SPA/error shell. */
-  fallbackHead?: () => string | Promise<string>;
-  /** Head insertion marker used by the optional public shell. */
-  headMarker?: string;
+  /**
+   * Enable SSR middleware in Vite's dev server.
+   * @default true
+   */
+  devSsr?: boolean;
 }
 
-export const DEFAULT_ENTRY_CANDIDATES = [
-  'src/entry-server.tsx',
-  'src/entry-server.ts',
-  'src/entry-server.jsx',
-  'src/entry-server.js',
-] as const;
-
-export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr$/, /^vite-plugin-pwa/];
-
-export const DEFAULT_CONDITIONS = ['worker', 'browser', 'module', 'import', 'default'];
-
-const STUB_PREFIX = '\0pb-ssr-stub:';
-
-/**
- * Check whether `value` matches any string (exact or subpath prefix) or RegExp pattern.
- */
-export function matchesPattern(value: string, patterns: Array<string | RegExp>): boolean {
-  return patterns.some((pattern) =>
-    typeof pattern === 'string'
-      ? value === pattern || value.startsWith(`${pattern}/`)
-      : pattern.test(value),
-  );
-}
-
-function findCustomStub(specifier: string, clientStubs: Record<string, string>): string | undefined {
-  if (Object.prototype.hasOwnProperty.call(clientStubs, specifier)) {
-    return clientStubs[specifier];
-  }
-  for (const [key, source] of Object.entries(clientStubs)) {
-    if (specifier.startsWith(`${key}/`)) {
-      return source;
+function toRequestHeaders(nodeHeaders: Record<string, string | string[] | undefined>): Headers {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(nodeHeaders)) {
+    if (Array.isArray(value)) {
+      for (const item of value) headers.append(key, item);
+    } else if (value !== undefined) {
+      headers.set(key, value);
     }
   }
-  return undefined;
+  return headers;
 }
 
 /**
- * Create a pre-resolve plugin that stubs client-only packages in the SSR build.
+ * Vite plugin that provides dev SSR middleware and builds a self-contained IIFE SSR bundle for `pbssr`.
  */
-export function createClientStubPlugin(
-  patterns: Array<string | RegExp> = [],
-  clientStubs: Record<string, string> = {},
-): Plugin {
-  return {
-    name: 'pb-ssr-client-stub',
-    enforce: 'pre',
-    resolveId(id) {
-      if (findCustomStub(id, clientStubs) !== undefined || matchesPattern(id, patterns)) {
-        return `${STUB_PREFIX}${id}`;
-      }
-      return null;
-    },
-    load(id) {
-      if (!id.startsWith(STUB_PREFIX)) {
-        return null;
-      }
-      const specifier = id.slice(STUB_PREFIX.length);
-      return findCustomStub(specifier, clientStubs) ?? 'export default {};';
-    },
-  };
-}
-
-function flattenPlugins(plugins: readonly PluginOption[]): Plugin[] {
-  const flat: Plugin[] = [];
-  for (const item of plugins) {
-    if (!item) continue;
-    if (Array.isArray(item)) {
-      flat.push(...flattenPlugins(item));
-    } else if (typeof item === 'object' && 'name' in item) {
-      flat.push(item as Plugin);
-    }
-  }
-  return flat;
-}
-
-/**
- * Filter client plugins for inheritance into the SSR sub-build, excluding
- * Vite internal plugins (`vite:*`, `native:*`, `builtin:*`) and any plugins matching `excludePlugins`.
- */
-export function filterInheritedPlugins(
-  plugins: readonly PluginOption[],
-  excludePlugins: Array<string | RegExp> = DEFAULT_EXCLUDE_PLUGINS,
-): Plugin[] {
-  return flattenPlugins(plugins).filter(
-    (plugin) => !/^(vite|native|builtin):/.test(plugin.name) && !matchesPattern(plugin.name, excludePlugins),
-  );
-}
-
-/**
- * Resolve the SSR entry file path, probing default extensions if `entry` is omitted.
- */
-export function resolveEntryPath(root: string, entry?: string): string {
-  if (entry !== undefined) {
-    const entryAbs = path.resolve(root, entry);
-    if (!fs.existsSync(entryAbs)) {
-      throw new Error(`pb-ssr: server entry is missing: ${entryAbs}`);
-    }
-    return entryAbs;
-  }
-
-  for (const candidate of DEFAULT_ENTRY_CANDIDATES) {
-    const candidateAbs = path.resolve(root, candidate);
-    if (fs.existsSync(candidateAbs)) {
-      return candidateAbs;
-    }
-  }
-
-  const fallbackAbs = path.resolve(root, DEFAULT_ENTRY_CANDIDATES[0]);
-  throw new Error(
-    `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')})`,
-  );
-}
-
-/**
- * Detect whether the active Vite version uses Rolldown (Vite 8+) vs Rollup (Vite 5/6/7).
- */
-export function usesRolldown(config?: ResolvedConfig): boolean {
-  // Read the version before feature detection: Vite 8 declares rolldownVersion,
-  // so TypeScript narrows the module namespace to never in the opposite branch.
-  const major = Number.parseInt(vite.version.split('.')[0] ?? '0', 10);
-  if ('rolldownVersion' in vite) {
-    return true;
-  }
-  if (config && 'rolldownOptions' in config.build) {
-    return true;
-  }
-  return Number.isFinite(major) && major >= 8;
-}
-
-/**
- * Vite plugin that builds a self-contained IIFE SSR bundle for `pbssr`
- * and optionally emits prerendered companion assets.
- */
-export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
+export function pbssr(options: PbSsrPluginOptions = {}): Plugin {
   const outFile = options.outFile ?? 'server/entry-server.cjs';
   const globalName = options.globalName ?? '__PB_SSR__';
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(globalName)) {
@@ -220,36 +109,104 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
   const conditions = options.conditions ?? DEFAULT_CONDITIONS;
   const sourcemap = options.sourcemap ?? false;
   const enableInTest = options.enableInTest ?? false;
+  const devSsr = options.devSsr ?? true;
 
   let resolvedConfig: ResolvedConfig | undefined;
   let buildingSsr = false;
+  const devStubPlugin = createClientStubPlugin(clientOnlyPackages, clientStubs);
+  const devStubResolve = devStubPlugin.resolveId as ((id: string) => string | null) | undefined;
+  const devStubLoad = devStubPlugin.load as ((id: string) => string | null) | undefined;
 
   return {
     name: 'pb-ssr',
-    apply: 'build',
-    config(config) {
-      if (config.build?.ssr) return;
-      return { build: {
-        manifest: config.build?.manifest ?? true,
-        ssrManifest: config.build?.ssrManifest ?? true,
-      } };
-    },
     configResolved(config) {
       resolvedConfig = config;
     },
-    async generateBundle() {
-      const envSsr = (this as { environment?: { config?: { build?: { ssr?: unknown } } } })
-        .environment?.config?.build?.ssr;
-      const isSsr = envSsr ?? resolvedConfig?.build.ssr;
-      if (isSsr || !options.prerenderAssets) return;
-
-      const assets = await options.prerenderAssets();
-      for (const [fileName, source] of Object.entries(assets)) {
-        this.emitFile({ type: 'asset', fileName, source });
+    resolveId(id, _importer, opts) {
+      if (resolvedConfig?.command === 'serve' && opts?.ssr && devStubResolve) {
+        return devStubResolve(id);
       }
+      return null;
+    },
+    load(id) {
+      if (resolvedConfig?.command === 'serve' && devStubLoad) {
+        return devStubLoad(id);
+      }
+      return null;
+    },
+    configureServer(server) {
+      if (!devSsr) return;
+      server.middlewares.use(async (req, res, next) => {
+          const url = req.url ?? '/';
+          if (!shouldHandleDevRequest(req.method, url, req.headers.accept)) {
+            return next();
+          }
+
+          const entryAbs = tryResolveEntryPath(server.config.root, options.entry);
+          const indexHtmlPath = path.join(server.config.root, 'index.html');
+          if (!entryAbs || !fs.existsSync(indexHtmlPath)) {
+            return next();
+          }
+
+          try {
+            const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+            const template = await server.transformIndexHtml(url, rawHtml);
+            const mod = await server.ssrLoadModule(entryAbs);
+            const handler = extractFetchHandler(mod);
+            if (!handler) {
+              return next();
+            }
+
+            const protocol = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+            const origin = `${protocol}://${req.headers.host ?? 'localhost'}`;
+            const request = new Request(origin + url, {
+              method: req.method,
+              headers: toRequestHeaders(req.headers),
+            });
+            const response = await handler(request, { template });
+            if (!(response instanceof Response)) {
+              return next();
+            }
+
+            res.statusCode = response.status;
+            const setCookies = typeof response.headers.getSetCookie === 'function'
+              ? response.headers.getSetCookie()
+              : [];
+            for (const [key, value] of response.headers.entries()) {
+              if (key.toLowerCase() === 'set-cookie') continue;
+              res.setHeader(key, value);
+            }
+            if (setCookies.length > 0) {
+              res.setHeader('set-cookie', setCookies);
+            }
+
+            if (req.method === 'HEAD' || !response.body) {
+              res.end();
+              return;
+            }
+
+            const reader = response.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) res.write(value);
+            }
+            res.end();
+          } catch (err) {
+            if (err instanceof Error) {
+              server.ssrFixStacktrace(err);
+            }
+            server.config.logger.error(String(err instanceof Error ? err.stack ?? err.message : err));
+            if (!res.headersSent) {
+              next();
+            } else {
+              res.end();
+            }
+          }
+        });
     },
     async closeBundle() {
-      if (!resolvedConfig || resolvedConfig.build.ssr || buildingSsr) return;
+      if (!resolvedConfig || resolvedConfig.command !== 'build' || resolvedConfig.build.ssr || buildingSsr) return;
       if (process.env.VITEST && !enableInTest) return;
 
       const entryAbs = resolveEntryPath(resolvedConfig.root, options.entry);
@@ -293,6 +250,8 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
         ssrBuildOptions.rollupOptions = bundlerOptions;
       }
 
+      const nodeEnv = resolvedConfig.mode === 'development' ? 'development' : 'production';
+
       buildingSsr = true;
       try {
         await build({
@@ -309,7 +268,7 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
           },
           define: {
             ...resolvedConfig.define,
-            'process.env.NODE_ENV': JSON.stringify('production'),
+            'process.env.NODE_ENV': JSON.stringify(nodeEnv),
             ...options.define,
           },
           ssr: {
@@ -321,27 +280,12 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
           },
           build: ssrBuildOptions,
         });
-        const manifestPath = (value: boolean | string, fallback: string) =>
-          typeof value === 'string' ? value : value ? fallback : undefined;
-        let template = 'index.html';
-        if (options.fallbackHead) {
-          const original = fs.readFileSync(path.join(clientOutDir, 'index.html'), 'utf8');
-          const marker = options.headMarker ?? '<!--pbssr-head-->';
-          if (original.split(marker).length !== 2) throw new Error('pb-ssr: fallback head requires one head marker');
-          template = 'server/template.html';
-          fs.mkdirSync(path.join(clientOutDir, 'server'), { recursive: true });
-          fs.writeFileSync(path.join(clientOutDir, template), original);
-          const head = await options.fallbackHead();
-          fs.writeFileSync(path.join(clientOutDir, 'index.html'), original.replace(marker, () => head));
-        }
+
         const descriptor = {
           version: 1,
           entry: entryRelative,
           globalName,
-          template,
-          base: resolvedConfig.base,
-          clientManifest: manifestPath(resolvedConfig.build.manifest, '.vite/manifest.json'),
-          ssrManifest: manifestPath(resolvedConfig.build.ssrManifest, '.vite/ssr-manifest.json'),
+          template: 'index.html',
         };
         const descriptorPath = path.join(clientOutDir, 'server/pbssr-manifest.json');
         fs.mkdirSync(path.dirname(descriptorPath), { recursive: true });
@@ -353,7 +297,4 @@ export function pbSsrPlugin(options: PbSsrPluginOptions = {}): Plugin {
   };
 }
 
-export default pbSsrPlugin;
-
-// One package entry for the build integration.
-export { pbSsrPlugin as pbssr };
+export default pbssr;

@@ -3,7 +3,7 @@ export interface DocumentOptions {
   bootstrapId?: string;
   /** Vite's conventional SSR outlet. Empty-root div templates remain supported. */
   outlet?: string;
-  /** Defaults to <!--pbssr-head-->. The template must contain this once. */
+  /** Optional head marker (single or paired comment like `<!--NAME-->...<!--/NAME-->`). */
   headMarker?: string;
 }
 
@@ -29,6 +29,69 @@ export function serializeBootstrap(value: unknown): string {
     '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
+interface Replacement {
+  index: number;
+  length: number;
+  value: string;
+}
+
+function resolveCommentBlock(
+  template: string,
+  startMarker: string,
+  endMarker: string,
+  headHtml: string,
+): Replacement {
+  if (template.split(startMarker).length !== 2) {
+    throw new Error('pbssr: document template requires exactly one head marker');
+  }
+  const startIndex = template.indexOf(startMarker);
+  const endCount = template.split(endMarker).length - 1;
+  if (endCount === 0) {
+    return { index: startIndex, length: startMarker.length, value: headHtml };
+  }
+  if (endCount !== 1) {
+    throw new Error('pbssr: document template requires exactly one closing head marker');
+  }
+  const endIndex = template.indexOf(endMarker);
+  if (endIndex < startIndex + startMarker.length) {
+    throw new Error('pbssr: closing head marker must appear after opening head marker');
+  }
+  return { index: startIndex, length: endIndex + endMarker.length - startIndex, value: headHtml };
+}
+
+function resolveHeadReplacement(
+  template: string,
+  headHtml: string,
+  headMarker?: string,
+): Replacement | undefined {
+  if (headMarker !== undefined) {
+    if (!headMarker) {
+      throw new Error('pbssr: document template requires a non-empty head marker');
+    }
+    const commentMatch = /^<!--(\s*)(.+?)(\s*)-->$/.exec(headMarker);
+    if (commentMatch) {
+      const endMarker = `<!--${commentMatch[1]}/${commentMatch[2]}${commentMatch[3]}-->`;
+      return resolveCommentBlock(template, headMarker, endMarker, headHtml);
+    }
+    if (template.split(headMarker).length !== 2) {
+      throw new Error('pbssr: document template requires exactly one head marker');
+    }
+    return { index: template.indexOf(headMarker), length: headMarker.length, value: headHtml };
+  }
+
+  if (template.includes('<!--pbssr-head-->')) {
+    return resolveCommentBlock(template, '<!--pbssr-head-->', '<!--/pbssr-head-->', headHtml);
+  }
+
+  if (!headHtml) return undefined;
+
+  const closingHeads = [...template.matchAll(/<\/head>/gi)];
+  if (closingHeads.length !== 1) {
+    throw new Error('pbssr: document template requires exactly one </head> tag when injecting headHtml');
+  }
+  return { index: closingHeads[0]!.index!, length: 0, value: headHtml };
+}
+
 /** Assemble an HTML document and its hydration state without rescanning inserted content. */
 export function renderDocument<T>(
   template: string,
@@ -40,24 +103,30 @@ export function renderDocument<T>(
   const outlet = options.outlet ?? '<!--ssr-outlet-->';
   const usingOutlet = options.outlet !== undefined || template.includes(outlet);
   const root = usingOutlet ? outlet : emptyRoot;
-  const head = options.headMarker ?? '<!--pbssr-head-->';
-  if (!head || !root || head === root || template.split(root).length !== 2 || template.split(head).length !== 2) {
-    throw new Error('pbssr: document template requires exactly one root/outlet and head marker');
+  if (!root || options.headMarker === root || template.split(root).length !== 2) {
+    throw new Error('pbssr: document template requires exactly one root/outlet');
   }
   const bootstrap = page.bootstrap === undefined ? '' :
     `\n<script id="${escapeHtml(options.bootstrapId ?? '__PB_SSR_DATA__')}" type="application/json">${serializeBootstrap(page.bootstrap)}</script>`;
-  const replacements = [
-    { index: template.indexOf(root), marker: root, value: usingOutlet ? page.html : `<div id="${rootId}">${page.html}</div>${bootstrap}` },
-    { index: template.indexOf(head), marker: head, value: page.headHtml ?? '' },
+  const replacements: Replacement[] = [
+    {
+      index: template.indexOf(root),
+      length: root.length,
+      value: usingOutlet ? page.html : `<div id="${rootId}">${page.html}</div>${bootstrap}`,
+    },
   ];
+  const headReplacement = resolveHeadReplacement(template, page.headHtml ?? '', options.headMarker);
+  if (headReplacement) {
+    replacements.push(headReplacement);
+  }
   if (usingOutlet && bootstrap) {
     const closingBody = template.toLowerCase().lastIndexOf('</body>');
-    replacements.push({ index: closingBody < 0 ? template.length : closingBody, marker: '', value: bootstrap });
+    replacements.push({ index: closingBody < 0 ? template.length : closingBody, length: 0, value: bootstrap });
   }
   replacements.sort((a, b) => b.index - a.index);
   let html = template;
   for (const replacement of replacements) {
-    html = html.slice(0, replacement.index) + replacement.value + html.slice(replacement.index + replacement.marker.length);
+    html = html.slice(0, replacement.index) + replacement.value + html.slice(replacement.index + replacement.length);
   }
   const headers = new Headers(page.headers);
   if (!headers.has('content-type')) headers.set('content-type', 'text/html; charset=utf-8');

@@ -4,14 +4,17 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { build, type Plugin } from 'vite';
+import { build, createServer, type Plugin } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
-import pbSsrPlugin, {
+import pbssrDefault, { pbssr } from '../js/vite.js';
+import {
   createClientStubPlugin,
+  extractFetchHandler,
   filterInheritedPlugins,
   matchesPattern,
   resolveEntryPath,
-} from '../js/vite.js';
+  shouldHandleDevRequest,
+} from '../js/vite-internal.js';
 
 const tempDirs: string[] = [];
 
@@ -106,8 +109,37 @@ describe('filterInheritedPlugins', () => {
   });
 });
 
-describe('pbSsrPlugin integration', () => {
-  it('builds client bundle, IIFE SSR bundle, and prerenderAssets', async () => {
+describe('shouldHandleDevRequest and extractFetchHandler', () => {
+  it('filters dev SSR requests to GET/HEAD HTML navigations without asset extensions', () => {
+    expect(shouldHandleDevRequest('GET', '/about?foo=1', 'text/html,application/xhtml+xml')).toBe(true);
+    expect(shouldHandleDevRequest('HEAD', '/', 'text/html')).toBe(true);
+    expect(shouldHandleDevRequest('POST', '/about', 'text/html')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/about', 'application/json')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/api/users', 'text/html')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/_/admin', 'text/html')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/@vite/client', 'text/html')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/src/main.ts', 'text/html')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/node_modules/pkg/index.js', 'text/html')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/__vite_ping', 'text/html')).toBe(false);
+    expect(shouldHandleDevRequest('GET', '/favicon.ico', 'text/html')).toBe(false);
+  });
+
+  it('extracts default fn, default.fetch, or named fetch handlers', () => {
+    const fn = () => new Response('ok');
+    expect(extractFetchHandler({ default: fn })).toBe(fn);
+    expect(extractFetchHandler({ fetch: fn })).toBe(fn);
+    const objHandler = extractFetchHandler({ default: { fetch: fn } });
+    expect(typeof objHandler).toBe('function');
+    expect(extractFetchHandler({})).toBeUndefined();
+  });
+});
+
+describe('pbssr plugin integration', () => {
+  it('exports pbssr as both named and default export', () => {
+    expect(pbssrDefault).toBe(pbssr);
+  });
+
+  it('builds client bundle, IIFE SSR bundle, and minimal pbssr-manifest.json', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
 
@@ -135,7 +167,7 @@ describe('pbSsrPlugin integration', () => {
 import { customHelper } from 'custom-browser-lib';
 
 export function fetch(req: { url: string }) {
-  return new Response(\`hello:\${customHelper()}:\${typeof browserOnly}:\${req.url}\`);
+  return new Response(\`hello:\${customHelper()}:\${typeof browserOnly}:\${process.env.NODE_ENV}:\${req.url}\`);
 }
 `,
     );
@@ -145,30 +177,31 @@ export function fetch(req: { url: string }) {
       root,
       logLevel: 'silent',
       plugins: [
-        pbSsrPlugin({
+        pbssr({
           enableInTest: true,
           clientOnlyPackages: ['some-browser-only-lib'],
           clientStubs: {
             'custom-browser-lib': 'export const customHelper = () => "stubbed"; export default {};',
           },
-          prerenderAssets: async () => ({
-            'prerendered.json': '{"ok":true}',
-          }),
         }),
       ],
     });
 
     const distDir = path.join(root, 'dist');
     const ssrBundlePath = path.join(distDir, 'server/entry-server.cjs');
-    const prerenderedPath = path.join(distDir, 'prerendered.json');
 
     expect(fs.existsSync(path.join(distDir, 'index.html'))).toBe(true);
     expect(fs.existsSync(ssrBundlePath)).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'server/template.html'))).toBe(false);
+    expect(fs.existsSync(path.join(distDir, '.vite/manifest.json'))).toBe(false);
+
     const descriptor = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
-    expect(descriptor).toMatchObject({ version: 1, entry: 'server/entry-server.cjs', globalName: '__PB_SSR__', template: 'index.html', base: '/', clientManifest: '.vite/manifest.json', ssrManifest: '.vite/ssr-manifest.json' });
-    expect(fs.existsSync(path.join(distDir, descriptor.clientManifest))).toBe(true);
-    expect(fs.existsSync(path.join(distDir, descriptor.ssrManifest))).toBe(true);
-    expect(fs.readFileSync(prerenderedPath, 'utf8')).toBe('{"ok":true}');
+    expect(descriptor).toEqual({
+      version: 1,
+      entry: 'server/entry-server.cjs',
+      globalName: '__PB_SSR__',
+      template: 'index.html',
+    });
 
     const bundleCode = fs.readFileSync(ssrBundlePath, 'utf8');
     const sandbox: Record<string, unknown> = { Response };
@@ -182,40 +215,139 @@ export function fetch(req: { url: string }) {
     expect(typeof ssrGlobal.fetch).toBe('function');
     const response = ssrGlobal.fetch({ url: '/about' });
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe('hello:stubbed:object:/about');
+    expect(await response.text()).toBe('hello:stubbed:object:production:/about');
 
-    // Test the actual Vite output in Goja, not only Node's vm implementation.
-    const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-bundle', ssrBundlePath], {
+    // Verify the actual Vite output executes inside Goja via pbssr-check -dir.
+    const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', distDir], {
       cwd: fileURLToPath(new URL('../', import.meta.url)),
       encoding: 'utf8',
       timeout: 120_000,
     });
     expect(checked).toContain('PASS: Goja rendered HTTP 200');
   }, 120_000);
-});
 
-it('runs a portable default Fetch handler through the Goja host', async () => {
-  const root = makeTempDir();
-  fs.writeFileSync(path.join(root, 'index.html'), '<div></div><script type="module" src="/client.js"></script>');
-  fs.writeFileSync(path.join(root, 'client.js'), 'console.log("client")');
-  const helper = fileURLToPath(new URL('../js/server.ts', import.meta.url));
-  fs.writeFileSync(path.join(root, 'handler.ts'), `import { createRequestHandler } from ${JSON.stringify(helper)}; export default createRequestHandler(() => new Response('portable'));`);
-  await build({ configFile: false, root, logLevel: 'silent', plugins: [pbSsrPlugin({ entry: 'handler.ts', enableInTest: true })] });
-  const output = execFileSync('go', ['run', './cmd/pbssr-check', '-bundle', path.join(root, 'dist/server/entry-server.cjs')], {
-    cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8', timeout: 120_000,
+  it('sets process.env.NODE_ENV to development when Vite mode is development', async () => {
+    const root = makeTempDir();
+    fs.writeFileSync(path.join(root, 'index.html'), '<div id="root"></div><script type="module" src="/client.js"></script>');
+    fs.writeFileSync(path.join(root, 'client.js'), 'console.log("client")');
+    fs.writeFileSync(path.join(root, 'handler.ts'), 'export default () => new Response(process.env.NODE_ENV);');
+
+    await build({
+      configFile: false,
+      root,
+      mode: 'development',
+      logLevel: 'silent',
+      plugins: [pbssr({ entry: 'handler.ts', enableInTest: true })],
+    });
+
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const sandbox: Record<string, unknown> = { Response };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bundleCode, sandbox);
+    const ssrGlobal = sandbox.__PB_SSR__ as (() => Response) | { default: () => Response };
+    const handler = typeof ssrGlobal === 'function' ? ssrGlobal : ssrGlobal.default;
+    expect(await handler().text()).toBe('development');
+  }, 120_000);
+
+  it('builds a portable createRequestHandler bundle that runs in an isolated VM', async () => {
+    const root = makeTempDir();
+    fs.writeFileSync(path.join(root, 'index.html'), '<div id="root"></div><script type="module" src="/client.js"></script>');
+    fs.writeFileSync(path.join(root, 'client.js'), 'console.log("client")');
+    const helper = fileURLToPath(new URL('../js/server.ts', import.meta.url));
+    fs.writeFileSync(
+      path.join(root, 'handler.ts'),
+      `import { createRequestHandler } from ${JSON.stringify(helper)}; export default createRequestHandler(() => ({ html: '<p>portable</p>' }));`,
+    );
+
+    await build({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      plugins: [pbssr({ entry: 'handler.ts', enableInTest: true })],
+    });
+
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const sandbox: Record<string, unknown> = { Response, Headers };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bundleCode, sandbox);
+    const ssrGlobal = sandbox.__PB_SSR__ as
+      | ((req: Request, ctx: { template: string }) => Promise<Response>)
+      | { default: (req: Request, ctx: { template: string }) => Promise<Response> };
+    const handler = typeof ssrGlobal === 'function' ? ssrGlobal : ssrGlobal.default;
+    const template = fs.readFileSync(path.join(root, 'dist/index.html'), 'utf8');
+    const res = await handler(new Request('https://example.test/'), { template });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('<div id="root"><p>portable</p></div>');
+
+    // Verify createRequestHandler + pbssr-manifest.json + index.html template in real Goja.
+    const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', path.join(root, 'dist')], {
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    expect(checked).toContain('PASS: Goja rendered HTTP 200');
+  }, 120_000);
+
+  it('serves SSR HTML in Vite dev server and respects devSsr: false', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<!doctype html><html><head><title>App</title></head><body><div id="root"><!--ssr-outlet--></div></body></html>',
+    );
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      `export default function (request: Request, context: { template: string }) {
+  const url = new URL(request.url);
+  if (url.pathname === '/boom') throw new Error('ssr boom');
+  return new Response(context.template.replace('<!--ssr-outlet-->', '<p>dev:' + url.pathname + '</p>'), {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'x-ssr': '1' },
   });
-  expect(output).toContain('PASS: Goja rendered HTTP 200');
-}, 120_000);
+}`,
+    );
 
-it('builds a framework-owned public fallback separately from the SSR template', async () => {
-  const root = makeTempDir();
-  fs.writeFileSync(path.join(root, 'index.html'), '<head><!--pbssr-head--></head><div id="root"></div><script type="module" src="/client.js"></script>');
-  fs.writeFileSync(path.join(root, 'client.js'), 'console.log("client")');
-  fs.writeFileSync(path.join(root, 'handler.js'), 'export default () => new Response("ok")');
-  await build({ configFile: false, root, logLevel: 'silent', plugins: [pbSsrPlugin({ entry: 'handler.js', enableInTest: true, fallbackHead: () => '<title data-pbssr-head>Fallback</title>' })] });
-  const dir = path.join(root, 'dist');
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'server/pbssr-manifest.json'), 'utf8'));
-  expect(manifest.template).toBe('server/template.html');
-  expect(fs.readFileSync(path.join(dir, 'index.html'), 'utf8')).toContain('<title data-pbssr-head>Fallback</title>');
-  expect(fs.readFileSync(path.join(dir, manifest.template), 'utf8')).toContain('<!--pbssr-head-->');
+    const server = await createServer({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0 },
+      plugins: [pbssr()],
+    });
+    await server.listen();
+    try {
+      const base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
+
+      const ssrRes = await fetch(`${base}/hello`, { headers: { accept: 'text/html' } });
+      expect(ssrRes.status).toBe(200);
+      expect(ssrRes.headers.get('x-ssr')).toBe('1');
+      const ssrBody = await ssrRes.text();
+      expect(ssrBody).toContain('<p>dev:/hello</p>');
+      expect(ssrBody).toContain('/@vite/client');
+
+      const fallbackRes = await fetch(`${base}/boom`, { headers: { accept: 'text/html' } });
+      expect(fallbackRes.status).toBe(200);
+      expect(fallbackRes.headers.get('x-ssr')).toBeNull();
+      expect(await fallbackRes.text()).toContain('<!--ssr-outlet-->');
+    } finally {
+      await server.close();
+    }
+
+    const disabledServer = await createServer({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0 },
+      plugins: [pbssr({ devSsr: false })],
+    });
+    await disabledServer.listen();
+    try {
+      const base = disabledServer.resolvedUrls!.local[0]!.replace(/\/$/, '');
+      const res = await fetch(`${base}/hello`, { headers: { accept: 'text/html' } });
+      expect(res.headers.get('x-ssr')).toBeNull();
+      expect(await res.text()).toContain('<!--ssr-outlet-->');
+    } finally {
+      await disabledServer.close();
+    }
+  }, 120_000);
 });

@@ -14,6 +14,14 @@ export interface MountDocumentOptions<T, Result> {
   render: (root: HTMLElement) => Result | Promise<Result>;
 }
 
+function hasRenderedMarkup(root: HTMLElement): boolean {
+  for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+    if (child.nodeType === 1) return true;
+    if (child.nodeType === 3 && (child.textContent ?? '').trim().length > 0) return true;
+  }
+  return false;
+}
+
 /** Use native hydration for server markup, with optional application state validation. */
 export async function mountDocument<T, Result>(options: MountDocumentOptions<T, Result>): Promise<Result> {
   const document = options.document ?? globalThis.document;
@@ -22,7 +30,7 @@ export async function mountDocument<T, Result>(options: MountDocumentOptions<T, 
   const raw = document.getElementById(options.bootstrapId ?? '__PB_SSR_DATA__')?.textContent;
   let bootstrap: T | undefined;
   let accepted = false;
-  const hasMarkup = root.hasChildNodes();
+  const hasMarkup = hasRenderedMarkup(root);
   if (hasMarkup && raw) {
     try {
       bootstrap = options.parse ? options.parse(raw) : JSON.parse(raw) as T;

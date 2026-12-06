@@ -1,0 +1,175 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import * as vite from 'vite';
+import type { Plugin, PluginOption, ResolvedConfig } from 'vite';
+
+export const DEFAULT_ENTRY_CANDIDATES = [
+  'src/entry-server.tsx',
+  'src/entry-server.ts',
+  'src/entry-server.jsx',
+  'src/entry-server.js',
+] as const;
+
+export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr$/, /^vite-plugin-pwa/];
+
+export const DEFAULT_CONDITIONS = ['worker', 'browser', 'module', 'import', 'default'];
+
+const STUB_PREFIX = '\0pb-ssr-stub:';
+const INTERNAL_DEV_PREFIX = /^\/(?:api\/|_\/|@|src\/|node_modules\/|__vite)/;
+
+export type DevFetchHandler = (
+  request: Request,
+  context: { template: string },
+) => Response | Promise<Response>;
+
+/**
+ * Check whether `value` matches any string (exact or subpath prefix) or RegExp pattern.
+ */
+export function matchesPattern(value: string, patterns: Array<string | RegExp>): boolean {
+  return patterns.some((pattern) =>
+    typeof pattern === 'string'
+      ? value === pattern || value.startsWith(`${pattern}/`)
+      : pattern.test(value),
+  );
+}
+
+function findCustomStub(specifier: string, clientStubs: Record<string, string>): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(clientStubs, specifier)) {
+    return clientStubs[specifier];
+  }
+  for (const [key, source] of Object.entries(clientStubs)) {
+    if (specifier.startsWith(`${key}/`)) {
+      return source;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Create a pre-resolve plugin that stubs client-only packages in the SSR build.
+ */
+export function createClientStubPlugin(
+  patterns: Array<string | RegExp> = [],
+  clientStubs: Record<string, string> = {},
+): Plugin {
+  return {
+    name: 'pb-ssr-client-stub',
+    enforce: 'pre',
+    resolveId(id) {
+      if (findCustomStub(id, clientStubs) !== undefined || matchesPattern(id, patterns)) {
+        return `${STUB_PREFIX}${id}`;
+      }
+      return null;
+    },
+    load(id) {
+      if (!id.startsWith(STUB_PREFIX)) {
+        return null;
+      }
+      const specifier = id.slice(STUB_PREFIX.length);
+      return findCustomStub(specifier, clientStubs) ?? 'export default {};';
+    },
+  };
+}
+
+function flattenPlugins(plugins: readonly PluginOption[]): Plugin[] {
+  const flat: Plugin[] = [];
+  for (const item of plugins) {
+    if (!item) continue;
+    if (Array.isArray(item)) {
+      flat.push(...flattenPlugins(item));
+    } else if (typeof item === 'object' && 'name' in item) {
+      flat.push(item as Plugin);
+    }
+  }
+  return flat;
+}
+
+/**
+ * Filter client plugins for inheritance into the SSR sub-build, excluding
+ * Vite internal plugins (`vite:*`, `native:*`, `builtin:*`) and any plugins matching `excludePlugins`.
+ */
+export function filterInheritedPlugins(
+  plugins: readonly PluginOption[],
+  excludePlugins: Array<string | RegExp> = DEFAULT_EXCLUDE_PLUGINS,
+): Plugin[] {
+  return flattenPlugins(plugins).filter(
+    (plugin) => !/^(vite|native|builtin):/.test(plugin.name) && !matchesPattern(plugin.name, excludePlugins),
+  );
+}
+
+/**
+ * Resolve the SSR entry file path if present on disk, or return undefined.
+ */
+export function tryResolveEntryPath(root: string, entry?: string): string | undefined {
+  if (entry !== undefined) {
+    const entryAbs = path.resolve(root, entry);
+    return fs.existsSync(entryAbs) ? entryAbs : undefined;
+  }
+
+  for (const candidate of DEFAULT_ENTRY_CANDIDATES) {
+    const candidateAbs = path.resolve(root, candidate);
+    if (fs.existsSync(candidateAbs)) {
+      return candidateAbs;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the SSR entry file path, probing default extensions if `entry` is omitted.
+ */
+export function resolveEntryPath(root: string, entry?: string): string {
+  const resolved = tryResolveEntryPath(root, entry);
+  if (resolved) return resolved;
+
+  if (entry !== undefined) {
+    throw new Error(`pb-ssr: server entry is missing: ${path.resolve(root, entry)}`);
+  }
+
+  const fallbackAbs = path.resolve(root, DEFAULT_ENTRY_CANDIDATES[0]);
+  throw new Error(
+    `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')})`,
+  );
+}
+
+/**
+ * Detect whether the active Vite version uses Rolldown (Vite 8+) vs Rollup (Vite 5/6/7).
+ */
+export function usesRolldown(config?: ResolvedConfig): boolean {
+  const major = Number.parseInt(vite.version.split('.')[0] ?? '0', 10);
+  if ('rolldownVersion' in vite) {
+    return true;
+  }
+  if (config && 'rolldownOptions' in config.build) {
+    return true;
+  }
+  return Number.isFinite(major) && major >= 8;
+}
+
+/**
+ * Return true if an incoming Vite dev request is an HTML page navigation eligible for dev SSR.
+ */
+export function shouldHandleDevRequest(method: string | undefined, url: string | undefined, accept: string | undefined): boolean {
+  if (method !== 'GET' && method !== 'HEAD') return false;
+  if (!accept || !accept.includes('text/html')) return false;
+  const pathname = new URL(url ?? '/', 'http://localhost').pathname;
+  if (INTERNAL_DEV_PREFIX.test(pathname)) return false;
+  if (path.posix.extname(pathname) !== '') return false;
+  return true;
+}
+
+/**
+ * Extract a Fetch handler from a loaded SSR entry module (default fn, default.fetch, or named fetch).
+ */
+export function extractFetchHandler(mod: Record<string, unknown>): DevFetchHandler | undefined {
+  if (typeof mod.default === 'function') {
+    return mod.default as DevFetchHandler;
+  }
+  if (mod.default && typeof mod.default === 'object' && 'fetch' in mod.default && typeof mod.default.fetch === 'function') {
+    return (mod.default.fetch as DevFetchHandler).bind(mod.default);
+  }
+  if (typeof mod.fetch === 'function') {
+    return mod.fetch as DevFetchHandler;
+  }
+  return undefined;
+}
