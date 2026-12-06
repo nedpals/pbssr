@@ -432,55 +432,17 @@ React and other client hydrators compare the server-rendered DOM against the fir
 
 ## TanStack Router SSR (experimental)
 
-`@tanstack/react-router/ssr/server` (`createRequestHandler`, `defaultRenderHandler`, `defaultStreamHandler`) and `@tanstack/react-router/ssr/client` (`RouterClient`) execute in Goja when `node:stream` is stubbed at bundle time (TanStack's server barrel imports `node:stream` for Node's `renderToPipeableStream` fallback, which Goja never invokes under `worker`/`browser` conditions).
+The [TanStack Router recipe](TANSTACK.md) covers full-document rendering,
+Query state, clock skew, and empty-shell mounting. The
+[standalone example](examples/tanstack-router/README.md) pins the tested package
+versions and runs Goja and Chromium checks without Place App's dependencies.
 
-1. Stub `node:stream` in `vite.config.ts`:
-
-```ts
-import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import { pbssr } from 'pbssr/vite';
-
-export default defineConfig({
-  plugins: [
-    react(),
-    pbssr({
-      clientStubs: {
-        'node:stream': 'export const Readable = {}; export const PassThrough = {};',
-      },
-    }),
-  ],
-});
-```
-
-2. Pass Vite's client assets from `context.template` into your router context in `src/entry-server.tsx`:
-
-```tsx
-import { extractTemplateAssets } from 'pbssr/server';
-import { createRequestHandler, defaultRenderHandler } from '@tanstack/react-router/ssr/server';
-import { createAppRouter } from './router';
-
-export default {
-  fetch(request: Request, context: { template?: string }) {
-    const assets = context.template ? extractTemplateAssets(context.template) : undefined;
-    const handler = createRequestHandler({
-      request,
-      createRouter: () => createAppRouter({ assets }),
-    });
-    return handler(defaultRenderHandler);
-  },
-};
-```
-
-3. Render `assets.stylesheets`, `assets.modulePreloads`, `assets.inlineScripts`, and `assets.scripts` in your root route alongside `<HeadContent />` and `<Scripts />`, configure TanStack Query with a positive `staleTime` (using router `dehydrate` / `hydrate` options so queries do not refetch immediately on mount), and hydrate in `src/main.tsx` with `hydrateRoot(document, <RouterClient router={router} />)`. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md) for the verified fixture and caveats.
-
-For a framework-owned full document, export its `Response` directly: do not pass it
-through `renderDocument` or extract its head tags. The root layout owns `<html>`,
-`<head>`, `<body>`, `<HeadContent />`, and `<Scripts />`; the client hydrates `document`.
-Keep `client/index.html` as a separate empty-root shell when offline navigation or
-SSR fallback needs client rendering. Place App demonstrates this arrangement in
-[`src/entry-server.tsx`](../place-app/web/src/entry-server.tsx) and
-[`src/app/Document.tsx`](../place-app/web/src/app/Document.tsx).
+Use TanStack's `createRequestHandler` and render handlers to return a native
+`Response`, and hydrate the complete document with `RouterClient`. PBSSR supplies
+Vite assets through `extractTemplateAssets(context.template)` and hosts the
+response. The installed TanStack server exports need a `node:stream` build stub
+for their unused Node fallback imports. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md)
+for the earlier experiments and runtime limits.
 
 ## Checking bundles and deploying
 

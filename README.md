@@ -107,7 +107,7 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
-See the [React + Vite starter](examples/react-vite/README.md) for a complete runnable `net/http` + React 19 project.
+See the [React + Vite starter](examples/react-vite/README.md) for a complete runnable `net/http` + React 19 project. The [TanStack Router example](examples/tanstack-router/README.md) adds full-document SSR, Query hydration, and browser checks; its [integration recipe](TANSTACK.md) explains the setup.
 
 ## What is included
 
@@ -148,13 +148,14 @@ pbssr/
 ├── pocketbase/                                  # RegisterSite, Handler, BindJSVM ($app), RegisterJSVM ($ssr)
 ├── nodejs/                                      # optional goja_nodejs adapter (Buffer, util, url, require)
 ├── js/, js-test/                                # npm package (vite, server, client, react, react-server)
-└── examples/                                    # vanilla, react-vite, and React 19 / Preact / Vue 3 fixtures
+└── examples/                                    # vanilla, react-vite, tanstack-router, and framework fixtures
 ```
 
 ## Documentation
 
 - [DOCS.md](DOCS.md): Complete Go, PocketBase, Vite, streaming, caching, and Web API reference.
 - [WEB.md](WEB.md): Detailed JavaScript document assembly and hydration guide.
+- [TANSTACK.md](TANSTACK.md): TanStack Router and Query integration, including document hydration and shell fallback.
 - [COMPATIBILITY.md](COMPATIBILITY.md): Exercised frameworks, runtime limits, and cache/isolation rules.
 - [ARCHITECTURE.md](ARCHITECTURE.md): Design trade-offs and Goja engine boundaries.
 - [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md): Notes on framework conventions and metaframework boundaries.

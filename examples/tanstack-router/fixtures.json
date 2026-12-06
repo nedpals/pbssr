@@ -1,0 +1,31 @@
+{
+  "/api/notes": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": [
+      {
+        "id": "1",
+        "title": "Walk to the river",
+        "body": "Take the footbridge beside the market."
+      },
+      {
+        "id": "2",
+        "title": "Market shortcut",
+        "body": "Turn left after the bakery."
+      }
+    ]
+  },
+  "/api/notes/1": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "1",
+      "title": "Walk to the river",
+      "body": "Take the footbridge beside the market."
+    }
+  }
+}

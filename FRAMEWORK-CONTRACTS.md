@@ -202,3 +202,17 @@ The basic stream-handler experiment above does not establish deferred-loader str
 progressive browser hydration, and cancellation together; verify those before adopting
 streaming for an application. The `node:stream` workaround remains necessary for the
 installed TanStack versions and is tracked in [#106](https://github.com/nedpals/playground/issues/106).
+
+### Standalone TanStack Router example
+
+[`examples/tanstack-router`](examples/tanstack-router/README.md) has its own
+lockfile and Go module. Its CI job builds PBSSR and the example without installing
+Place App. It checks full-document SSR in Goja, redirect and 404 responses, route
+headers, metadata-only output, and private asset isolation. Chromium exercises
+hydration with clock skew, client navigation, storage timing, and cached-shell
+mounting with API requests blocked.
+
+The example carries its filtered JSON Query state through the router's dehydration
+hooks. RouteTwelve keeps a separate application bootstrap envelope. Both paths
+use `RouterClient` to restore route matches. See [TANSTACK.md](TANSTACK.md) for
+the integration sequence and application-owned policies.
