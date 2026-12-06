@@ -49,7 +49,9 @@ For a generic fallback with the same frontend metadata, configure
 `pbssr({ fallbackHead: () => renderFallbackHead() })` in Vite. The callback returns
 trusted framework-rendered head HTML. The plugin writes it into public `index.html`
 and preserves a clean `server/template.html` for per-request SSR. The build
-descriptor selects that private template automatically. Custom templates can set
+descriptor selects that private template automatically. Keep `server/**` and
+`.vite/**` out of service-worker precaching (for Workbox, use `globIgnores`);
+these are private host inputs and their URLs return 404. Custom templates can set
 `headMarker` to match their document helper. Fallback metadata is static: do not
 include request credentials, private data, or assumed deployment origins.
 
