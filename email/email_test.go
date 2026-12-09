@@ -1,0 +1,239 @@
+package email_test
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/nedpals/playground/pbssr/email"
+)
+
+//go:embed testdata/bundle/server/entry-email.cjs
+var embeddedEmailFS embed.FS
+
+const sampleEmailBundle = `
+globalThis.__PB_EMAIL__ = {
+	render(name, props) {
+		if (name === "welcome") {
+			return {
+				html: "<h1>Hello " + (props && props.name ? props.name : "world") + "</h1>",
+				text: "Hello " + (props && props.name ? props.name : "world"),
+				subject: "Welcome " + (props && props.name ? props.name : "world"),
+			};
+		}
+		if (name === "async-otp") {
+			return Promise.resolve({
+				html: "<p>Code: " + props.code + "</p>",
+				text: "Code: " + props.code,
+			});
+		}
+		if (name === "check-fetch") {
+			return {
+				html: "<p>fetch=" + (typeof fetch) + "</p>",
+				text: "fetch=" + (typeof fetch),
+			};
+		}
+		if (name === "empty-html") {
+			return { html: "", text: "only text", subject: "Empty" };
+		}
+		if (name === "hang") {
+			while (true) {}
+		}
+		throw new Error("pbssr/email: unknown template: " + name);
+	},
+	list() {
+		return [
+			{ name: "welcome", previewProps: { name: "Ada" } },
+			{ name: "async-otp" }
+		];
+	}
+};
+`
+
+func writeEmailBundle(t *testing.T, dir, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, "server", "entry-email.cjs")
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRenderSyncAsyncAndNoFetch(t *testing.T) {
+	r := email.New(email.Config{
+		BundleBytes: []byte(sampleEmailBundle),
+	})
+	defer r.Close()
+
+	ctx := context.Background()
+
+	// Sync render with Subject
+	msg, err := r.Render(ctx, "welcome", map[string]any{"name": "Ada"})
+	if err != nil {
+		t.Fatalf("Render(welcome): %v", err)
+	}
+	if msg.HTML != "<h1>Hello Ada</h1>" || msg.Text != "Hello Ada" || msg.Subject != "Welcome Ada" {
+		t.Fatalf("unexpected welcome message: %+v", msg)
+	}
+
+	// Async render with Subject omitted
+	msg, err = r.Render(ctx, "async-otp", map[string]any{"code": "123456"})
+	if err != nil {
+		t.Fatalf("Render(async-otp): %v", err)
+	}
+	if msg.HTML != "<p>Code: 123456</p>" || msg.Text != "Code: 123456" || msg.Subject != "" {
+		t.Fatalf("unexpected async-otp message: %+v", msg)
+	}
+
+	// Verify fetch is undefined inside email VMs
+	msg, err = r.Render(ctx, "check-fetch", nil)
+	if err != nil {
+		t.Fatalf("Render(check-fetch): %v", err)
+	}
+	if msg.HTML != "<p>fetch=undefined</p>" {
+		t.Fatalf("expected typeof fetch === 'undefined', got %q", msg.HTML)
+	}
+}
+
+func TestRenderErrors(t *testing.T) {
+	r := email.New(email.Config{
+		BundleBytes: []byte(sampleEmailBundle),
+	})
+	defer r.Close()
+	ctx := context.Background()
+
+	if _, err := r.Render(ctx, "", nil); !errors.Is(err, email.ErrTemplateNotFound) {
+		t.Fatalf("empty name: got %v, want ErrTemplateNotFound", err)
+	}
+	if _, err := r.Render(ctx, "does-not-exist", nil); !errors.Is(err, email.ErrTemplateNotFound) {
+		t.Fatalf("unknown template: got %v, want ErrTemplateNotFound", err)
+	}
+	if _, err := r.Render(ctx, "empty-html", nil); !errors.Is(err, email.ErrInvalidResult) {
+		t.Fatalf("empty html: got %v, want ErrInvalidResult", err)
+	}
+
+	// Missing bundle is lazy at New() and returns ErrBundleNotFound on Render()
+	missing := email.New(email.Config{Dir: t.TempDir()})
+	defer missing.Close()
+	if _, err := missing.Render(ctx, "welcome", nil); !errors.Is(err, email.ErrBundleNotFound) {
+		t.Fatalf("missing bundle: got %v, want ErrBundleNotFound", err)
+	}
+}
+
+func TestRenderTimeoutAndClose(t *testing.T) {
+	r := email.New(email.Config{
+		BundleBytes: []byte(sampleEmailBundle),
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, err := r.Render(ctx, "hang", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("hang: got %v, want DeadlineExceeded", err)
+	}
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := r.Render(context.Background(), "welcome", nil); !errors.Is(err, email.ErrClosed) {
+		t.Fatalf("after Close Render: got %v, want ErrClosed", err)
+	}
+	if _, err := r.Templates(context.Background()); !errors.Is(err, email.ErrClosed) {
+		t.Fatalf("after Close Templates: got %v, want ErrClosed", err)
+	}
+}
+
+func TestTemplatesListAndWarmup(t *testing.T) {
+	r := email.New(email.Config{
+		BundleBytes: []byte(sampleEmailBundle),
+	})
+	defer r.Close()
+
+	ctx := context.Background()
+	if err := r.Warmup(ctx, 1); err != nil {
+		t.Fatalf("Warmup: %v", err)
+	}
+	if st := r.Stats(); st.IdleVMs != 1 {
+		t.Fatalf("expected 1 idle VM after Warmup(1), got %+v", st)
+	}
+
+	list, err := r.Templates(ctx)
+	if err != nil {
+		t.Fatalf("Templates: %v", err)
+	}
+	if len(list) != 2 || list[0].Name != "welcome" || list[1].Name != "async-otp" {
+		t.Fatalf("unexpected template list: %+v", list)
+	}
+	var preview map[string]string
+	if err := json.Unmarshal(list[0].PreviewProps, &preview); err != nil || preview["name"] != "Ada" {
+		t.Fatalf("unexpected previewProps: %s (%v)", list[0].PreviewProps, err)
+	}
+}
+
+func TestDevReloadVsFixedBundle(t *testing.T) {
+	v1 := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>v1</p>", text: "v1" }; }, list() { return []; } };`
+	v2 := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>v2-reloaded</p>", text: "v2" }; }, list() { return []; } };`
+
+	dir := t.TempDir()
+	bundlePath := writeEmailBundle(t, dir, v1)
+
+	devR := email.New(email.Config{Dir: dir, Dev: true})
+	defer devR.Close()
+	prodR := email.New(email.Config{Dir: dir, Dev: false})
+	defer prodR.Close()
+
+	ctx := context.Background()
+	if msg, err := devR.Render(ctx, "x", nil); err != nil || msg.HTML != "<p>v1</p>" {
+		t.Fatalf("dev v1: %+v, err=%v", msg, err)
+	}
+	if msg, err := prodR.Render(ctx, "x", nil); err != nil || msg.HTML != "<p>v1</p>" {
+		t.Fatalf("prod v1: %+v, err=%v", msg, err)
+	}
+
+	// Update file with a bumped mtime and different size.
+	if err := os.WriteFile(bundlePath, []byte(v2), 0600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(bundlePath, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	if msg, err := devR.Render(ctx, "x", nil); err != nil || msg.HTML != "<p>v2-reloaded</p>" {
+		t.Fatalf("dev v2 expected reload, got %+v, err=%v", msg, err)
+	}
+	if msg, err := prodR.Render(ctx, "x", nil); err != nil || msg.HTML != "<p>v1</p>" {
+		t.Fatalf("prod v2 expected fixed bundle, got %+v, err=%v", msg, err)
+	}
+}
+
+func TestFSAndEmbedLoading(t *testing.T) {
+	ctx := context.Background()
+
+	mapFS := fstest.MapFS{
+		"server/entry-email.cjs": {Data: []byte(sampleEmailBundle)},
+	}
+	r1 := email.New(email.Config{FS: mapFS})
+	defer r1.Close()
+	if msg, err := r1.Render(ctx, "welcome", map[string]any{"name": "MapFS"}); err != nil || msg.HTML != "<h1>Hello MapFS</h1>" {
+		t.Fatalf("MapFS render: %+v, err=%v", msg, err)
+	}
+
+	r2 := email.New(email.Config{
+		FS:         embeddedEmailFS,
+		BundlePath: "testdata/bundle/server/entry-email.cjs",
+	})
+	defer r2.Close()
+	if msg, err := r2.Render(ctx, "welcome", map[string]any{"name": "Embed"}); err != nil || msg.HTML != "<h1>Hello Embed</h1>" {
+		t.Fatalf("embed.FS render: %+v, err=%v", msg, err)
+	}
+}

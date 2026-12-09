@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { builtinModules } from 'node:module';
 import path from 'node:path';
 import * as vite from 'vite';
-import type { Plugin, PluginOption, ResolvedConfig } from 'vite';
+import type { BuildOptions, Plugin, PluginOption, ResolvedConfig } from 'vite';
 
 export const DEFAULT_ENTRY_CANDIDATES = [
   'src/entry-server.tsx',
@@ -16,11 +16,12 @@ export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr/, /^vit
 export const DEFAULT_CONDITIONS = ['worker', 'browser', 'module', 'import', 'default'];
 
 const STUB_PREFIX = '\0pb-ssr-stub:';
-const INTERNAL_DEV_PREFIX = /^\/(?:api\/|_\/|@|src\/|node_modules\/|__vite)/;
+const INTERNAL_DEV_PREFIX = /^\/(?:api\/|_\/|@|src\/|node_modules\/|__vite|__emails(?:\/|$))/;
 const CLIENT_FORBIDDEN_MODULES = new Set([
   'pbssr/server',
   'pbssr/react-server',
   'pbssr/vite',
+  'pbssr/email',
   'server-only',
 ]);
 const NODE_BUILTINS = new Set(
@@ -228,4 +229,131 @@ export function extractFetchHandler(mod: Record<string, unknown>): DevFetchHandl
     return mod.fetch as DevFetchHandler;
   }
   return undefined;
+}
+
+export interface GojaBuildConfigOptions {
+  entryAbs: string;
+  outDir: string;
+  fileName: string;
+  globalName: string;
+  target: string;
+  conditions: string[];
+  sourcemap: boolean;
+  minify?: BuildOptions['minify'];
+  isRolldown: boolean;
+}
+
+/**
+ * Create Vite `build` and `ssr` options for a self-contained Goja IIFE bundle.
+ */
+export function createGojaBuildOptions(opts: GojaBuildConfigOptions): {
+  build: BuildOptions & { rolldownOptions?: unknown };
+  ssr: { target: 'webworker'; noExternal: true; resolve: { conditions: string[] } };
+} {
+  const bundlerOptions = {
+    input: opts.entryAbs,
+    output: {
+      entryFileNames: opts.fileName,
+      format: 'iife' as const,
+      name: opts.globalName,
+      ...(opts.isRolldown
+        ? { codeSplitting: false as const }
+        : { inlineDynamicImports: true }),
+      footer: `if (typeof globalThis !== 'undefined' && typeof ${opts.globalName} !== 'undefined') { globalThis.${opts.globalName} = ${opts.globalName}; }`,
+    },
+  };
+
+  const buildOptions: BuildOptions & { rolldownOptions?: unknown } = {
+    ssr: opts.entryAbs,
+    outDir: opts.outDir,
+    emptyOutDir: false,
+    copyPublicDir: false,
+    target: opts.target,
+    minify: opts.minify,
+    sourcemap: opts.sourcemap,
+  };
+
+  if (opts.isRolldown) {
+    buildOptions.rolldownOptions = bundlerOptions;
+  } else {
+    buildOptions.rollupOptions = bundlerOptions;
+  }
+
+  return {
+    build: buildOptions,
+    ssr: {
+      target: 'webworker',
+      noExternal: true,
+      resolve: {
+        conditions: opts.conditions,
+      },
+    },
+  };
+}
+
+export interface BuildGojaBundleOptions {
+  resolvedConfig: ResolvedConfig;
+  entryAbs: string;
+  outAbs: string;
+  globalName: string;
+  target: string;
+  conditions: string[];
+  sourcemap: boolean;
+  define?: Record<string, string>;
+  clientOnlyPackages?: Array<string | RegExp>;
+  clientStubs?: Record<string, string>;
+  enforceBoundaries: boolean;
+  plugins?: Plugin[];
+  jsxAutomatic?: boolean;
+}
+
+/**
+ * Run an isolated Vite sub-build producing a self-contained Goja IIFE bundle.
+ */
+export async function buildGojaBundle(opts: BuildGojaBundleOptions): Promise<void> {
+  const isRolldown = usesRolldown(opts.resolvedConfig);
+  const { build: ssrBuildOptions, ssr } = createGojaBuildOptions({
+    entryAbs: opts.entryAbs,
+    outDir: path.dirname(opts.outAbs),
+    fileName: path.basename(opts.outAbs),
+    globalName: opts.globalName,
+    target: opts.target,
+    conditions: opts.conditions,
+    sourcemap: opts.sourcemap,
+    minify: opts.resolvedConfig.build.minify,
+    isRolldown,
+  });
+
+  const nodeEnv = opts.resolvedConfig.mode === 'development' ? 'development' : 'production';
+  const jsxConfig = opts.jsxAutomatic
+    ? isRolldown
+      ? { oxc: { jsx: { runtime: 'automatic' as const, development: nodeEnv === 'development' } } }
+      : { esbuild: { jsx: 'automatic' as const, jsxDev: nodeEnv === 'development' } }
+    : {};
+
+  await vite.build({
+    configFile: false,
+    root: opts.resolvedConfig.root,
+    mode: opts.resolvedConfig.mode,
+    envDir: opts.resolvedConfig.envDir,
+    envPrefix: opts.resolvedConfig.envPrefix,
+    logLevel: opts.resolvedConfig.logLevel,
+    plugins: [
+      createClientStubPlugin(opts.clientOnlyPackages ?? [], opts.clientStubs ?? {}),
+      ...(opts.enforceBoundaries ? [createBoundaryGuardPlugin('ssr')] : []),
+      ...(opts.plugins ?? []),
+    ],
+    resolve: {
+      alias: opts.resolvedConfig.resolve.alias,
+      conditions: opts.conditions,
+    },
+    define: {
+      ...opts.resolvedConfig.define,
+      'process.env.NODE_ENV': JSON.stringify(nodeEnv),
+      ...opts.define,
+    },
+    ...jsxConfig,
+    ssr,
+    build: ssrBuildOptions,
+  } as vite.InlineConfig);
 }

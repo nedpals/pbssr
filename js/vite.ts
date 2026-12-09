@@ -2,10 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
-import { build, type BuildOptions, type Plugin, type ResolvedConfig } from 'vite';
+import { type Plugin, type PluginOption, type ResolvedConfig, type UserConfig } from 'vite';
+import { escapeHtml } from './server.js';
 import {
+  buildGojaBundle,
   createBoundaryGuardPlugin,
   createClientStubPlugin,
+  createGojaBuildOptions,
   DEFAULT_CONDITIONS,
   DEFAULT_EXCLUDE_PLUGINS,
   extractFetchHandler,
@@ -331,68 +334,21 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
 
       const inheritedPlugins = filterInheritedPlugins(resolvedConfig.plugins, excludePlugins);
 
-      const bundlerOptions = {
-        input: entryAbs,
-        output: {
-          entryFileNames: fileName,
-          format: 'iife' as const,
-          name: globalName,
-          ...(usesRolldown(resolvedConfig)
-            ? { codeSplitting: false as const }
-            : { inlineDynamicImports: true }),
-          footer: `if (typeof globalThis !== 'undefined' && typeof ${globalName} !== 'undefined') { globalThis.${globalName} = ${globalName}; }`,
-        },
-      };
-
-      const ssrBuildOptions: BuildOptions & { rolldownOptions?: unknown } = {
-        ssr: entryAbs,
-        outDir,
-        emptyOutDir: false,
-        copyPublicDir: false,
-        target,
-        minify: resolvedConfig.build.minify,
-        sourcemap,
-      };
-
-      if (usesRolldown(resolvedConfig)) {
-        ssrBuildOptions.rolldownOptions = bundlerOptions;
-      } else {
-        ssrBuildOptions.rollupOptions = bundlerOptions;
-      }
-
-      const nodeEnv = resolvedConfig.mode === 'development' ? 'development' : 'production';
-
       buildingSsr = true;
       try {
-        await build({
-          configFile: false,
-          root: resolvedConfig.root,
-          mode: resolvedConfig.mode,
-          envDir: resolvedConfig.envDir,
-          envPrefix: resolvedConfig.envPrefix,
-          logLevel: resolvedConfig.logLevel,
-          plugins: [
-            createClientStubPlugin(clientOnlyPackages, clientStubs),
-            ...(enforceBoundaries ? [createBoundaryGuardPlugin('ssr')] : []),
-            ...inheritedPlugins,
-          ],
-          resolve: {
-            alias: resolvedConfig.resolve.alias,
-            conditions,
-          },
-          define: {
-            ...resolvedConfig.define,
-            'process.env.NODE_ENV': JSON.stringify(nodeEnv),
-            ...options.define,
-          },
-          ssr: {
-            target: 'webworker',
-            noExternal: true,
-            resolve: {
-              conditions,
-            },
-          },
-          build: ssrBuildOptions,
+        await buildGojaBundle({
+          resolvedConfig,
+          entryAbs,
+          outAbs,
+          globalName,
+          target,
+          conditions,
+          sourcemap,
+          define: options.define,
+          clientOnlyPackages,
+          clientStubs,
+          enforceBoundaries,
+          plugins: inheritedPlugins,
         });
 
         const descriptor = {
@@ -407,6 +363,488 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
         fs.writeFileSync(descriptorPath, JSON.stringify(descriptor, null, 2) + '\n');
       } finally {
         buildingSsr = false;
+      }
+    },
+  };
+
+  const enforceClientBoundaries = enforceBoundaries && !(process.env.VITEST && !enableInTest);
+  return enforceClientBoundaries ? [createBoundaryGuardPlugin('client'), mainPlugin] : [mainPlugin];
+}
+
+export interface PbSsrEmailPluginOptions {
+  /** Probes src/entry-email.{tsx,ts,jsx,js} then entry-email.{tsx,ts,jsx,js} when omitted. */
+  entry?: string;
+  /** Output path relative to root outDir. @default 'server/entry-email.cjs' */
+  outFile?: string;
+  /** Global variable exposed on globalThis. @default '__PB_EMAIL__' */
+  globalName?: string;
+  /** Explicitly force standalone (no web client build / index.html) vs co-hosted mode. Auto-detected when omitted. */
+  standalone?: boolean;
+  /** Dev preview base path during `vite dev`. Pass `false` to disable. @default '/__emails' */
+  preview?: string | false;
+  /** Custom module stubs merged on top of default prettier stubs. */
+  stubs?: Record<string, string>;
+  /** Extra define replacements. */
+  define?: Record<string, string>;
+  /** ECMAScript target (Goja-compatible). @default 'es2020' */
+  target?: string;
+  /** Resolve conditions. @default ['worker', 'browser', 'module', 'import', 'default'] */
+  conditions?: string[];
+  /** Emit sourcemaps. @default false */
+  sourcemap?: boolean;
+  /** Allow email sub-build when VITEST is set. @default false */
+  enableInTest?: boolean;
+  /** Enforce Node built-in & client import guards. @default true */
+  enforceBoundaries?: boolean;
+}
+
+const DEFAULT_EMAIL_ENTRY_CANDIDATES = [
+  'src/entry-email.tsx',
+  'src/entry-email.ts',
+  'src/entry-email.jsx',
+  'src/entry-email.js',
+  'entry-email.tsx',
+  'entry-email.ts',
+  'entry-email.jsx',
+  'entry-email.js',
+] as const;
+
+const DEFAULT_EMAIL_STUBS: Record<string, string> = {
+  prettier: 'export default {}; export async function format(s) { return s; }',
+};
+
+function tryResolveEmailEntryPath(root: string, entry?: string): string | undefined {
+  if (entry !== undefined) {
+    const entryAbs = path.resolve(root, entry);
+    return fs.existsSync(entryAbs) ? entryAbs : undefined;
+  }
+  for (const candidate of DEFAULT_EMAIL_ENTRY_CANDIDATES) {
+    const candidateAbs = path.resolve(root, candidate);
+    if (fs.existsSync(candidateAbs)) {
+      return candidateAbs;
+    }
+  }
+  return undefined;
+}
+
+function resolveEmailEntryPath(root: string, entry?: string): string {
+  const resolved = tryResolveEmailEntryPath(root, entry);
+  if (resolved) return resolved;
+
+  if (entry !== undefined) {
+    throw new Error(
+      `pb-ssr-email: email entry is missing: ${path.resolve(root, entry)}. Create it exporting defineEmails({ ... }), or update pbssrEmail({ entry: '...' }) in your Vite config.`,
+    );
+  }
+  const fallbackAbs = path.resolve(root, DEFAULT_EMAIL_ENTRY_CANDIDATES[0]);
+  throw new Error(
+    `pb-ssr-email: email entry is missing: ${fallbackAbs} (also checked ${DEFAULT_EMAIL_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting defineEmails({ ... }), or set pbssrEmail({ entry: '...' }) in your Vite config.`,
+  );
+}
+
+function hasPluginNamed(plugins: readonly PluginOption[] | undefined, name: string): boolean {
+  if (!plugins) return false;
+  for (const item of plugins) {
+    if (!item) continue;
+    if (Array.isArray(item)) {
+      if (hasPluginNamed(item, name)) return true;
+    } else if (typeof item === 'object' && 'name' in item && item.name === name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function detectStandaloneEmailMode(userConfig: UserConfig, root: string): boolean {
+  if (hasPluginNamed(userConfig.plugins, 'pb-ssr')) return false;
+  const buildCfg = userConfig.build as (UserConfig['build'] & { rolldownOptions?: { input?: unknown } }) | undefined;
+  if (buildCfg?.rollupOptions?.input || buildCfg?.rolldownOptions?.input || buildCfg?.lib) {
+    return false;
+  }
+  return !fs.existsSync(path.join(root, 'index.html'));
+}
+
+function normalizePreviewBase(preview: string): string {
+  const trimmed = preview.replace(/^\/+|\/+$/g, '');
+  return trimmed ? `/${trimmed}` : '/__emails';
+}
+
+interface PreviewEmailBundle {
+  list(): Array<{ name: string; previewProps?: unknown }>;
+  render(
+    name: string,
+    props?: Record<string, unknown>,
+  ): Promise<{ html: string; text: string; subject?: string }>;
+}
+
+function extractEmailBundle(mod: Record<string, unknown>): PreviewEmailBundle | undefined {
+  const candidates = [mod.default, mod.emails, mod];
+  for (const candidate of candidates) {
+    if (
+      candidate &&
+      typeof candidate === 'object' &&
+      'list' in candidate &&
+      typeof candidate.list === 'function' &&
+      'render' in candidate &&
+      typeof candidate.render === 'function'
+    ) {
+      return candidate as PreviewEmailBundle;
+    }
+  }
+  return undefined;
+}
+
+function renderEmailGalleryHtml(previewBase: string, templates: Array<{ name: string; previewProps?: unknown }>): string {
+  const items = templates.length === 0
+    ? '<p class="empty">No email templates registered.</p>'
+    : `<ul class="list">${templates
+        .map((t) => {
+          const href = `${previewBase}/${encodeURIComponent(t.name)}`;
+          return `<li><a href="${escapeHtml(href)}"><strong>${escapeHtml(t.name)}</strong></a></li>`;
+        })
+        .join('')}</ul>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Email Previews</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 720px; padding: 0 1rem; color: #111827; }
+    h1 { font-size: 1.5rem; margin-bottom: 1rem; }
+    .list { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
+    .list a { display: block; padding: 0.75rem 1rem; border: 1px solid #e5e7eb; border-radius: 8px; text-decoration: none; color: inherit; }
+    .list a:hover { border-color: #6366f1; background: #f9fafb; }
+    .empty { color: #6b7280; }
+  </style>
+</head>
+<body>
+  <h1>Email Previews</h1>
+  ${items}
+</body>
+</html>`;
+}
+
+function renderEmailPreviewHtml(
+  previewBase: string,
+  name: string,
+  rendered: { html: string; text: string; subject?: string },
+): string {
+  const selfPath = `${previewBase}/${encodeURIComponent(name)}`;
+  const subjectLine = rendered.subject
+    ? `<p class="meta"><strong>Subject:</strong> ${escapeHtml(rendered.subject)}</p>`
+    : '';
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(name)} — Email Preview</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 1.5rem auto; max-width: 960px; padding: 0 1rem; color: #111827; }
+    header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+    h1 { font-size: 1.25rem; margin: 0; }
+    nav { display: flex; gap: 0.75rem; font-size: 0.875rem; }
+    nav a { color: #4f46e5; text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    .meta { margin: 0.25rem 0 1rem; color: #374151; }
+    iframe { width: 100%; min-height: 540px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
+    h2 { font-size: 1rem; margin: 1.5rem 0 0.5rem; }
+    pre { padding: 1rem; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb; white-space: pre-wrap; word-break: break-word; font-size: 0.875rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>${escapeHtml(name)}</h1>
+    <nav>
+      <a href="${escapeHtml(previewBase)}">All templates</a>
+      <a href="${escapeHtml(`${selfPath}?format=html`)}">Raw HTML</a>
+      <a href="${escapeHtml(`${selfPath}?format=text`)}">Plain Text</a>
+      <a href="${escapeHtml(`${selfPath}?format=json`)}">JSON</a>
+    </nav>
+  </header>
+  ${subjectLine}
+  <iframe title="${escapeHtml(name)}" srcdoc="${escapeHtml(rendered.html)}"></iframe>
+  <h2>Plain Text</h2>
+  <pre>${escapeHtml(rendered.text)}</pre>
+</body>
+</html>`;
+}
+
+/**
+ * Vite plugin that provides `/__emails` dev preview and builds a self-contained Goja IIFE email bundle.
+ */
+export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
+  const outFile = options.outFile ?? 'server/entry-email.cjs';
+  const globalName = options.globalName ?? '__PB_EMAIL__';
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(globalName)) {
+    throw new Error(`pb-ssr-email: globalName must be a valid JavaScript identifier, got ${JSON.stringify(globalName)}`);
+  }
+  const target = options.target ?? 'es2020';
+  const conditions = options.conditions ?? DEFAULT_CONDITIONS;
+  const sourcemap = options.sourcemap ?? false;
+  const enableInTest = options.enableInTest ?? false;
+  const enforceBoundaries = options.enforceBoundaries ?? true;
+  const previewBase = options.preview === false ? '' : normalizePreviewBase(options.preview ?? '/__emails');
+  const mergedStubs = { ...DEFAULT_EMAIL_STUBS, ...options.stubs };
+
+  const stubPlugin = createClientStubPlugin([], mergedStubs);
+  const stubResolve = stubPlugin.resolveId as ((id: string) => string | null) | undefined;
+  const stubLoad = stubPlugin.load as ((id: string) => string | null) | undefined;
+  const ssrBoundaryGuard = createBoundaryGuardPlugin('ssr');
+  const ssrBoundaryResolve = ssrBoundaryGuard.resolveId as
+    | ((id: string, importer?: string, opts?: { ssr?: boolean }) => string | null)
+    | undefined;
+
+  let resolvedConfig: ResolvedConfig | undefined;
+  let rootOutDir = 'dist';
+  let isStandalone = false;
+  let buildingEmail = false;
+
+  const mainPlugin: Plugin = {
+    name: 'pb-ssr-email',
+    config(userConfig, env) {
+      const root = userConfig.root ? path.resolve(userConfig.root) : process.cwd();
+      isStandalone = options.standalone ?? detectStandaloneEmailMode(userConfig, root);
+
+      const rawOutDir = (userConfig.build?.outDir ?? 'dist').replace(/\/+$/, '') || 'dist';
+      rootOutDir = rawOutDir.endsWith('/client')
+        ? rawOutDir.slice(0, -'/client'.length) || '.'
+        : rawOutDir;
+
+      if (!isStandalone || env.command !== 'build' || userConfig.build?.ssr) {
+        return;
+      }
+
+      const entryAbs = resolveEmailEntryPath(root, options.entry);
+      const rootOutDirAbs = path.resolve(root, rootOutDir);
+      const outAbs = path.resolve(rootOutDirAbs, outFile);
+      const entryRelative = path.relative(rootOutDirAbs, outAbs).split(path.sep).join('/');
+      if (entryRelative.startsWith('../') || path.isAbsolute(entryRelative)) {
+        throw new Error('pb-ssr-email: outFile must stay inside the build output directory');
+      }
+
+      const isRolldown = usesRolldown();
+      const { build: ssrBuildOptions, ssr } = createGojaBuildOptions({
+        entryAbs,
+        outDir: path.dirname(outAbs),
+        fileName: path.basename(outAbs),
+        globalName,
+        target,
+        conditions,
+        sourcemap,
+        minify: userConfig.build?.minify,
+        isRolldown,
+      });
+      const nodeEnv = env.mode === 'development' ? 'development' : 'production';
+      const userWithOxc = userConfig as UserConfig & { oxc?: unknown };
+      const jsxConfig = isRolldown
+        ? !userWithOxc.oxc
+          ? { oxc: { jsx: { runtime: 'automatic' as const, development: nodeEnv === 'development' } } }
+          : {}
+        : !userConfig.esbuild
+          ? { esbuild: { jsx: 'automatic' as const, jsxDev: nodeEnv === 'development' } }
+          : {};
+
+      return {
+        resolve: {
+          conditions,
+        },
+        define: {
+          'process.env.NODE_ENV': JSON.stringify(nodeEnv),
+          ...options.define,
+        },
+        ...jsxConfig,
+        ssr,
+        build: ssrBuildOptions,
+      } as UserConfig;
+    },
+    configResolved(config) {
+      resolvedConfig = config;
+    },
+    resolveId(id, importer, opts) {
+      const activeForEmail =
+        (resolvedConfig?.command === 'serve' && opts?.ssr) ||
+        (resolvedConfig?.command === 'build' && isStandalone);
+      if (!activeForEmail) return null;
+
+      if (stubResolve) {
+        const stubbed = stubResolve(id);
+        if (stubbed) return stubbed;
+      }
+      if (enforceBoundaries && resolvedConfig?.command === 'build' && isStandalone && ssrBoundaryResolve) {
+        return ssrBoundaryResolve(id, importer, opts);
+      }
+      return null;
+    },
+    load(id) {
+      const activeForEmail =
+        resolvedConfig?.command === 'serve' ||
+        (resolvedConfig?.command === 'build' && isStandalone);
+      if (!activeForEmail) return null;
+      return stubLoad ? stubLoad(id) : null;
+    },
+    configureServer(server) {
+      if (!previewBase) return;
+      server.middlewares.use(async (req, res, next) => {
+        const method = req.method?.toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') {
+          return next();
+        }
+
+        const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+        const pathname = reqUrl.pathname;
+
+        if (isStandalone && pathname === '/') {
+          res.statusCode = 302;
+          res.setHeader('location', previewBase);
+          res.end();
+          return;
+        }
+
+        if (pathname !== previewBase && !pathname.startsWith(`${previewBase}/`)) {
+          return next();
+        }
+
+        const entryAbs = tryResolveEmailEntryPath(server.config.root, options.entry);
+        if (!entryAbs) {
+          res.statusCode = 404;
+          res.setHeader('content-type', 'text/plain; charset=utf-8');
+          res.end('pb-ssr-email: email entry not found. Create src/entry-email.tsx or set pbssrEmail({ entry }).');
+          return;
+        }
+
+        try {
+          const mod = await server.ssrLoadModule(entryAbs);
+          const bundle = extractEmailBundle(mod);
+          if (!bundle) {
+            res.statusCode = 500;
+            res.setHeader('content-type', 'text/plain; charset=utf-8');
+            res.end('pb-ssr-email: email entry does not export a defineEmails() bundle.');
+            return;
+          }
+
+          const subpath = pathname.slice(previewBase.length).replace(/^\/+/, '');
+          if (subpath === '') {
+            const html = renderEmailGalleryHtml(previewBase, bundle.list());
+            res.statusCode = 200;
+            res.setHeader('content-type', 'text/html; charset=utf-8');
+            res.end(method === 'HEAD' ? undefined : html);
+            return;
+          }
+
+          let name: string;
+          try {
+            name = decodeURIComponent(subpath);
+          } catch {
+            res.statusCode = 400;
+            res.setHeader('content-type', 'text/plain; charset=utf-8');
+            res.end('Invalid template name encoding');
+            return;
+          }
+
+          const info = bundle.list().find((t) => t.name === name);
+          if (!info) {
+            res.statusCode = 404;
+            res.setHeader('content-type', 'text/plain; charset=utf-8');
+            res.end(`Unknown email template "${name}"`);
+            return;
+          }
+
+          let queryProps: Record<string, unknown> = {};
+          const propsParam = reqUrl.searchParams.get('props');
+          if (propsParam !== null) {
+            try {
+              const parsed: unknown = JSON.parse(propsParam);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                queryProps = parsed as Record<string, unknown>;
+              }
+            } catch {
+              res.statusCode = 400;
+              res.setHeader('content-type', 'text/plain; charset=utf-8');
+              res.end('Invalid JSON in props query parameter');
+              return;
+            }
+          }
+
+          const baseProps =
+            info.previewProps && typeof info.previewProps === 'object' && !Array.isArray(info.previewProps)
+              ? (info.previewProps as Record<string, unknown>)
+              : {};
+          const rendered = await bundle.render(name, { ...baseProps, ...queryProps });
+          const format = reqUrl.searchParams.get('format');
+
+          if (format === 'json') {
+            res.statusCode = 200;
+            res.setHeader('content-type', 'application/json; charset=utf-8');
+            res.end(method === 'HEAD' ? undefined : JSON.stringify(rendered));
+            return;
+          }
+          if (format === 'text') {
+            res.statusCode = 200;
+            res.setHeader('content-type', 'text/plain; charset=utf-8');
+            if (rendered.subject) res.setHeader('x-email-subject', rendered.subject);
+            res.end(method === 'HEAD' ? undefined : rendered.text);
+            return;
+          }
+          if (format === 'html') {
+            res.statusCode = 200;
+            res.setHeader('content-type', 'text/html; charset=utf-8');
+            if (rendered.subject) res.setHeader('x-email-subject', rendered.subject);
+            res.end(method === 'HEAD' ? undefined : rendered.html);
+            return;
+          }
+
+          const html = renderEmailPreviewHtml(previewBase, name, rendered);
+          res.statusCode = 200;
+          res.setHeader('content-type', 'text/html; charset=utf-8');
+          res.end(method === 'HEAD' ? undefined : html);
+        } catch (err) {
+          if (err instanceof Error) {
+            server.ssrFixStacktrace(err);
+          }
+          server.config.logger.error(String(err instanceof Error ? err.stack ?? err.message : err));
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader('content-type', 'text/plain; charset=utf-8');
+            res.end(err instanceof Error ? err.message : String(err));
+          } else {
+            res.end();
+          }
+        }
+      });
+    },
+    async closeBundle() {
+      if (!resolvedConfig || resolvedConfig.command !== 'build' || buildingEmail) return;
+      if (isStandalone) return;
+      if (resolvedConfig.build.ssr) return;
+      if (process.env.VITEST && !enableInTest) return;
+
+      const entryAbs = resolveEmailEntryPath(resolvedConfig.root, options.entry);
+      const rootOutDirAbs = path.resolve(resolvedConfig.root, rootOutDir);
+      const outAbs = path.resolve(rootOutDirAbs, outFile);
+      const entryRelative = path.relative(rootOutDirAbs, outAbs).split(path.sep).join('/');
+      if (entryRelative.startsWith('../') || path.isAbsolute(entryRelative)) {
+        throw new Error('pb-ssr-email: outFile must stay inside the build output directory');
+      }
+
+      buildingEmail = true;
+      try {
+        await buildGojaBundle({
+          resolvedConfig,
+          entryAbs,
+          outAbs,
+          globalName,
+          target,
+          conditions,
+          sourcemap,
+          define: options.define,
+          clientStubs: mergedStubs,
+          enforceBoundaries,
+          plugins: [],
+          jsxAutomatic: true,
+        });
+      } finally {
+        buildingEmail = false;
       }
     },
   };
