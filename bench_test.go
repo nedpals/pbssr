@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/dop251/goja"
 )
 
 func BenchmarkRenderWarmPool(b *testing.B) {
@@ -136,17 +134,18 @@ globalThis.__PB_SSR__ = {
   }
 };`),
 	})
-	st, err := r.loadState()
-	if err != nil {
-		b.Fatal(err)
-	}
+	defer r.Close()
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := r.newVM(goja.New(), st.program); err != nil {
+		req := httptest.NewRequest(http.MethodGet, "/cold", nil)
+		res, err := r.Fetch(req, FetchOptions{FreshVM: true})
+		if err != nil {
 			b.Fatal(err)
 		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
 	}
 }
 

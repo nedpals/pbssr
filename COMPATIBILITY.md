@@ -1,7 +1,7 @@
 # Choosing an integration
 
 PBSSR executes a trusted JavaScript `fetch(Request, context) -> Response` entry in
-Goja. React and PocketBase are optional. It is an SSR runtime with adapters, not a
+Goja (or arbitrary JS entrypoints via `pbssr/runtime`'s `Runtime.Call` / `Runtime.Run`, with `pbssr/fetch` as a bolt-on `runtime.Module`). React and PocketBase are optional. It is an SSR runtime with adapters, not a
 replacement build system or a drop-in deployment adapter for every web framework.
 
 ## Compatibility matrix

@@ -1,4 +1,4 @@
-package pbssr
+package runtime
 
 import (
 	"crypto/hmac"
@@ -110,7 +110,7 @@ func installCryptoSubtle(vm *goja.Runtime, cryptoObj *goja.Object) {
 			return vm.ToValue(promise)
 		}
 
-		data, err := extractBytes(vm, call.Argument(1))
+		data, err := ExtractBytes(vm, call.Argument(1))
 		if err != nil {
 			rejectWithTypeError(reject, "crypto.subtle.digest: "+err.Error())
 			return vm.ToValue(promise)
@@ -138,7 +138,7 @@ func installCryptoSubtle(vm *goja.Runtime, cryptoObj *goja.Object) {
 			return vm.ToValue(promise)
 		}
 
-		keyBytes, err := extractBytes(vm, call.Argument(1))
+		keyBytes, err := ExtractBytes(vm, call.Argument(1))
 		if err != nil {
 			rejectWithTypeError(reject, "crypto.subtle.importKey: "+err.Error())
 			return vm.ToValue(promise)
@@ -233,7 +233,7 @@ func installCryptoSubtle(vm *goja.Runtime, cryptoObj *goja.Object) {
 			return vm.ToValue(promise)
 		}
 
-		data, err := extractBytes(vm, call.Argument(2))
+		data, err := ExtractBytes(vm, call.Argument(2))
 		if err != nil {
 			rejectWithTypeError(reject, "crypto.subtle.sign: "+err.Error())
 			return vm.ToValue(promise)
@@ -273,13 +273,13 @@ func installCryptoSubtle(vm *goja.Runtime, cryptoObj *goja.Object) {
 			return vm.ToValue(promise)
 		}
 
-		sig, err := extractBytes(vm, call.Argument(2))
+		sig, err := ExtractBytes(vm, call.Argument(2))
 		if err != nil {
 			rejectWithTypeError(reject, "crypto.subtle.verify: signature: "+err.Error())
 			return vm.ToValue(promise)
 		}
 
-		data, err := extractBytes(vm, call.Argument(3))
+		data, err := ExtractBytes(vm, call.Argument(3))
 		if err != nil {
 			rejectWithTypeError(reject, "crypto.subtle.verify: data: "+err.Error())
 			return vm.ToValue(promise)

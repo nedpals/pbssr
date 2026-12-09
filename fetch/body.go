@@ -1,4 +1,4 @@
-package pbssr
+package fetch
 
 import (
 	"bytes"
@@ -11,18 +11,19 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-func extractRequestBody(vm *goja.Runtime, ctx *vmContext, reqObj *goja.Object, headers http.Header) ([]byte, bool, error) {
+func extractRequestBody(vm *goja.Runtime, v *runtime.VM, maxBytes int64, reqObj *goja.Object, headers http.Header) ([]byte, bool, error) {
 	if used := reqObj.Get("bodyUsed"); used != nil && used.ToBoolean() {
 		return nil, false, errors.New("request body has already been read")
 	}
 	if fd := reqObj.Get("_formData"); fd != nil && !goja.IsUndefined(fd) && !goja.IsNull(fd) {
 		_ = reqObj.Set("bodyUsed", true)
-		return serializeBody(vm, ctx, fd, headers, true)
+		return serializeBody(vm, v, maxBytes, fd, headers, true)
 	}
 	if b := reqObj.Get("_bytes"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
-		raw, err := extractBytes(vm, b)
+		raw, err := runtime.ExtractBytes(vm, b)
 		if err != nil {
 			return nil, false, err
 		}
@@ -39,7 +40,7 @@ func extractRequestBody(vm *goja.Runtime, ctx *vmContext, reqObj *goja.Object, h
 			return nil, false, errors.New("request body stream is not an object")
 		}
 		_ = reqObj.Set("bodyUsed", true)
-		raw, err := drainReadableStream(vm, ctx, streamObj)
+		raw, err := drainReadableStream(vm, v, maxBytes, streamObj)
 		if err != nil {
 			return nil, false, err
 		}
@@ -48,7 +49,7 @@ func extractRequestBody(vm *goja.Runtime, ctx *vmContext, reqObj *goja.Object, h
 	return nil, false, nil
 }
 
-func drainReadableStream(vm *goja.Runtime, ctx *vmContext, streamObj *goja.Object) ([]byte, error) {
+func drainReadableStream(vm *goja.Runtime, v *runtime.VM, maxBytes int64, streamObj *goja.Object) ([]byte, error) {
 	getReaderFn, ok := goja.AssertFunction(streamObj.Get("getReader"))
 	if !ok {
 		return nil, errors.New("ReadableStream.getReader is not a function")
@@ -77,11 +78,6 @@ func drainReadableStream(vm *goja.Runtime, ctx *vmContext, streamObj *goja.Objec
 		}
 	}
 
-	var maxBytes int64
-	if ctx != nil {
-		maxBytes = ctx.maxRequestBodyBytes
-	}
-
 	var buf []byte
 	for {
 		val, err := readFn(readerObj)
@@ -92,8 +88,8 @@ func drainReadableStream(vm *goja.Runtime, ctx *vmContext, streamObj *goja.Objec
 			return nil, errors.New("ReadableStreamDefaultReader.read did not return a Promise")
 		}
 		p := val.Export().(*goja.Promise)
-		if p.State() == goja.PromiseStatePending && ctx != nil && len(ctx.zeroTimers) > 0 {
-			if err := ctx.drainZeroTimers(func() bool {
+		if p.State() == goja.PromiseStatePending && v != nil {
+			if err := v.DrainZeroTimers(func() bool {
 				return p.State() != goja.PromiseStatePending
 			}); err != nil {
 				cancelStream()
@@ -110,7 +106,7 @@ func drainReadableStream(vm *goja.Runtime, ctx *vmContext, streamObj *goja.Objec
 			if chunkVal == nil || goja.IsUndefined(chunkVal) || goja.IsNull(chunkVal) {
 				continue
 			}
-			chunk, err := extractBytes(vm, chunkVal)
+			chunk, err := runtime.ExtractBytes(vm, chunkVal)
 			if err != nil {
 				chunk = []byte(chunkVal.String())
 			}
@@ -120,7 +116,7 @@ func drainReadableStream(vm *goja.Runtime, ctx *vmContext, streamObj *goja.Objec
 			}
 			buf = append(buf, chunk...)
 		case goja.PromiseStateRejected:
-			return nil, errors.New(formatJSValue(p.Result()))
+			return nil, errors.New(runtime.FormatJSValue(p.Result()))
 		default:
 			cancelStream()
 			return nil, errors.New("request body stream did not settle synchronously")
@@ -128,23 +124,23 @@ func drainReadableStream(vm *goja.Runtime, ctx *vmContext, streamObj *goja.Objec
 	}
 }
 
-func serializeBody(vm *goja.Runtime, ctx *vmContext, body goja.Value, headers http.Header, fromRequest bool) ([]byte, bool, error) {
+func serializeBody(vm *goja.Runtime, v *runtime.VM, maxBytes int64, body goja.Value, headers http.Header, fromRequest bool) ([]byte, bool, error) {
 	if body == nil || goja.IsUndefined(body) || goja.IsNull(body) {
 		return nil, false, nil
 	}
-	if raw, err := extractBytes(vm, body); err == nil {
+	if raw, err := runtime.ExtractBytes(vm, body); err == nil {
 		return bytes.Clone(raw), true, nil
 	}
 	if obj, ok := body.(*goja.Object); ok {
 		if isReadableStream(vm, obj) {
-			raw, err := drainReadableStream(vm, ctx, obj)
+			raw, err := drainReadableStream(vm, v, maxBytes, obj)
 			if err != nil {
 				return nil, false, err
 			}
 			return raw, true, nil
 		}
 		if b := obj.Get("_bytes"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
-			if raw, err := extractBytes(vm, b); err == nil {
+			if raw, err := runtime.ExtractBytes(vm, b); err == nil {
 				if headers.Get("Content-Type") == "" {
 					if t := obj.Get("type"); t != nil && !goja.IsUndefined(t) && !goja.IsNull(t) && t.String() != "" {
 						headers.Set("Content-Type", t.String())
@@ -239,7 +235,7 @@ func serializeFormData(vm *goja.Runtime, entriesVal goja.Value) ([]byte, string,
 
 		if vObj, ok := valVal.(*goja.Object); ok {
 			if b := vObj.Get("_bytes"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
-				if raw, err := extractBytes(vm, b); err == nil {
+				if raw, err := runtime.ExtractBytes(vm, b); err == nil {
 					filename := "blob"
 					if nameVal := vObj.Get("name"); nameVal != nil && !goja.IsUndefined(nameVal) && !goja.IsNull(nameVal) && nameVal.String() != "" {
 						filename = nameVal.String()
@@ -273,7 +269,9 @@ func serializeFormData(vm *goja.Runtime, entriesVal goja.Value) ([]byte, string,
 	return buf.Bytes(), mw.FormDataContentType(), nil
 }
 
-func extractHeadersInto(vm *goja.Runtime, val goja.Value, dst http.Header) {
+// ExtractHeadersInto copies header entries from a JS Headers instance, array of
+// [name, value] pairs, or plain object into dst.
+func ExtractHeadersInto(vm *goja.Runtime, val goja.Value, dst http.Header) {
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
 		return
 	}

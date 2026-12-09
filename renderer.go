@@ -3,53 +3,27 @@ package pbssr
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
-	"reflect"
-	"runtime"
-	"strings"
-	"sync"
-	"sync/atomic"
+	goruntime "runtime"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-type bundleState struct {
-	modTime time.Time
-	size    int64
-	program *goja.Program
-	idle    chan *pooledVM
-}
-
-type pooledVM struct {
-	vm       *goja.Runtime
-	ctx      *vmContext
-	entry    *goja.Object
-	renders  int
-	lastUsed time.Time
-}
+const (
+	defaultRenderTimeout         = 3 * time.Second
+	defaultMaxRendersPerVM       = 500
+	defaultMaxIdleTime           = 5 * time.Minute
+	defaultMaxFetchCount         = 32
+	defaultMaxFetchResponseBytes = 8 << 20 // 8 MiB
+)
 
 // Renderer compiles an SSR bundle once and pools initialized Goja VMs across requests.
 // It automatically reloads the bundle if the file's modification time or size changes.
 type Renderer struct {
-	cfg   Config
-	slots chan struct{}
-
-	closed        atomic.Bool
-	activeRenders atomic.Int64
-	totalRenders  atomic.Int64
-	vmCreations   atomic.Int64
-	vmRecycles    atomic.Int64
-	vmEvictions   atomic.Int64
-	bundleReloads atomic.Int64
-
-	mu    sync.RWMutex
-	state *bundleState
+	cfg Config
+	rt  *runtime.Runtime
 }
 
 // New creates a new SSR Renderer with the provided configuration.
@@ -67,13 +41,13 @@ func New(cfg Config) *Renderer {
 		cfg.RenderTimeout = defaultRenderTimeout
 	}
 	if cfg.MaxConcurrent == 0 {
-		cfg.MaxConcurrent = max(2, min(8, runtime.GOMAXPROCS(0)))
+		cfg.MaxConcurrent = max(2, min(8, goruntime.GOMAXPROCS(0)))
 	}
 	if cfg.PoolSize == 0 {
 		if cfg.MaxConcurrent > 0 {
 			cfg.PoolSize = cfg.MaxConcurrent
 		} else {
-			cfg.PoolSize = max(2, runtime.GOMAXPROCS(0))
+			cfg.PoolSize = max(2, goruntime.GOMAXPROCS(0))
 		}
 	}
 	if cfg.MaxRendersPerVM == 0 {
@@ -91,559 +65,69 @@ func New(cfg Config) *Renderer {
 	if cfg.MaxResponseBodyBytes == 0 {
 		cfg.MaxResponseBodyBytes = defaultMaxResponseBodyBytes
 	}
-	r := &Renderer{cfg: cfg}
-	if cfg.MaxConcurrent > 0 {
-		r.slots = make(chan struct{}, cfg.MaxConcurrent)
+
+	fetchMod := fetch.New(fetch.Config{
+		Handler:               cfg.Handler,
+		AllowFetch:            cfg.AllowFetch,
+		AllowJSCredentials:    cfg.AllowJSCredentials,
+		Transport:             cfg.Transport,
+		DisableOutboundFetch:  cfg.DisableOutboundFetch,
+		AllowOutboundFetch:    cfg.AllowOutboundFetch,
+		MaxFetchCount:         cfg.MaxFetchCount,
+		MaxFetchResponseBytes: cfg.MaxFetchResponseBytes,
+		MaxRequestBodyBytes:   cfg.MaxRequestBodyBytes,
+	})
+
+	modules := make([]runtime.Module, 0, 1+len(cfg.Modules))
+	modules = append(modules, fetchMod)
+	modules = append(modules, cfg.Modules...)
+
+	rt := runtime.New(runtime.Config{
+		BuildDir:             cfg.BuildDir,
+		BundlePath:           cfg.BundlePath,
+		BundleFS:             cfg.BundleFS,
+		BundleBytes:          cfg.BundleBytes,
+		BundleName:           cfg.BundleName,
+		FixedBundle:          cfg.FixedBundle,
+		GlobalName:           cfg.GlobalName,
+		RenderTimeout:        cfg.RenderTimeout,
+		MaxConcurrent:        cfg.MaxConcurrent,
+		AcquireTimeout:       cfg.AcquireTimeout,
+		PoolSize:             cfg.PoolSize,
+		MaxRendersPerVM:      cfg.MaxRendersPerVM,
+		MaxIdleTime:          cfg.MaxIdleTime,
+		MaxTimerTicks:        cfg.MaxTimerTicks,
+		ExposeWindow:         cfg.ExposeWindow,
+		DisableGlobalCleanup: cfg.DisableGlobalCleanup,
+		Modules:              modules,
+		OnInitVM:             cfg.OnInitVM,
+		Logger:               cfg.Logger,
+	})
+
+	return &Renderer{
+		cfg: cfg,
+		rt:  rt,
 	}
-	return r
 }
 
-func (r *Renderer) poolSize() int {
-	if r.cfg.PoolSize > 0 {
-		return r.cfg.PoolSize
-	}
-	if r.cfg.MaxConcurrent > 0 {
-		return r.cfg.MaxConcurrent
-	}
-	return max(2, runtime.GOMAXPROCS(0))
-}
-
-func (r *Renderer) fsBundlePath() string {
-	return strings.TrimPrefix(filepath.ToSlash(r.cfg.BundlePath), "/")
-}
-
-func (s *bundleState) matches(info fs.FileInfo) bool {
-	return s != nil && s.modTime.Equal(info.ModTime()) && s.size == info.Size()
-}
-
-func (r *Renderer) statBundle() (fs.FileInfo, error) {
-	if r.cfg.BundleFS != nil {
-		info, err := fs.Stat(r.cfg.BundleFS, r.fsBundlePath())
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-			}
-			return nil, fmt.Errorf("pbssr: stat bundle: %w", err)
-		}
-		return info, nil
-	}
-	info, err := os.Stat(r.cfg.BundlePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-		}
-		return nil, fmt.Errorf("pbssr: stat bundle: %w", err)
-	}
-	return info, nil
-}
-
-func (r *Renderer) readBundle() ([]byte, string, error) {
-	if r.cfg.BundleFS != nil {
-		p := r.fsBundlePath()
-		src, err := fs.ReadFile(r.cfg.BundleFS, p)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, "", fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-			}
-			return nil, "", fmt.Errorf("pbssr: read bundle: %w", err)
-		}
-		return src, p, nil
-	}
-	src, err := os.ReadFile(r.cfg.BundlePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, "", fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-		}
-		return nil, "", fmt.Errorf("pbssr: read bundle: %w", err)
-	}
-	return src, r.cfg.BundlePath, nil
-}
-
-func (r *Renderer) loadState() (*bundleState, error) {
-	if len(r.cfg.BundleBytes) > 0 {
-		r.mu.RLock()
-		st := r.state
-		r.mu.RUnlock()
-		if st != nil {
-			return st, nil
-		}
-
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.state != nil {
-			return r.state, nil
-		}
-		name := r.cfg.BundleName
-		if name == "" {
-			name = "entry-server.cjs"
-		}
-		prog, err := goja.Compile(name, string(r.cfg.BundleBytes), false)
-		if err != nil {
-			return nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
-		}
-		st = &bundleState{
-			program: prog,
-			idle:    make(chan *pooledVM, r.poolSize()),
-		}
-		r.state = st
-		r.bundleReloads.Add(1)
-		return st, nil
-	}
-
-	if r.cfg.FixedBundle {
-		r.mu.RLock()
-		st := r.state
-		r.mu.RUnlock()
-		if st != nil {
-			return st, nil
-		}
-	}
-	info, err := r.statBundle()
-	if err != nil {
-		return nil, err
-	}
-
-	r.mu.RLock()
-	st := r.state
-	r.mu.RUnlock()
-	if st.matches(info) {
-		return st, nil
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.cfg.FixedBundle && r.state != nil {
-		return r.state, nil
-	}
-	info, err = r.statBundle()
-	if err != nil {
-		return nil, err
-	}
-	if r.state.matches(info) {
-		return r.state, nil
-	}
-
-	src, name, err := r.readBundle()
-	if err != nil {
-		return nil, err
-	}
-	prog, err := goja.Compile(name, string(src), false)
-	if err != nil {
-		return nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
-	}
-	st = &bundleState{
-		modTime: info.ModTime(),
-		size:    info.Size(),
-		program: prog,
-		idle:    make(chan *pooledVM, r.poolSize()),
-	}
-	old := r.state
-	r.state = st
-	r.bundleReloads.Add(1)
-	if old != nil {
-		drainIdlePool(old.idle)
-	}
-	return st, nil
-}
-
-var browserOnlyGlobals = []string{"window", "document", "HTMLElement", "Element", "MutationObserver"}
-
-func wrapBundleExecError(err error) error {
-	msg := err.Error()
-	if strings.Contains(msg, "ReferenceError:") {
-		for _, g := range browserOnlyGlobals {
-			if strings.Contains(msg, g+" is not defined") {
-				return fmt.Errorf("pbssr: execute bundle (%s is browser-only; configure clientOnlyPackages/clientStubs in pbssr/vite or guard with typeof window !== 'undefined'): %w", g, err)
-			}
-		}
-	}
-	return fmt.Errorf("pbssr: execute bundle: %w", err)
-}
-
-func drainIdlePool(ch chan *pooledVM) {
-	if ch == nil {
-		return
-	}
-	for {
-		select {
-		case <-ch:
-		default:
-			return
-		}
-	}
+// Runtime returns the underlying pooled Goja runtime.
+func (r *Renderer) Runtime() *runtime.Runtime {
+	return r.rt
 }
 
 // Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize) VMs into the idle pool.
 // If n <= 0, it defaults to poolSize.
 func (r *Renderer) Warmup(ctx context.Context, n int) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if r.closed.Load() {
-		return ErrClosed
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	st, err := r.loadState()
-	if err != nil {
-		return err
-	}
-	if n <= 0 {
-		n = r.poolSize()
-	}
-	target := min(n, cap(st.idle))
-	for created := 0; created < target && len(st.idle) < target; created++ {
-		if r.closed.Load() {
-			return ErrClosed
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		vm := goja.New()
-		interrupted := make(chan struct{})
-		stopInterrupt := context.AfterFunc(ctx, func() {
-			vm.Interrupt(ctx.Err())
-			close(interrupted)
-		})
-		pvm, err := r.newVM(vm, st.program)
-		if !stopInterrupt() {
-			<-interrupted
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if err != nil {
-			return err
-		}
-		if r.closed.Load() {
-			return ErrClosed
-		}
-		pvm.lastUsed = time.Now()
-		select {
-		case st.idle <- pvm:
-		default:
-			return nil
-		}
-	}
-	return nil
+	return r.rt.Warmup(ctx, n)
 }
 
 // Close marks the renderer as closed and drains any idle pooled VMs.
 // Subsequent Fetch, ServeFetch, and Warmup calls return ErrClosed.
 func (r *Renderer) Close() error {
-	r.closed.Store(true)
-	r.mu.RLock()
-	st := r.state
-	r.mu.RUnlock()
-	if st != nil {
-		drainIdlePool(st.idle)
-	}
-	return nil
+	return r.rt.Close()
 }
 
 // Stats returns a snapshot of the renderer's runtime counters and idle pool count.
 func (r *Renderer) Stats() Stats {
-	r.mu.RLock()
-	st := r.state
-	r.mu.RUnlock()
-	idle := 0
-	if st != nil {
-		idle = len(st.idle)
-	}
-	return Stats{
-		ActiveRenders: r.activeRenders.Load(),
-		IdleVMs:       idle,
-		TotalRenders:  r.totalRenders.Load(),
-		VMCreations:   r.vmCreations.Load(),
-		VMRecycles:    r.vmRecycles.Load(),
-		VMEvictions:   r.vmEvictions.Load(),
-		BundleReloads: r.bundleReloads.Load(),
-	}
-}
-
-func (r *Renderer) newVM(vm *goja.Runtime, prog *goja.Program) (*pooledVM, error) {
-	ctx := newVMContext(vm, r.cfg)
-	if err := installWebAPIs(vm, ctx); err != nil {
-		return nil, fmt.Errorf("pbssr: install web APIs: %w", err)
-	}
-	if r.cfg.OnInitVM != nil {
-		if err := r.cfg.OnInitVM(vm); err != nil {
-			return nil, fmt.Errorf("pbssr: init vm hook: %w", err)
-		}
-	}
-	if _, err := vm.RunProgram(prog); err != nil {
-		return nil, wrapBundleExecError(err)
-	}
-	ctx.snapshotGlobals()
-
-	globalObj := vm.Get(r.cfg.GlobalName)
-	if globalObj == nil || goja.IsUndefined(globalObj) || goja.IsNull(globalObj) {
-		return nil, fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
-	}
-	r.vmCreations.Add(1)
-	return &pooledVM{vm: vm, ctx: ctx, entry: globalObj.ToObject(vm)}, nil
-}
-
-// All entry formats share the same deadline, capacity, and VM lifecycle.
-func run[T any](r *Renderer, ctx context.Context, execute func(context.Context, *pooledVM) (*T, error)) (res *T, retErr error) {
-	return runWithOptions(r, ctx, false, execute)
-}
-
-func runWithOptions[T any](r *Renderer, ctx context.Context, freshVM bool, execute func(context.Context, *pooledVM) (*T, error)) (res *T, retErr error) {
-	if r.closed.Load() {
-		return nil, ErrClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if r.cfg.RenderTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, r.cfg.RenderTimeout)
-		defer cancel()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if r.slots != nil {
-		if r.cfg.AcquireTimeout <= 0 {
-			select {
-			case r.slots <- struct{}{}:
-				defer func() { <-r.slots }()
-			default:
-				return nil, ErrBusy
-			}
-		} else {
-			select {
-			case r.slots <- struct{}{}:
-				defer func() { <-r.slots }()
-			default:
-				timer := time.NewTimer(r.cfg.AcquireTimeout)
-				defer timer.Stop()
-				select {
-				case r.slots <- struct{}{}:
-					defer func() { <-r.slots }()
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-timer.C:
-					return nil, ErrBusy
-				}
-			}
-		}
-	}
-	if r.closed.Load() {
-		return nil, ErrClosed
-	}
-	r.activeRenders.Add(1)
-	defer r.activeRenders.Add(-1)
-	r.totalRenders.Add(1)
-
-	st, err := r.loadState()
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	var pvm *pooledVM
-	var vm *goja.Runtime
-	if !freshVM {
-		for {
-			select {
-			case candidate := <-st.idle:
-				if r.cfg.MaxIdleTime > 0 && !candidate.lastUsed.IsZero() && time.Since(candidate.lastUsed) > r.cfg.MaxIdleTime {
-					r.vmEvictions.Add(1)
-					continue
-				}
-				pvm = candidate
-				vm = pvm.vm
-			default:
-			}
-			break
-		}
-	}
-	if vm == nil {
-		vm = goja.New()
-	}
-
-	interrupted := make(chan struct{})
-	stopInterrupt := context.AfterFunc(ctx, func() {
-		vm.Interrupt(ctx.Err())
-		close(interrupted)
-	})
-	defer func() {
-		if !stopInterrupt() {
-			<-interrupted
-		}
-		if rec := recover(); rec != nil {
-			res = nil
-			retErr = fmt.Errorf("pbssr: panic during render: %v", rec)
-		}
-		if pvm != nil && pvm.ctx != nil {
-			pvm.ctx.cancelPendingAsync()
-		}
-		if err := ctx.Err(); err != nil {
-			res = nil
-			retErr = err
-		}
-		if retErr == nil && pvm != nil && !freshVM {
-			pvm.renders++
-			if r.cfg.MaxRendersPerVM > 0 && pvm.renders >= r.cfg.MaxRendersPerVM {
-				r.vmRecycles.Add(1)
-			} else if !r.closed.Load() {
-				pvm.ctx.reset()
-				pvm.lastUsed = time.Now()
-				select {
-				case st.idle <- pvm:
-				default:
-				}
-			}
-		}
-	}()
-	if pvm == nil {
-		pvm, err = r.newVM(vm, st.program)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return execute(ctx, pvm)
-}
-
-func (pvm *pooledVM) call(entry *goja.Object, name string, args ...goja.Value) (goja.Value, error) {
-	fn, ok := goja.AssertFunction(entry.Get(name))
-	if !ok {
-		if name == "fetch" {
-			return nil, fmt.Errorf("pbssr: entry %q is not a function (expected `export default (req, ctx) => Response` or `export default { fetch(req, ctx) {} }`)", name)
-		}
-		return nil, fmt.Errorf("pbssr: entry %q is not a function", name)
-	}
-	val, err := fn(entry, args...)
-	if err != nil {
-		return nil, fmt.Errorf("pbssr: entry %q failed: %w", name, err)
-	}
-	val, err = pvm.await(val)
-	if err != nil {
-		return nil, err
-	}
-	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
-		return nil, fmt.Errorf("pbssr: entry %q returned no result", name)
-	}
-	return val, nil
-}
-
-func (pvm *pooledVM) await(val goja.Value) (goja.Value, error) {
-	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
-		return val, nil
-	}
-
-	var promise *goja.Promise
-	if val.ExportType() == reflect.TypeFor[*goja.Promise]() {
-		promise = val.Export().(*goja.Promise)
-	} else if obj, ok := val.(*goja.Object); ok {
-		if _, isFn := goja.AssertFunction(obj.Get("then")); isFn {
-			promiseVal := pvm.vm.Get("Promise")
-			if promiseVal == nil || goja.IsUndefined(promiseVal) || goja.IsNull(promiseVal) {
-				return nil, errors.New("pbssr: Promise unavailable")
-			}
-			promiseCtor := promiseVal.ToObject(pvm.vm)
-			resolveFn, ok := goja.AssertFunction(promiseCtor.Get("resolve"))
-			if !ok {
-				return nil, errors.New("pbssr: Promise.resolve unavailable")
-			}
-			resolved, err := resolveFn(promiseCtor, val)
-			if err != nil {
-				return nil, fmt.Errorf("pbssr: resolve thenable: %w", err)
-			}
-			if resolved != nil && resolved.ExportType() == reflect.TypeFor[*goja.Promise]() {
-				promise = resolved.Export().(*goja.Promise)
-			}
-		}
-	}
-
-	if promise != nil {
-		for promise.State() == goja.PromiseStatePending {
-			if pvm.ctx.request != nil {
-				if err := pvm.ctx.request.Err(); err != nil {
-					return nil, err
-				}
-			}
-			if len(pvm.ctx.zeroTimers) > 0 {
-				if err := pvm.ctx.drainZeroTimers(func() bool {
-					return promise.State() != goja.PromiseStatePending
-				}); err != nil {
-					return nil, fmt.Errorf("pbssr: timer error: %w", err)
-				}
-				if promise.State() != goja.PromiseStatePending {
-					break
-				}
-			}
-			if pvm.ctx.pendingAsync > 0 && pvm.ctx.asyncDone != nil {
-				var done <-chan struct{}
-				if pvm.ctx.request != nil {
-					done = pvm.ctx.request.Done()
-				}
-				select {
-				case complete := <-pvm.ctx.asyncDone:
-					complete()
-				case <-done:
-					return nil, pvm.ctx.request.Err()
-				}
-				continue
-			}
-			break
-		}
-		if pvm.ctx.request != nil {
-			if err := pvm.ctx.request.Err(); err != nil {
-				return nil, err
-			}
-		}
-		switch promise.State() {
-		case goja.PromiseStateFulfilled:
-			val = promise.Result()
-		case goja.PromiseStateRejected:
-			return nil, fmt.Errorf("pbssr: render promise rejected: %v", formatJSValue(promise.Result()))
-		case goja.PromiseStatePending:
-			return nil, errors.New("pbssr: render promise did not settle synchronously")
-		}
-	}
-
-	return val, nil
-}
-
-func parseJSON(vm *goja.Runtime, value any) (goja.Value, error) {
-	if value == nil {
-		return goja.Null(), nil
-	}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	jsonObj := vm.Get("JSON").ToObject(vm)
-	parse, ok := goja.AssertFunction(jsonObj.Get("parse"))
-	if !ok {
-		return nil, errors.New("pbssr: JSON.parse unavailable")
-	}
-	return parse(jsonObj, vm.ToValue(string(raw)))
-}
-
-func stringifyProperty(vm *goja.Runtime, obj *goja.Object, name string) (json.RawMessage, error) {
-	value := obj.Get(name)
-	if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
-		return nil, nil
-	}
-	jsonObj := vm.Get("JSON").ToObject(vm)
-	stringify, ok := goja.AssertFunction(jsonObj.Get("stringify"))
-	if !ok {
-		return nil, errors.New("pbssr: JSON.stringify unavailable")
-	}
-	result, err := stringify(jsonObj, value)
-	if err != nil {
-		return nil, fmt.Errorf("pbssr: stringify %s: %w", name, err)
-	}
-	if result == nil || goja.IsUndefined(result) {
-		return nil, nil
-	}
-	return json.RawMessage(result.String()), nil
+	return r.rt.Stats()
 }

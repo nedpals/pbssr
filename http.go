@@ -11,6 +11,8 @@ import (
 	"strconv"
 
 	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 // FetchOptions controls what the bundle can see and fetch for one document request.
@@ -84,7 +86,7 @@ func (r *Renderer) prepareFetch(req *http.Request, options FetchOptions) (*url.U
 	if !isSupportedDocumentMethod(req.Method) {
 		return nil, nil, fmt.Errorf("pbssr: unsupported document request method %q", req.Method)
 	}
-	location, err := parseRenderOrigin(options.Origin)
+	location, err := fetch.ParseOrigin(options.Origin)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -108,14 +110,29 @@ func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Respons
 		return nil, err
 	}
 
-	return runWithOptions(r, req.Context(), options.FreshVM, func(ctx context.Context, pvm *pooledVM) (*http.Response, error) {
-		handler := options.Handler
-		if handler == nil {
-			handler = r.cfg.Handler
-		}
-		pvm.ctx.setRequest(ctx, location, options.SubrequestHeaders, handler)
-		return pvm.fetch(req, options, reqBody, r.cfg.MaxResponseBodyBytes)
+	handler := options.Handler
+	if handler == nil {
+		handler = r.cfg.Handler
+	}
+	runCtx := fetch.WithRequest(req.Context(), fetch.RequestScope{
+		Location:          location,
+		SubrequestHeaders: options.SubrequestHeaders,
+		Handler:           handler,
 	})
+
+	var out *http.Response
+	err = r.rt.Run(runCtx, runtime.RunOptions{FreshVM: options.FreshVM}, func(_ context.Context, v *runtime.VM) error {
+		resp, err := fetchFromVM(v, location, req, options, reqBody, r.cfg.MaxResponseBodyBytes)
+		if err != nil {
+			return err
+		}
+		out = resp
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ServeFetch calls the bundle's fetch(Request, context) entry and streams the
@@ -129,23 +146,24 @@ func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options 
 		return err
 	}
 
-	_, err = runWithOptions(r, req.Context(), options.FreshVM, func(ctx context.Context, pvm *pooledVM) (*struct{}, error) {
-		handler := options.Handler
-		if handler == nil {
-			handler = r.cfg.Handler
-		}
-		pvm.ctx.setRequest(ctx, location, options.SubrequestHeaders, handler)
-		if err := pvm.serveFetch(w, req, options, reqBody, r.cfg.MaxResponseBodyBytes); err != nil {
-			return nil, err
-		}
-		return &struct{}{}, nil
+	handler := options.Handler
+	if handler == nil {
+		handler = r.cfg.Handler
+	}
+	runCtx := fetch.WithRequest(req.Context(), fetch.RequestScope{
+		Location:          location,
+		SubrequestHeaders: options.SubrequestHeaders,
+		Handler:           handler,
 	})
-	return err
+
+	return r.rt.Run(runCtx, runtime.RunOptions{FreshVM: options.FreshVM}, func(_ context.Context, v *runtime.VM) error {
+		return serveFetchFromVM(v, location, w, req, options, reqBody, r.cfg.MaxResponseBodyBytes)
+	})
 }
 
-func (pvm *pooledVM) invokeFetchEntry(req *http.Request, options FetchOptions, reqBody []byte) (*goja.Object, int, http.Header, error) {
-	vm := pvm.vm
-	data, err := parseJSON(vm, options.Context)
+func invokeFetchEntry(v *runtime.VM, location *url.URL, req *http.Request, options FetchOptions, reqBody []byte) (*goja.Object, int, http.Header, error) {
+	vm := v.Goja()
+	data, err := runtime.ParseJSON(vm, options.Context)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("pbssr: encode request context: %w", err)
 	}
@@ -166,22 +184,22 @@ func (pvm *pooledVM) invokeFetchEntry(req *http.Request, options FetchOptions, r
 		}
 		_ = init.Set("body", u8)
 	}
-	request, err := vm.New(vm.Get("Request"), vm.ToValue(pvm.ctx.location.String()), init)
+	request, err := vm.New(vm.Get("Request"), vm.ToValue(location.String()), init)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("pbssr: create request: %w", err)
 	}
-	entry := pvm.entry
+	entry := v.Entry()
 	exported := entry.Get("default")
 	var value goja.Value
 	if fn, ok := goja.AssertFunction(exported); ok {
 		value, err = fn(goja.Undefined(), request, data)
 		if err == nil {
-			value, err = pvm.await(value)
+			value, err = v.Await(value)
 		}
 	} else if fn, ok := goja.AssertFunction(entry); ok {
 		value, err = fn(goja.Undefined(), request, data)
 		if err == nil {
-			value, err = pvm.await(value)
+			value, err = v.Await(value)
 		}
 	} else {
 		if object, ok := exported.(*goja.Object); ok {
@@ -189,13 +207,19 @@ func (pvm *pooledVM) invokeFetchEntry(req *http.Request, options FetchOptions, r
 				entry = object
 			}
 		}
-		value, err = pvm.call(entry, "fetch", request, data)
+		if _, ok := goja.AssertFunction(entry.Get("fetch")); !ok {
+			return nil, 0, nil, fmt.Errorf("pbssr: entry %q is not a function (expected `export default (req, ctx) => Response` or `export default { fetch(req, ctx) {} }`)", "fetch")
+		}
+		value, err = v.CallEntry(entry, "fetch", request, data)
+		if err == nil && (value == nil || goja.IsUndefined(value) || goja.IsNull(value)) {
+			return nil, 0, nil, fmt.Errorf("pbssr: entry %q returned no result", "fetch")
+		}
 	}
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	if !vm.InstanceOf(value, vm.Get("Response").ToObject(vm)) {
-		return nil, 0, nil, fmt.Errorf("pbssr: fetch entry must return a Response (got %s)", summarizeJSValue(value))
+		return nil, 0, nil, fmt.Errorf("pbssr: fetch entry must return a Response (got %s)", runtime.SummarizeJSValue(value))
 	}
 	response := value.ToObject(vm)
 	code := int(response.Get("status").ToInteger())
@@ -207,34 +231,12 @@ func (pvm *pooledVM) invokeFetchEntry(req *http.Request, options FetchOptions, r
 		return nil, 0, nil, errors.New("pbssr: response has no Headers object")
 	}
 	header := make(http.Header)
-	extractHeadersInto(vm, jsHeaders, header)
+	fetch.ExtractHeadersInto(vm, jsHeaders, header)
 	return response, code, header, nil
 }
 
-func summarizeJSValue(v goja.Value) string {
-	if v == nil || goja.IsUndefined(v) {
-		return "undefined"
-	}
-	if goja.IsNull(v) {
-		return "null"
-	}
-	if obj, ok := v.(*goja.Object); ok {
-		return obj.ClassName()
-	}
-	t := v.ExportType()
-	typeName := "value"
-	if t != nil {
-		typeName = t.String()
-	}
-	s := v.String()
-	if len(s) > 48 {
-		s = s[:45] + "..."
-	}
-	return fmt.Sprintf("%s (%s)", typeName, s)
-}
-
-func (pvm *pooledVM) readResponseBytes(response *goja.Object, maxRespBytes int64) ([]byte, error) {
-	vm := pvm.vm
+func readResponseBytes(v *runtime.VM, response *goja.Object, maxRespBytes int64) ([]byte, error) {
+	vm := v.Goja()
 	readBody, ok := goja.AssertFunction(response.Get("_readBytes"))
 	if !ok {
 		readBody, ok = goja.AssertFunction(response.Get("arrayBuffer"))
@@ -244,12 +246,12 @@ func (pvm *pooledVM) readResponseBytes(response *goja.Object, maxRespBytes int64
 	}
 	bodyVal, err := readBody(response)
 	if err == nil {
-		bodyVal, err = pvm.await(bodyVal)
+		bodyVal, err = v.Await(bodyVal)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("pbssr: read response body: %w", err)
 	}
-	rawBytes, err := extractBytes(vm, bodyVal)
+	rawBytes, err := runtime.ExtractBytes(vm, bodyVal)
 	if err != nil {
 		return nil, fmt.Errorf("pbssr: decode response body: %w", err)
 	}
@@ -260,8 +262,8 @@ func (pvm *pooledVM) readResponseBytes(response *goja.Object, maxRespBytes int64
 	return bodyBytes, nil
 }
 
-func (pvm *pooledVM) fetch(req *http.Request, options FetchOptions, reqBody []byte, maxRespBytes int64) (*http.Response, error) {
-	response, code, header, err := pvm.invokeFetchEntry(req, options, reqBody)
+func fetchFromVM(v *runtime.VM, location *url.URL, req *http.Request, options FetchOptions, reqBody []byte, maxRespBytes int64) (*http.Response, error) {
+	response, code, header, err := invokeFetchEntry(v, location, req, options, reqBody)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +284,7 @@ func (pvm *pooledVM) fetch(req *http.Request, options FetchOptions, reqBody []by
 		return out, nil
 	}
 
-	bodyBytes, err := pvm.readResponseBytes(response, maxRespBytes)
+	bodyBytes, err := readResponseBytes(v, response, maxRespBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -291,8 +293,8 @@ func (pvm *pooledVM) fetch(req *http.Request, options FetchOptions, reqBody []by
 	return out, nil
 }
 
-func (pvm *pooledVM) serveFetch(w http.ResponseWriter, req *http.Request, options FetchOptions, reqBody []byte, maxRespBytes int64) error {
-	response, code, header, err := pvm.invokeFetchEntry(req, options, reqBody)
+func serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, req *http.Request, options FetchOptions, reqBody []byte, maxRespBytes int64) error {
+	response, code, header, err := invokeFetchEntry(v, location, req, options, reqBody)
 	if err != nil {
 		return err
 	}
@@ -308,7 +310,7 @@ func (pvm *pooledVM) serveFetch(w http.ResponseWriter, req *http.Request, option
 		return nil
 	}
 
-	vm := pvm.vm
+	vm := v.Goja()
 	streamVal := response.Get("_stream")
 	if streamVal != nil && !goja.IsUndefined(streamVal) && !goja.IsNull(streamVal) {
 		streamObj := streamVal.ToObject(vm)
@@ -333,7 +335,7 @@ func (pvm *pooledVM) serveFetch(w http.ResponseWriter, req *http.Request, option
 				if err != nil {
 					return fmt.Errorf("pbssr: read stream chunk: %w", err)
 				}
-				stepVal, err := pvm.await(readPromise)
+				stepVal, err := v.Await(readPromise)
 				if err != nil {
 					return fmt.Errorf("pbssr: await stream chunk: %w", err)
 				}
@@ -346,7 +348,7 @@ func (pvm *pooledVM) serveFetch(w http.ResponseWriter, req *http.Request, option
 					continue
 				}
 				var chunk []byte
-				if raw, err := extractBytes(vm, chunkVal); err == nil {
+				if raw, err := runtime.ExtractBytes(vm, chunkVal); err == nil {
 					chunk = raw
 				} else {
 					chunk = []byte(chunkVal.String())
@@ -379,7 +381,7 @@ func (pvm *pooledVM) serveFetch(w http.ResponseWriter, req *http.Request, option
 		}
 	}
 
-	bodyBytes, err := pvm.readResponseBytes(response, maxRespBytes)
+	bodyBytes, err := readResponseBytes(v, response, maxRespBytes)
 	if err != nil {
 		return err
 	}

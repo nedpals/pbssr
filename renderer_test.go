@@ -1068,8 +1068,8 @@ func TestProductionSafeDefaultsAndNegativeOverrides(t *testing.T) {
 	if r.cfg.RenderTimeout != 3*time.Second {
 		t.Fatalf("RenderTimeout = %v, want 3s", r.cfg.RenderTimeout)
 	}
-	if r.cfg.MaxConcurrent != wantConcurrent || cap(r.slots) != wantConcurrent {
-		t.Fatalf("MaxConcurrent = %d (slots=%d), want %d", r.cfg.MaxConcurrent, cap(r.slots), wantConcurrent)
+	if r.cfg.MaxConcurrent != wantConcurrent {
+		t.Fatalf("MaxConcurrent = %d, want %d", r.cfg.MaxConcurrent, wantConcurrent)
 	}
 	if r.cfg.PoolSize != wantConcurrent {
 		t.Fatalf("PoolSize = %d, want %d", r.cfg.PoolSize, wantConcurrent)
@@ -1118,11 +1118,11 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rUnlimited.Close()
 
-	if rUnlimited.slots != nil {
-		t.Fatal("expected nil slots when MaxConcurrent < 0")
+	if rUnlimited.cfg.MaxConcurrent >= 0 {
+		t.Fatalf("expected negative MaxConcurrent, got %d", rUnlimited.cfg.MaxConcurrent)
 	}
-	if rUnlimited.poolSize() != max(2, runtime.GOMAXPROCS(0)) {
-		t.Fatalf("poolSize() = %d, want %d", rUnlimited.poolSize(), max(2, runtime.GOMAXPROCS(0)))
+	if rUnlimited.cfg.PoolSize != max(2, runtime.GOMAXPROCS(0)) {
+		t.Fatalf("PoolSize = %d, want %d", rUnlimited.cfg.PoolSize, max(2, runtime.GOMAXPROCS(0)))
 	}
 	if status, body, err := fetchText(rUnlimited, "/", FetchOptions{}); err != nil || status != 200 || body != "ok" {
 		t.Fatalf("unlimited fetch: got %d, %q, %v", status, body, err)

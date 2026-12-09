@@ -2,8 +2,8 @@ package pbssr
 
 import (
 	"bytes"
-	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -105,11 +105,19 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 			t.Fatalf("GET %s = %d, want 404", blocked, w.Code)
 		}
 	}
-	subReq := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(context.WithValue(t.Context(), subrequestContextKey{}, true))
-	wSub := httptest.NewRecorder()
-	site.ServeHTTP(wSub, subReq)
-	if wSub.Code != http.StatusNotFound {
-		t.Fatalf("subrequest = %d, want 404", wSub.Code)
+	subProbe := New(Config{
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = { async fetch() { const r = await globalThis.fetch('/'); return new Response(String(r.status), { status: 200 }); } };`),
+		Handler:     site,
+	})
+	defer subProbe.Close()
+	subRes, err := subProbe.Fetch(httptest.NewRequest(http.MethodGet, "/probe", nil), FetchOptions{})
+	if err != nil {
+		t.Fatalf("subrequest probe failed: %v", err)
+	}
+	subBody, _ := io.ReadAll(subRes.Body)
+	_ = subRes.Body.Close()
+	if string(subBody) != "404" {
+		t.Fatalf("subrequest = %q, want 404", string(subBody))
 	}
 
 	// Static files & Cache-Control headers.

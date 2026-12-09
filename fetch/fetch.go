@@ -1,33 +1,19 @@
-package pbssr
+package fetch
 
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-//go:embed shims/fetch_wrapper.js
-var shimFetchWrapperJS string
-
-var compiledFetchWrapper = goja.MustCompile("pbssr-shims/fetch_wrapper.js", shimFetchWrapperJS, false)
-
-func installFetchAPI(vm *goja.Runtime, ctx *vmContext) {
-	_ = vm.Set("__pbssrMaxRequestBodyBytes", ctx.maxRequestBodyBytes)
-	_ = vm.Set("__pbssrFetch", func(call goja.FunctionCall) goja.Value {
-		return handleFetchCall(vm, ctx, call)
-	})
-	if _, err := vm.RunProgram(compiledFetchWrapper); err != nil {
-		panic(err)
-	}
-}
-
-func handleFetchCall(vm *goja.Runtime, ctx *vmContext, call goja.FunctionCall) goja.Value {
+func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, call goja.FunctionCall) goja.Value {
+	vm := v.Goja()
 	promise, resolve, reject := vm.NewPromise()
 
 	rejectTypeErr := func(msg string) goja.Value {
@@ -43,14 +29,14 @@ func handleFetchCall(vm *goja.Runtime, ctx *vmContext, call goja.FunctionCall) g
 
 	req := parseFetchInput(vm, call)
 
-	if ctx.maxFetchCount > 0 {
-		ctx.fetchCount++
-		if ctx.fetchCount > ctx.maxFetchCount {
+	if m.cfg.MaxFetchCount > 0 {
+		state.fetchCount++
+		if state.fetchCount > m.cfg.MaxFetchCount {
 			return rejectTypeErr(fmt.Sprintf("fetch: %s %s: %s", req.method, req.rawURL, ErrFetchLimitExceeded.Error()))
 		}
 	}
 
-	if errMsg := populateFetchBody(vm, ctx, call, req); errMsg != "" {
+	if errMsg := populateFetchBody(vm, v, m.cfg.MaxRequestBodyBytes, call, req); errMsg != "" {
 		return rejectTypeErr(errMsg)
 	}
 
@@ -70,9 +56,14 @@ func handleFetchCall(vm *goja.Runtime, ctx *vmContext, call goja.FunctionCall) g
 		}
 	}
 
-	base := ctx.location
+	if !v.InRun() {
+		return rejectTypeErr("fetch: no active request context")
+	}
+
+	scope := scopeFromContext(v.Context())
+	base := scope.Location
 	if base == nil {
-		base, _ = url.Parse("http://127.0.0.1/")
+		base = defaultLocationURL
 	}
 	ref, err := url.Parse(req.rawURL)
 	if err != nil {
@@ -80,11 +71,7 @@ func handleFetchCall(vm *goja.Runtime, ctx *vmContext, call goja.FunctionCall) g
 	}
 	resolved := base.ResolveReference(ref)
 
-	if ctx.asyncDone == nil {
-		return rejectTypeErr("fetch: no active request context")
-	}
-
-	if errMsg := dispatchFetchSubrequest(vm, ctx, req, sigObj, base, resolved, resolve, reject); errMsg != "" {
+	if errMsg := m.dispatchFetchSubrequest(v, state, scope, req, sigObj, base, resolved, resolve, reject); errMsg != "" {
 		return rejectTypeErr(errMsg)
 	}
 
@@ -117,7 +104,7 @@ func parseFetchInput(vm *goja.Runtime, call goja.FunctionCall) *parsedFetchReque
 			if m := obj.Get("method"); m != nil && !goja.IsUndefined(m) {
 				req.method = strings.ToUpper(m.String())
 			}
-			extractHeadersInto(vm, obj.Get("headers"), req.headers)
+			ExtractHeadersInto(vm, obj.Get("headers"), req.headers)
 			req.signal = obj.Get("signal")
 			if red := obj.Get("redirect"); red != nil && !goja.IsUndefined(red) && !goja.IsNull(red) {
 				req.redirectMode = red.String()
@@ -141,7 +128,7 @@ func parseFetchInput(vm *goja.Runtime, call goja.FunctionCall) *parsedFetchReque
 		}
 		if h := initObj.Get("headers"); h != nil && !goja.IsUndefined(h) && !goja.IsNull(h) {
 			clear(req.headers)
-			extractHeadersInto(vm, h, req.headers)
+			ExtractHeadersInto(vm, h, req.headers)
 		}
 		if red := initObj.Get("redirect"); red != nil && !goja.IsUndefined(red) && !goja.IsNull(red) {
 			req.redirectMode = red.String()
@@ -151,14 +138,14 @@ func parseFetchInput(vm *goja.Runtime, call goja.FunctionCall) *parsedFetchReque
 	return req
 }
 
-func populateFetchBody(vm *goja.Runtime, ctx *vmContext, call goja.FunctionCall, req *parsedFetchRequest) string {
+func populateFetchBody(vm *goja.Runtime, v *runtime.VM, maxBodyBytes int64, call goja.FunctionCall, req *parsedFetchRequest) string {
 	initHasBody := false
 	if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) && !goja.IsNull(call.Argument(1)) {
 		initObj := call.Argument(1).ToObject(vm)
 		if b := initObj.Get("body"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
 			initHasBody = true
 			var err error
-			req.bodyBytes, req.hasBody, err = serializeBody(vm, ctx, b, req.headers, false)
+			req.bodyBytes, req.hasBody, err = serializeBody(vm, v, maxBodyBytes, b, req.headers, false)
 			if err != nil {
 				return "fetch: invalid request body: " + err.Error()
 			}
@@ -166,7 +153,7 @@ func populateFetchBody(vm *goja.Runtime, ctx *vmContext, call goja.FunctionCall,
 	}
 	if !initHasBody && req.reqObj != nil {
 		var err error
-		req.bodyBytes, req.hasBody, err = extractRequestBody(vm, ctx, req.reqObj, req.headers)
+		req.bodyBytes, req.hasBody, err = extractRequestBody(vm, v, maxBodyBytes, req.reqObj, req.headers)
 		if err != nil {
 			return "fetch: invalid request body: " + err.Error()
 		}
@@ -189,31 +176,38 @@ func signalAbortReason(vm *goja.Runtime, sigObj *goja.Object) goja.Value {
 	return reason
 }
 
-func dispatchFetchSubrequest(
-	vm *goja.Runtime,
-	ctx *vmContext,
+func (m *Module) dispatchFetchSubrequest(
+	v *runtime.VM,
+	state *vmState,
+	scope RequestScope,
 	req *parsedFetchRequest,
 	sigObj *goja.Object,
 	base, resolved *url.URL,
 	resolve, reject func(any) error,
 ) string {
-	doneCh := ctx.asyncDone
-	subCtx := ctx.subCtx
-	if subCtx == nil {
-		subCtx = ctx.request
+	vm := v.Goja()
+	var addListener goja.Callable
+	if sigObj != nil {
+		var ok bool
+		addListener, ok = goja.AssertFunction(sigObj.Get("addEventListener"))
+		if !ok {
+			return "fetch: signal must be an AbortSignal"
+		}
 	}
-	if subCtx == nil {
-		subCtx = context.Background()
+
+	handler := m.cfg.Handler
+	if scope.Handler != nil {
+		handler = scope.Handler
 	}
 
 	params := subrequestParams{
-		handler:              ctx.handler,
-		allowFetch:           ctx.allowFetch,
-		allowJSCredentials:   ctx.allowJSCredentials,
-		transport:            ctx.transport,
-		disableOutboundFetch: ctx.disableOutboundFetch,
-		allowOutboundFetch:   ctx.allowOutboundFetch,
-		maxRespBytes:         ctx.maxFetchResponseBytes,
+		handler:              handler,
+		allowFetch:           m.cfg.AllowFetch,
+		allowJSCredentials:   m.cfg.AllowJSCredentials,
+		transport:            m.cfg.Transport,
+		disableOutboundFetch: m.cfg.DisableOutboundFetch,
+		allowOutboundFetch:   m.cfg.AllowOutboundFetch,
+		maxRespBytes:         m.cfg.MaxFetchResponseBytes,
 		fetchHeaders:         req.headers.Clone(),
 		baseURL:              *base,
 		resolvedURL:          *resolved,
@@ -222,79 +216,56 @@ func dispatchFetchSubrequest(
 		hasBody:              req.hasBody,
 		redirectMode:         req.redirectMode,
 	}
-	if ctx.reqHeaders != nil {
-		params.reqHeaders = ctx.reqHeaders.Clone()
+	if scope.SubrequestHeaders != nil {
+		params.reqHeaders = scope.SubrequestHeaders.Clone()
 	}
 
 	// Abort listeners and promise settlement only touch Goja on the VM goroutine.
-	renderCtx := subCtx
-	subCtx, cancelSubrequest := context.WithCancel(renderCtx)
 	settled := false
 	detach := func() {}
-	finish := func() bool {
-		if settled {
-			return false
+	cancel := v.DispatchAsync(func(subCtx context.Context) func() {
+		res := executeSubrequest(subCtx, params)
+		return func() {
+			if settled {
+				return
+			}
+			settled = true
+			detach()
+			settleFetchPromise(vm, sigObj, res, resolve, reject)
 		}
-		settled = true
-		ctx.pendingAsync--
-		cancelSubrequest()
-		detach()
-		return true
-	}
-	ctx.pendingAsync++
-	ctx.asyncCleanups = append(ctx.asyncCleanups, func() { finish() })
+	})
 
 	if sigObj != nil {
-		add, ok := goja.AssertFunction(sigObj.Get("addEventListener"))
-		if !ok {
-			finish()
-			return "fetch: signal must be an AbortSignal"
-		}
+		detached := false
 		listener := vm.ToValue(func(goja.FunctionCall) goja.Value {
-			if finish() {
-				if err := reject(signalAbortReason(vm, sigObj)); err != nil {
-					panic(err)
-				}
+			if settled {
+				return goja.Undefined()
+			}
+			settled = true
+			cancel()
+			detach()
+			if err := reject(signalAbortReason(vm, sigObj)); err != nil {
+				panic(err)
 			}
 			return goja.Undefined()
 		})
 		detach = func() {
+			if detached {
+				return
+			}
+			detached = true
 			if remove, ok := goja.AssertFunction(sigObj.Get("removeEventListener")); ok {
 				_, _ = remove(sigObj, vm.ToValue("abort"), listener)
 			}
 		}
-		if _, err := add(sigObj, vm.ToValue("abort"), listener); err != nil {
-			finish()
+		state.cleanups = append(state.cleanups, detach)
+		if _, err := addListener(sigObj, vm.ToValue("abort"), listener); err != nil {
+			settled = true
+			cancel()
+			detach()
 			panic(err)
 		}
 	}
-
-	go func() {
-		var complete func()
-		defer func() {
-			if rec := recover(); rec != nil {
-				complete = func() {
-					panic(rec)
-				}
-			}
-			if complete == nil {
-				return
-			}
-			select {
-			case doneCh <- func() {
-				if finish() {
-					complete()
-				}
-			}:
-			case <-renderCtx.Done():
-			}
-		}()
-
-		res := executeSubrequest(subCtx, params)
-		complete = func() {
-			settleFetchPromise(vm, sigObj, res, resolve, reject)
-		}
-	}()
 
 	return ""
 }

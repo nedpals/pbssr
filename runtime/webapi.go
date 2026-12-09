@@ -1,10 +1,9 @@
-package pbssr
+package runtime
 
 import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -13,32 +12,29 @@ import (
 	"github.com/dop251/goja"
 )
 
-func installWebAPIs(vm *goja.Runtime, ctx *vmContext) error {
-	installEnvironment(vm, ctx)
-	installPerformanceAPI(vm, ctx)
-	installLocation(vm, ctx)
-	installTimers(vm, ctx)
+func installWebAPIs(vm *goja.Runtime, v *VM) error {
+	installEnvironment(vm, v)
+	installPerformanceAPI(vm, v)
+	installTimers(vm, v)
 	if err := installEncoding(vm); err != nil {
 		return err
 	}
 	installCrypto(vm)
-	installStorage(vm, ctx)
+	installStorage(vm, v)
 	installURLAPIs(vm)
 	// Go-backed Intl must run before runWebAPIShims so shims/intl.js skips its JS fallback.
 	installIntlAPI(vm)
 	if err := runWebAPIShims(vm); err != nil {
 		return fmt.Errorf("install JS web API shims: %w", err)
 	}
-	installFetchAPI(vm, ctx)
-	installFormDataParser(vm)
 	return nil
 }
 
-func installEnvironment(vm *goja.Runtime, ctx *vmContext) {
+func installEnvironment(vm *goja.Runtime, v *VM) {
 	global := vm.GlobalObject()
 	_ = vm.Set("globalThis", global)
 	_ = vm.Set("self", global)
-	if ctx.exposeWindow {
+	if v.exposeWindow {
 		_ = vm.Set("window", global)
 	}
 
@@ -58,12 +54,12 @@ func installEnvironment(vm *goja.Runtime, ctx *vmContext) {
 	for _, level := range []string{"log", "info", "warn", "error", "debug", "trace", "dir"} {
 		lvl := level
 		_ = consoleObj.Set(lvl, func(call goja.FunctionCall) goja.Value {
-			if ctx.logger != nil {
+			if v.logger != nil {
 				args := make([]any, len(call.Arguments))
 				for i, a := range call.Arguments {
 					args[i] = a.Export()
 				}
-				ctx.logger(lvl, args...)
+				v.logger(lvl, args...)
 			}
 			return goja.Undefined()
 		})
@@ -100,13 +96,13 @@ func filterPerfEntries(entries []perfEntry, name string) []perfEntry {
 // installPerformanceAPI installs performance.now, timeOrigin, and User Timing
 // (mark/measure/getEntries*/clear*). Marks and measures are capped at 256
 // entries per VM to bound memory across long-lived isolates.
-func installPerformanceAPI(vm *goja.Runtime, ctx *vmContext) {
+func installPerformanceAPI(vm *goja.Runtime, v *VM) {
 	const maxPerfEntries = 256
 	var perfMarks []perfEntry
 	var perfMeasures []perfEntry
 
 	perfNow := func() float64 {
-		return float64(time.Since(ctx.start).Nanoseconds()) / 1e6
+		return float64(time.Since(v.start).Nanoseconds()) / 1e6
 	}
 	findMarkStart := func(name string) (float64, bool) {
 		for i := len(perfMarks) - 1; i >= 0; i-- {
@@ -121,7 +117,7 @@ func installPerformanceAPI(vm *goja.Runtime, ctx *vmContext) {
 	_ = perfObj.Set("now", func(goja.FunctionCall) goja.Value {
 		return vm.ToValue(perfNow())
 	})
-	_ = perfObj.Set("timeOrigin", float64(ctx.start.UnixNano())/1e6)
+	_ = perfObj.Set("timeOrigin", float64(v.start.UnixNano())/1e6)
 	_ = perfObj.Set("mark", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) == 0 || goja.IsUndefined(call.Argument(0)) {
 			panic(vm.NewTypeError("performance.mark: name is required"))
@@ -228,47 +224,10 @@ func installPerformanceAPI(vm *goja.Runtime, ctx *vmContext) {
 	_ = vm.Set("performance", perfObj)
 }
 
-func installLocation(vm *goja.Runtime, ctx *vmContext) {
-	locObj := vm.NewObject()
-	defLoc := func(name string, fn func(*url.URL) string) {
-		_ = locObj.DefineAccessorProperty(name, vm.ToValue(func(goja.FunctionCall) goja.Value {
-			return vm.ToValue(fn(ctx.location))
-		}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
-	}
-	defLoc("href", func(u *url.URL) string { return u.String() })
-	defLoc("origin", func(u *url.URL) string { return u.Scheme + "://" + u.Host })
-	defLoc("protocol", func(u *url.URL) string { return u.Scheme + ":" })
-	defLoc("host", func(u *url.URL) string { return u.Host })
-	defLoc("hostname", func(u *url.URL) string { return u.Hostname() })
-	defLoc("port", func(u *url.URL) string { return u.Port() })
-	defLoc("pathname", func(u *url.URL) string {
-		if u.Path == "" {
-			return "/"
-		}
-		return u.EscapedPath()
-	})
-	defLoc("search", func(u *url.URL) string {
-		if u.RawQuery == "" {
-			return ""
-		}
-		return "?" + u.RawQuery
-	})
-	defLoc("hash", func(u *url.URL) string {
-		if u.Fragment == "" {
-			return ""
-		}
-		return "#" + u.Fragment
-	})
-	_ = locObj.Set("toString", func(goja.FunctionCall) goja.Value {
-		return vm.ToValue(ctx.location.String())
-	})
-	_ = vm.Set("location", locObj)
-}
-
-// installTimers registers non-blocking timer globals backed by per-render
-// state on ctx (reset between renders). MessageChannel/MessagePort are
+// installTimers registers non-blocking timer globals backed by per-run
+// state on v (reset between runs). MessageChannel/MessagePort are
 // installed by shims/events.js on top of setTimeout.
-func installTimers(vm *goja.Runtime, ctx *vmContext) {
+func installTimers(vm *goja.Runtime, v *VM) {
 	setTimer := func(call goja.FunctionCall) goja.Value {
 		fn, ok := goja.AssertFunction(call.Argument(0))
 		if !ok {
@@ -282,17 +241,17 @@ func installTimers(vm *goja.Runtime, ctx *vmContext) {
 		if len(call.Arguments) > 2 {
 			args = append([]goja.Value(nil), call.Arguments[2:]...)
 		}
-		ctx.nextTimerID++
-		id := ctx.nextTimerID
-		ctx.timers[id] = timerEntry{fn: fn, args: args}
+		v.nextTimerID++
+		id := v.nextTimerID
+		v.timers[id] = timerEntry{fn: fn, args: args}
 		if delay <= 0 {
-			ctx.zeroTimers = append(ctx.zeroTimers, id)
+			v.zeroTimers = append(v.zeroTimers, id)
 		}
 		return vm.ToValue(id)
 	}
 	clearTimer := func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Argument(0)) {
-			delete(ctx.timers, call.Argument(0).ToInteger())
+			delete(v.timers, call.Argument(0).ToInteger())
 		}
 		return goja.Undefined()
 	}
@@ -305,10 +264,10 @@ func installTimers(vm *goja.Runtime, ctx *vmContext) {
 		if len(call.Arguments) > 1 {
 			args = append([]goja.Value(nil), call.Arguments[1:]...)
 		}
-		ctx.nextTimerID++
-		id := ctx.nextTimerID
-		ctx.timers[id] = timerEntry{fn: fn, args: args}
-		ctx.zeroTimers = append(ctx.zeroTimers, id)
+		v.nextTimerID++
+		id := v.nextTimerID
+		v.timers[id] = timerEntry{fn: fn, args: args}
+		v.zeroTimers = append(v.zeroTimers, id)
 		return vm.ToValue(id)
 	}
 	_ = vm.Set("setTimeout", setTimer)
@@ -345,7 +304,7 @@ func installEncoding(vm *goja.Runtime) error {
 			if len(call.Arguments) > 0 && !goja.IsUndefined(call.Argument(0)) {
 				s = call.Argument(0).String()
 			}
-			destBytes, err := extractBytes(vm, call.Argument(1))
+			destBytes, err := ExtractBytes(vm, call.Argument(1))
 			if err != nil {
 				panic(vm.NewTypeError("TextEncoder.encodeInto: destination must be a Uint8Array"))
 			}
@@ -448,7 +407,7 @@ func newTextDecoderCtor(vm *goja.Runtime) func(goja.ConstructorCall) *goja.Objec
 		_ = obj.Set("decode", func(call goja.FunctionCall) goja.Value {
 			var input []byte
 			if len(call.Arguments) > 0 && !goja.IsUndefined(call.Argument(0)) && !goja.IsNull(call.Argument(0)) {
-				b, err := extractBytes(vm, call.Argument(0))
+				b, err := ExtractBytes(vm, call.Argument(0))
 				if err != nil {
 					panic(vm.NewTypeError("TextDecoder.decode: %v", err))
 				}
@@ -536,7 +495,7 @@ func installCrypto(vm *goja.Runtime) {
 	})
 	_ = cryptoObj.Set("getRandomValues", func(call goja.FunctionCall) goja.Value {
 		arg := call.Argument(0)
-		b, err := extractBytes(vm, arg)
+		b, err := ExtractBytes(vm, arg)
 		if err != nil {
 			panic(vm.NewTypeError("crypto.getRandomValues: %v", err))
 		}
@@ -551,16 +510,16 @@ func installCrypto(vm *goja.Runtime) {
 }
 
 // installStorage registers ephemeral localStorage/sessionStorage backed by
-// per-render maps on ctx (cleared between renders).
-func installStorage(vm *goja.Runtime, ctx *vmContext) {
+// per-run maps on v (cleared on reset).
+func installStorage(vm *goja.Runtime, v *VM) {
 	makeStorage := func(store map[string]string) *goja.Object {
 		s := vm.NewObject()
 		_ = s.Set("getItem", func(call goja.FunctionCall) goja.Value {
-			v, ok := store[call.Argument(0).String()]
+			val, ok := store[call.Argument(0).String()]
 			if !ok {
 				return goja.Null()
 			}
-			return vm.ToValue(v)
+			return vm.ToValue(val)
 		})
 		_ = s.Set("setItem", func(call goja.FunctionCall) goja.Value {
 			store[call.Argument(0).String()] = call.Argument(1).String()
@@ -591,8 +550,8 @@ func installStorage(vm *goja.Runtime, ctx *vmContext) {
 		}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
 		return s
 	}
-	_ = vm.Set("localStorage", makeStorage(ctx.localStorage))
-	_ = vm.Set("sessionStorage", makeStorage(ctx.sessionStorage))
+	_ = vm.Set("localStorage", makeStorage(v.localStorage))
+	_ = vm.Set("sessionStorage", makeStorage(v.sessionStorage))
 }
 
 func isBOMPrefix(b []byte) bool {

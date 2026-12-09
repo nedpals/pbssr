@@ -1,4 +1,4 @@
-package pbssr
+package runtime
 
 import (
 	"fmt"
@@ -105,8 +105,7 @@ var dtfTables = map[string]dtfLocaleData{
 	},
 }
 
-// numericDateLayout covers common Gregorian, Latin-digit layouts. It is not
-// a substitute for a complete CLDR date formatter (see ARCHITECTURE.md).
+// numericDateLayout covers common Gregorian, Latin-digit layouts.
 func numericDateLayout(tag language.Tag) (order []string, separator, suffix string, pad bool) {
 	lang := baseLangCode(tag)
 	region, _ := tag.Region()
@@ -271,7 +270,6 @@ func installIntlDateTimeFormat(vm *goja.Runtime, intlObj *goja.Object) {
 			}
 
 			if monthOpt != "" && dayOpt != "" && yearOpt != "" && (monthOpt == "numeric" || monthOpt == "2-digit") {
-				// Use region-aware field order for the supported numeric date layouts.
 				order, sep, suffix, pad := numericDateLayout(tag)
 				mStr := strconv.Itoa(int(t.Month()))
 				if (monthOpt == "2-digit" || pad) && t.Month() < 10 {

@@ -1,4 +1,4 @@
-package pbssr
+package runtime
 
 import (
 	"fmt"
@@ -216,7 +216,6 @@ func installIntlNumberFormat(vm *goja.Runtime, intlObj *goja.Object) {
 				}
 			}
 
-			// Split formatted numeric string into integer, group, decimal, fraction parts
 			parts = append(parts, splitFormattedNumberParts(formatted, lang)...)
 
 			if compactSuffix != "" {
@@ -290,10 +289,6 @@ func installIntlNumberFormat(vm *goja.Runtime, intlObj *goja.Object) {
 }
 
 func splitFormattedNumberParts(s string, lang string) []intlPart {
-	// Determine decimal separator by scanning from the right:
-	// If there is a non-digit rune in the string, the last separator whose
-	// following digit count != 3 OR which is ',' in comma-decimal locales is decimal.
-	// Better: find the decimal separator used by x/text/number for this locale.
 	decSep := "."
 	switch lang {
 	case "de", "es", "fr", "it", "pt", "nl", "pl", "ru", "tr", "vi", "id":
@@ -304,7 +299,6 @@ func splitFormattedNumberParts(s string, lang string) []intlPart {
 	fracPart := ""
 	hasDec := false
 	if idx := strings.LastIndex(s, decSep); idx >= 0 {
-		// Verify everything after idx is digits
 		after := s[idx+len(decSep):]
 		allDigits := len(after) > 0
 		for _, r := range after {
@@ -554,7 +548,6 @@ func getListConnectors(lang, listType, style string) listConn {
 			return listConn{pair: " or ", mid: ", ", end: ", or "}
 		}
 	}
-	// conjunction
 	if style == "short" {
 		switch lang {
 		case "en":

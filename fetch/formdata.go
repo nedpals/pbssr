@@ -1,4 +1,4 @@
-package pbssr
+package fetch
 
 import (
 	"bytes"
@@ -8,12 +8,13 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 // Multipart parsing stays in Go so file bytes never pass through a text decoder.
-func installFormDataParser(vm *goja.Runtime) {
-	_ = vm.Set("__pbssrParseMultipart", func(call goja.FunctionCall) goja.Value {
-		raw, err := extractBytes(vm, call.Argument(0))
+func installFormDataParser(vm *goja.Runtime) error {
+	return vm.Set("__pbssrParseMultipart", func(call goja.FunctionCall) goja.Value {
+		raw, err := runtime.ExtractBytes(vm, call.Argument(0))
 		if err != nil {
 			panic(vm.NewTypeError("formData: %s", err))
 		}

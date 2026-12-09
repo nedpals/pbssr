@@ -1,4 +1,4 @@
-package pbssr
+package fetch
 
 import (
 	"bytes"
@@ -318,8 +318,6 @@ func newSubrequest(method, target string, body io.Reader) (req *http.Request, er
 	return httptest.NewRequest(method, target, body), nil
 }
 
-var errFetchResponseTooLarge = errors.New("pbssr: fetch response too large")
-
 type limitedRecorder struct {
 	*httptest.ResponseRecorder
 	remaining int
@@ -337,14 +335,14 @@ func (r *limitedRecorder) reserve(size int) bool {
 
 func (r *limitedRecorder) Write(body []byte) (int, error) {
 	if !r.reserve(len(body)) {
-		return 0, errFetchResponseTooLarge
+		return 0, ErrResponseBodyTooLarge
 	}
 	return r.ResponseRecorder.Write(body)
 }
 
 func (r *limitedRecorder) WriteString(body string) (int, error) {
 	if !r.reserve(len(body)) {
-		return 0, errFetchResponseTooLarge
+		return 0, ErrResponseBodyTooLarge
 	}
 	return r.ResponseRecorder.WriteString(body)
 }
