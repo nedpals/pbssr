@@ -1,6 +1,6 @@
 module github.com/nedpals/playground/pbssr/nodejs
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/dop251/goja v0.0.0-20261117132507-c18a77e471d9
@@ -13,7 +13,8 @@ require (
 	github.com/dop251/base64dec v0.0.0-20231022112746-c6c9f9a96217 // indirect
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
 	github.com/google/pprof v0.0.0-20240727154555-813a5fbdbec8 // indirect
-	golang.org/x/net v0.27.0 // indirect
+	github.com/nationallibraryofnorway/whatwg-url v0.9.1 // indirect
+	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 )
 

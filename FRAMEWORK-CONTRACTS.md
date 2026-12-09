@@ -154,7 +154,7 @@ inside real Goja (`pbssr.Renderer.Fetch` and `pbssr-check`) using `esbuild`
      `PassThrough`/`Readable` fallback branch.
 - **Framework-owned `fetch` handler status:** A framework-owned
   `fetch(request) -> Response` handler using `@tanstack/react-router/ssr/server`
-  executes in PBSSR **only** when the bundler stubs `node:stream`. Full TanStack
+  executed in this experiment when the bundler stubbed `node:stream`. Full TanStack
   Start compatibility was not tested and remains unverified.
 - **TanStack Query `dehydrate`/`hydrate` and `<RouterClient />` hydration (verified 2026-12-06):**
   Extended `examples/ssr-fixtures/src/tanstack-app.tsx` and
@@ -200,8 +200,9 @@ inside real Goja (`pbssr.Renderer.Fetch` and `pbssr-check`) using `esbuild`
 The non-streaming full-document path has Goja and browser integration coverage.
 The basic stream-handler experiment above does not establish deferred-loader streaming,
 progressive browser hydration, and cancellation together; verify those before adopting
-streaming for an application. The `node:stream` workaround remains necessary for the
-installed TanStack versions and is tracked in [#106](https://github.com/nedpals/playground/issues/106).
+streaming for an application. The standalone example uses a `readable-stream`
+alias for the pinned TanStack versions. [#106](https://github.com/nedpals/playground/issues/106)
+tracks the original bundle failure.
 
 ### Standalone TanStack Router example
 
@@ -220,8 +221,8 @@ the integration sequence and application-owned policies.
 
 The standalone example tests `@tanstack/react-router-ssr-query@1.167.3` with
 Router `1.170.46`, router-core `1.171.39`, Query `5.104.1`, and
-router-ssr-query-core `1.169.3`. It builds for Goja with the existing `node:stream`
-stub and needs no new PBSSR runtime support. Go HTTP checks exercise redirects,
+router-ssr-query-core `1.169.3`. It builds for Goja with a `readable-stream`
+alias and an ES2017 target. Go HTTP checks exercise redirects,
 404s, route headers, metadata-only output, and filtered Query state. Chromium
 checks exercise the restored cache, the integration's provider wrapper, client
 navigation, and shell restoration with the API blocked.

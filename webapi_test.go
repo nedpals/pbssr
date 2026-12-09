@@ -52,6 +52,14 @@ func TestWebAPIInstanceofAndURL(t *testing.T) {
     const sp = new URLSearchParams('a=1&b=2');
     if (!(sp instanceof URLSearchParams)) throw new Error('URLSearchParams instanceof failed');
 
+    const live = u.searchParams;
+    u.href = 'https://example.com/?x=~%20';
+    if (u.searchParams !== live || live.size !== 1 || [...live][0][1] !== '~ ' || u.search !== '?x=~%20') {
+      throw new Error('URLSearchParams read changed the URL or lost its link: ' + u.href);
+    }
+    live.append('x', '*');
+    if (u.search !== '?x=%7E+&x=*') throw new Error('URLSearchParams update failed: ' + u.href);
+
     const u2 = new URL('https://example.com//path%3Fpart?x=%26');
     if (u2.pathname !== '//path%3Fpart') throw new Error('escaped pathname changed: ' + u2.pathname);
 
@@ -303,8 +311,8 @@ func TestWebAPIStreamsBlobRequestAndResponse(t *testing.T) {
     if (await rStream.text() !== 'stream-body') throw new Error('Response ReadableStream text failed');
     if ((await rClone.bytes()).length !== 11) throw new Error('Response clone bytes failed');
 
-    const rParams = new Response(new URLSearchParams({ a: '1', b: '2' }));
-    if (!rParams.headers.get('content-type').includes('application/x-www-form-urlencoded') || await rParams.text() !== 'a=1&b=2') {
+    const rParams = new Response(new URLSearchParams([['a', '*~'], ['a', '2']]));
+    if (!rParams.headers.get('content-type').includes('application/x-www-form-urlencoded') || await rParams.text() !== 'a=*%7E&a=2') {
       throw new Error('Response URLSearchParams failed');
     }
     const rBlob = new Response(new Blob(['blob-ok'], { type: 'text/custom' }));
@@ -441,6 +449,9 @@ func TestWebAPIStreamsEncodingAndAsyncIteration(t *testing.T) {
     const fatalDec = new TextDecoderStream('utf-8', { fatal: true });
     if (fatalDec.fatal !== true) throw new Error('fatal getter mismatch');
     const fw = fatalDec.writable.getWriter();
+    // A transform with default backpressure needs a pending read to start the write.
+    const fr = fatalDec.readable.getReader();
+    const fatalRead = fr.read().then(() => false, error => error instanceof TypeError);
     let fatalFailed = false;
     try {
       await fw.write(new Uint8Array([0xFF, 0xFE]));
@@ -448,6 +459,7 @@ func TestWebAPIStreamsEncodingAndAsyncIteration(t *testing.T) {
       fatalFailed = e instanceof TypeError;
     }
     if (!fatalFailed) throw new Error('fatal TextDecoderStream should fail on invalid UTF-8');
+    if (!await fatalRead) throw new Error('fatal TextDecoderStream should error its readable side');
 
     // ReadableStream.from async iterable + early break releases lock + values({ preventCancel })
     const asyncIterable = {

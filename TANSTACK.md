@@ -33,27 +33,11 @@ PBSSR hosts that response directly. `renderDocument` and React head extraction
 are for applications that return fragments. Applying them to an existing full
 document gives two modules ownership of the same HTML.
 
-Configure `pbssr/vite` and stub TanStack's unused `node:stream` fallback imports:
-
-```ts
-import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
-import { pbssr } from 'pbssr/vite';
-
-export default defineConfig({
-  plugins: [
-    react(),
-    pbssr({
-      clientStubs: {
-        'node:stream': 'export class Readable {}; export class PassThrough {}; export default { Readable, PassThrough };',
-      },
-    }),
-  ],
-});
-```
-
-PBSSR selects React's Web renderer. Existing `clientOnlyPackages` and
-`clientStubs` options remain available for any other browser-only modules.
+The [standalone example's Vite config](examples/tanstack-router/web/vite.config.ts)
+maps TanStack's `node:stream` imports to `readable-stream` and resolves the
+library's npm `buffer` and `events` dependencies. Its Goja server bundle
+targets ES2017 to lower the library's async generators. PBSSR selects React's
+Web renderer, and the example checks `PassThrough` in a separate Goja fixture.
 
 ## Keep Vite assets in the document
 

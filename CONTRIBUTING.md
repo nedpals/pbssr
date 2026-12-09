@@ -4,7 +4,7 @@ Bug fixes, Web Platform API improvements, framework fixtures, and documentation 
 
 ## Prerequisites
 
-- Go 1.27+ (required by `pbssr/pocketbase`)
+- Go 1.27+
 - Node.js 24+
 - pnpm 11.9.0
 

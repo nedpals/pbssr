@@ -90,7 +90,7 @@ That single call sets up static asset serving from `dist/client/`, keeps `dist/s
 
 ## Standalone Go (`net/http`)
 
-PocketBase is optional. The core `pbssr` module depends only on Goja, `golang.org/x/text` (already pulled in by Goja), and the Go standard library.
+PocketBase is optional. The core `pbssr` module requires Go 1.27 or later and uses Goja, a WHATWG URL parser, `golang.org/x/text`, and the Go standard library.
 
 ```go
 site, err := pbssr.NewSite(pbssr.SiteConfig{

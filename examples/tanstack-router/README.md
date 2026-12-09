@@ -9,7 +9,7 @@ PBSSR checkout and does not need Place App's dependencies.
 
 ## Run
 
-Use Node 24, pnpm 11.9.0, and Go 1.26 or later. From this directory:
+Use Node 24, pnpm 11.9.0, and Go 1.27 or later. From this directory:
 
 ```sh
 make install
@@ -78,17 +78,18 @@ SSR; a shell restores its cache before route loaders run.
   case and preserves the existing scripts and stylesheets.
 
 The starter uses vanilla `@tanstack/react-router` and `@tanstack/react-router-ssr-query`
-APIs directly, with `pbssr/vite` (plus a `clientStubs` entry for `node:stream`)
-and `extractTemplateAssets` from `pbssr/server`. Query selection and
+APIs directly, with `pbssr/vite` and `extractTemplateAssets` from
+`pbssr/server`. Query selection and
 localStorage persistence remain application policy.
 
 The Query allowlist excludes an internal fixture value seeded on the server.
 Removing that option made the Go regression fail because the value appeared in
 HTML. The localStorage cache still uses JSON and contains public notes only.
 
-The server build stubs `node:stream` for TanStack's unused Node fallback imports.
-It uses React's Web Streams build in Goja. This example exercises non-streaming
-SSR and does not include TanStack Start, authentication, or a service worker.
+The [Vite config](web/vite.config.ts) maps TanStack's `node:stream` imports to
+`readable-stream` and targets ES2017 to lower its async generators for Goja.
+SSR uses React's Web Streams renderer. The end-to-end suite checks classic
+`PassThrough` behavior separately in Goja.
 
 See [the integration recipe](../../TANSTACK.md) for the rendering sequence,
 auth and cache policies, and lessons from RouteTwelve.

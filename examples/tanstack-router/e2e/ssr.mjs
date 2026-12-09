@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkNodeStream } from '../web/fixtures/check-node-stream.mjs';
 
 const exampleDir = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(new URL('../web/package.json', import.meta.url));
@@ -91,6 +92,7 @@ async function main() {
   child.stderr.on('data', (chunk) => logs.push(chunk.toString()));
   let browser;
   try {
+    await checkNodeStream(exampleDir, tempDir);
     await waitForServer(baseUrl, child, () => logs.join(''));
     browser = await chromium.launch();
 
