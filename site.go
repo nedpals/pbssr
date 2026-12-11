@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,9 @@ import (
 
 // SiteConfig configures a framework-agnostic net/http Site hosting a built frontend.
 type SiteConfig struct {
+	// MountPath is the public path prefix for this site's build. Empty and "/" mount at the root.
+	// Register the site on this path in your HTTP router. SSR sees the original request URL.
+	MountPath string
 	// PublicDir is the directory containing the built client/server assets.
 	// Used when PublicFS is nil.
 	PublicDir string
@@ -84,6 +88,11 @@ type Site struct {
 
 // NewSite constructs a Site from a built frontend directory or fs.FS.
 func NewSite(cfg SiteConfig) (*Site, error) {
+	mount, err := NormalizeMountPath(cfg.MountPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MountPath = mount
 	files := cfg.PublicFS
 	if files == nil {
 		if cfg.PublicDir == "" {
@@ -394,6 +403,45 @@ func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) 
 	http.Error(w, http.StatusText(code), code)
 }
 
+// NormalizeMountPath validates a literal public path for mounting a site.
+// It returns an empty string for the root and removes the trailing slash from other mounts.
+func NormalizeMountPath(configured string) (string, error) {
+	mount := strings.TrimSuffix(configured, "/")
+	if mount == "" {
+		return "", nil
+	}
+	publicPath := url.URL{Path: mount}
+	if !strings.HasPrefix(mount, "/") || path.Clean(mount) != mount || publicPath.EscapedPath() != mount {
+		return "", fmt.Errorf("pbssr: invalid site mount path %q", configured)
+	}
+	return mount, nil
+}
+
+// SitePath returns the cleaned, site-relative path for a request.
+// It rejects paths outside the mount, private artifacts, and recursive SSR subrequests.
+// It leaves the original request URL intact for SSR and application code.
+func (s *Site) SitePath(req *http.Request) (string, bool) {
+	if req == nil || req.URL == nil || IsSubrequest(req) {
+		return "", false
+	}
+	requestPath := req.URL.Path
+	mount := s.cfg.MountPath
+	if mount != "" {
+		if requestPath == mount {
+			requestPath = "/"
+		} else if relative, ok := strings.CutPrefix(requestPath, mount+"/"); ok {
+			requestPath = "/" + relative
+		} else {
+			return "", false
+		}
+	}
+	clean := path.Clean(requestPath)
+	if s.IsPrivatePath(clean) {
+		return "", false
+	}
+	return clean, true
+}
+
 // IsPrivatePath reports whether a cleaned URL path targets private server/build artifacts or API routes.
 func (s *Site) IsPrivatePath(cleanPath string) bool {
 	relative := strings.TrimPrefix(cleanPath, "/")
@@ -412,6 +460,47 @@ func (s *Site) StaticCacheControl(cleanPath string) string {
 	default:
 		return ""
 	}
+}
+
+// SiteRoute describes how a site's catch-all handles a request.
+type SiteRoute struct {
+	Path       string // cleaned, site-relative URL path
+	StaticFile string // file relative to StaticFS, or empty for a page
+	Status     int    // 200 for an accepted asset or page, otherwise the rejection status
+}
+
+// ResolveRequest applies the site's static-file and page routing rules without
+// writing a response. A static file takes precedence over the page policy.
+func (s *Site) ResolveRequest(req *http.Request) SiteRoute {
+	clean, ok := s.SitePath(req)
+	if !ok {
+		return SiteRoute{Status: http.StatusNotFound}
+	}
+	route := SiteRoute{Path: clean, Status: http.StatusOK}
+	relative := strings.TrimPrefix(clean, "/")
+	if s.staticFS != nil && relative != "" && fs.ValidPath(relative) {
+		if info, err := fs.Stat(s.staticFS, relative); err == nil && !info.IsDir() {
+			if req.Method != http.MethodGet && req.Method != http.MethodHead {
+				route.Status = http.StatusMethodNotAllowed
+				return route
+			}
+			route.StaticFile = relative
+			return route
+		}
+	}
+
+	if !s.isMethodAllowed(req.Method) {
+		route.Status = http.StatusMethodNotAllowed
+		return route
+	}
+	isPage := clean == "/" || strings.Contains(req.Header.Get("Accept"), "text/html") || !strings.Contains(path.Base(clean), ".")
+	if s.cfg.IsPage != nil {
+		isPage = s.cfg.IsPage(req)
+	}
+	if !isPage {
+		route.Status = http.StatusNotFound
+	}
+	return route
 }
 
 // PreparePageOptions resolves default Origin, injects the HTML template into Context
@@ -476,53 +565,69 @@ func (s *Site) ShouldFallback(res *http.Response) bool {
 	return res.StatusCode >= 500 || nonHTML
 }
 
-// ServePage renders an SSR page request, injecting the HTML template into opts.Context,
-// forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
-func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOptions) error {
-	opts, err := s.PreparePageOptions(req, opts)
+// RenderPage serves the current request using the site's page rendering policy.
+type RenderPage func(FetchOptions) error
+
+// Handle wraps an explicit net/http page route. The callback can write a response
+// directly or call render, which writes the page or fallback through ServePage.
+// The HTTP router selects the route and its methods.
+func (s *Site) Handle(handle func(w http.ResponseWriter, req *http.Request, render RenderPage)) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		if _, ok := s.SitePath(req); !ok {
+			http.NotFound(w, req)
+			return
+		}
+		handle(w, req, func(opts FetchOptions) error {
+			return s.ServePage(w, req, opts)
+		})
+	}
+}
+
+// RenderPageResponse prepares the page and runs SSR for an HTTP adapter.
+// A buffered response is returned to the caller, which must close its body.
+// Streaming writes directly to w. committed reports whether the stream started,
+// so the caller can choose a fallback only while it can still write a response.
+func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts FetchOptions) (res *http.Response, committed bool, err error) {
+	opts, err = s.PreparePageOptions(req, opts)
 	if err != nil {
-		s.handleError(w, req, err)
-		return err
+		return nil, false, err
 	}
 
 	if s.cfg.Stream {
 		tracked := &responseTracker{ResponseWriter: w}
-		if err := s.renderer.ServeFetch(tracked, req, opts); err != nil {
-			if tracked.committed {
-				s.reportError(req, err)
-			} else {
-				s.handleError(w, req, err)
-			}
-			return err
-		}
-		return nil
+		err := s.renderer.ServeFetch(tracked, req, opts)
+		return nil, tracked.committed, err
 	}
 
-	res, err := s.Fetch(req, opts)
+	res, err = s.Fetch(req, opts)
 	if err != nil {
-		s.handleError(w, req, err)
+		return nil, false, err
+	}
+	if s.ShouldFallback(res) {
+		_ = res.Body.Close()
+		return nil, false, fmt.Errorf("pbssr: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	return res, false, nil
+}
+
+// ServePage renders an SSR page request, injecting the HTML template into opts.Context,
+// forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
+func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOptions) error {
+	res, committed, err := s.RenderPageResponse(w, req, opts)
+	if err != nil {
+		if committed {
+			s.reportError(req, err)
+		} else {
+			s.handleError(w, req, err)
+		}
 		return err
+	}
+	if res == nil {
+		return nil
 	}
 	defer res.Body.Close()
 
-	if s.ShouldFallback(res) {
-		fbErr := fmt.Errorf("pbssr: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
-		s.handleError(w, req, fbErr)
-		return fbErr
-	}
-
-	preserveCacheControl := w.Header().Get("Cache-Control") != ""
-	for key, values := range res.Header {
-		if preserveCacheControl && strings.EqualFold(key, "Cache-Control") {
-			continue
-		}
-		if !strings.EqualFold(key, "Set-Cookie") && !strings.EqualFold(key, "Vary") {
-			w.Header().Del(key)
-		}
-		for _, value := range values {
-			w.Header().Add(key, value)
-		}
-	}
+	CopyPageHeaders(w.Header(), res.Header)
 	w.WriteHeader(res.StatusCode)
 	if req.Method != http.MethodHead && res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusNotModified {
 		if _, copyErr := io.Copy(w, res.Body); copyErr != nil {
@@ -535,62 +640,18 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 
 // ServeHTTP serves static assets and SSR pages while blocking subrequests and private server artifacts.
 func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if IsSubrequest(r) {
+	route := s.ResolveRequest(r)
+	switch route.Status {
+	case http.StatusNotFound:
 		http.NotFound(w, r)
+		return
+	case http.StatusMethodNotAllowed:
+		http.Error(w, http.StatusText(route.Status), route.Status)
 		return
 	}
 
-	clean := path.Clean(r.URL.Path)
-	if s.IsPrivatePath(clean) {
-		http.NotFound(w, r)
-		return
-	}
-
-	if clean == "/index.html" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.staticFS != nil {
-		if f, err := s.staticFS.Open("index.html"); err == nil {
-			defer f.Close()
-			if info, err := f.Stat(); err == nil && !info.IsDir() {
-				w.Header().Set("Cache-Control", s.StaticCacheControl("/index.html"))
-				if rs, ok := f.(io.ReadSeeker); ok {
-					http.ServeContent(w, r, "index.html", info.ModTime(), rs)
-				} else if data, err := io.ReadAll(f); err == nil {
-					w.Header().Set("Content-Type", "text/html; charset=utf-8")
-					w.WriteHeader(http.StatusOK)
-					if r.Method != http.MethodHead {
-						_, _ = w.Write(data)
-					}
-				}
-				return
-			}
-		}
-	}
-
-	relative := strings.TrimPrefix(clean, "/")
-	if s.staticFS != nil && relative != "" && fs.ValidPath(relative) {
-		if info, err := fs.Stat(s.staticFS, relative); err == nil && !info.IsDir() {
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-				return
-			}
-			if cc := s.StaticCacheControl(clean); cc != "" {
-				w.Header().Set("Cache-Control", cc)
-			}
-			http.ServeFileFS(w, r, s.staticFS, relative)
-			return
-		}
-	}
-
-	if !s.isMethodAllowed(r.Method) {
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		return
-	}
-
-	isPage := clean == "/" || strings.Contains(r.Header.Get("Accept"), "text/html") || !strings.Contains(path.Base(clean), ".")
-	if s.cfg.IsPage != nil {
-		isPage = s.cfg.IsPage(r)
-	}
-	if !isPage {
-		http.NotFound(w, r)
+	if route.StaticFile != "" {
+		s.serveStatic(w, r, route)
 		return
 	}
 
@@ -604,4 +665,31 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = s.ServePage(w, r, opts)
+}
+
+func (s *Site) serveStatic(w http.ResponseWriter, r *http.Request, route SiteRoute) {
+	if cc := s.StaticCacheControl(route.Path); cc != "" {
+		w.Header().Set("Cache-Control", cc)
+	}
+	if route.Path != "/index.html" {
+		http.ServeFileFS(w, r, s.staticFS, route.StaticFile)
+		return
+	}
+
+	if f, err := s.staticFS.Open(route.StaticFile); err == nil {
+		defer f.Close()
+		if info, err := f.Stat(); err == nil && !info.IsDir() {
+			if rs, ok := f.(io.ReadSeeker); ok {
+				http.ServeContent(w, r, route.StaticFile, info.ModTime(), rs)
+			} else if data, err := io.ReadAll(f); err == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(data)
+				}
+			}
+			return
+		}
+	}
+	http.ServeFileFS(w, r, s.staticFS, route.StaticFile)
 }

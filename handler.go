@@ -100,7 +100,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false)
 			return
 		}
-		copyResponseHeaders(w.Header(), res.Header)
+		copyResponseHeaders(w.Header(), res.Header, false)
 		w.WriteHeader(res.StatusCode)
 		if req.Method != http.MethodHead {
 			if _, err := io.Copy(w, res.Body); err != nil {
@@ -110,8 +110,18 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 	})
 }
 
-func copyResponseHeaders(dst, src http.Header) {
+// CopyPageHeaders copies an SSR response's headers before committing the page.
+// It preserves Go's Cache-Control and appends Set-Cookie and Vary values.
+func CopyPageHeaders(dst, src http.Header) {
+	copyResponseHeaders(dst, src, true)
+}
+
+func copyResponseHeaders(dst, src http.Header, preserveCacheControl bool) {
+	preserveCacheControl = preserveCacheControl && dst.Get("Cache-Control") != ""
 	for key, values := range src {
+		if preserveCacheControl && strings.EqualFold(key, "Cache-Control") {
+			continue
+		}
 		if !strings.EqualFold(key, "Set-Cookie") && !strings.EqualFold(key, "Vary") {
 			dst.Del(key)
 		}

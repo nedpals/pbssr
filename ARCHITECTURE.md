@@ -49,7 +49,26 @@ All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecode
 
 ### PocketBase Goja integration
 
-`pbssr/pocketbase` lives in its own Go module so the core package stays free of PocketBase dependencies. It provides `NewRouterHandler` (lazy `e.Router.BuildMux()`), `Handler` (with `IsSubrequest` recursion protection, `Options`, `Cache`, `Stream`, `Fallback`, `FallbackOn5xx`, and the `FreshOnAuth` helper), `RegisterSite` / `Site` (delegating static FS isolation, private-path checks, `Cache-Control` rules, option preparation, and fallback detection to core `*pbssr.Site`, plus `Warmup`, `OnReady`, `ServePage`, and `ServeShell`), `BindJSVM` (attaching `$app` and PocketBase `jsvm` bindings directly to SSR VMs), and `RegisterJSVM` (exposing `$ssr.fetch`, `$ssr.isSubrequest`, and `$ssr.stats` inside PocketBase `pb_hooks` VMs).
+The core `pbssr.Site` owns mount validation and resolves a site-relative path
+for static lookups and private-path checks. It passes the original public URL
+to SSR. In standalone Go, the caller registers the site and its `Handle`
+callbacks in a `net/http` mux.
+
+`pbssr/pocketbase` is a separate Go module. `RegisterSite` creates one core site
+per frontend and mounts it in a PocketBase router group. The group registers
+site-relative routes using PocketBase request events. In-process API calls
+reach the full PocketBase router through `NewRouterHandler` by default.
+
+An explicit page uses `Site.Handle` to apply Go policy before rendering.
+Both catch-alls call the core site's `ResolveRequest` to select an asset,
+a page, or an HTTP error. `RenderPageResponse` prepares the render options,
+decides when a buffered response needs a fallback, and records whether a
+stream has committed. PocketBase writes files and buffered responses
+through its request event and formats its own errors.
+
+The lower-level `Handler` wraps a renderer for use directly in a PocketBase
+route. `BindJSVM` installs PocketBase bindings in SSR VMs, and `RegisterJSVM`
+exposes `$ssr.fetch`, `$ssr.isSubrequest`, and `$ssr.stats` in `pb_hooks` VMs.
 
 ### Optional `goja_nodejs` integration
 

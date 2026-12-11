@@ -172,7 +172,7 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 
 func TestSitePublicFSNeverSetsBuildDirAndPreservesHeaders(t *testing.T) {
 	fsys := fstest.MapFS{
-		"index.html":             {Data: []byte("<html><!--ssr--></html>")},
+		"index.html":              {Data: []byte("<html><!--ssr--></html>")},
 		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch: (req, ctx) => new Response(ctx.template.replace('<!--ssr-->', req.headers.get('content-type') || 'none'), { status: 200, headers: { 'content-type': 'text/html', 'vary': 'Accept-Encoding', 'cache-control': 'max-age=60' } }) };`)},
 	}
 
@@ -682,5 +682,94 @@ func TestSiteDevFallbackHeader(t *testing.T) {
 	}
 	if got := wProd.Header().Get("X-PBSSR-Fallback"); got != "" {
 		t.Fatalf("expected no X-PBSSR-Fallback on prod fallback, got %q", got)
+	}
+}
+
+func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/ping", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "shared")
+	})
+	register := func(mount, name string) *Site {
+		t.Helper()
+		site, err := NewSite(SiteConfig{
+			MountPath:    mount,
+			Origin:       "https://example.test",
+			Handler:      mux,
+			AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
+			PublicFS: fstest.MapFS{
+				"index.html":    {Data: []byte("<html>" + name + "-shell</html>")},
+				"assets/app.js": {Data: []byte(name + "-asset")},
+				"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+  async fetch(req, ctx) {
+    const url = new URL(req.url);
+    if (url.pathname.endsWith('/fallback')) {
+      return new Response('unavailable', { status: 503 });
+    }
+    const api = await fetch('/api/ping');
+    const guard = await fetch('/console/login?subrequest=1');
+    return new Response(ctx.template + '|' + url.pathname + url.search + '|' +
+      (ctx.label || 'catch-all') + '|' + await api.text() + '|' + guard.status,
+      { headers: { 'content-type': 'text/html', 'cache-control': 'public, max-age=60' } });
+  }
+};`)},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = site.Close() })
+		prefix := strings.TrimSuffix(mount, "/")
+		mux.Handle(prefix+"/", site)
+		mux.Handle("GET "+prefix+"/login", site.Handle(func(w http.ResponseWriter, r *http.Request, render RenderPage) {
+			if r.URL.Query().Has("subrequest") {
+				t.Error("an SSR subrequest reached the page callback")
+			}
+			if r.URL.Query().Has("redirect") {
+				http.Redirect(w, r, prefix+"/", http.StatusFound)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			if err := render(FetchOptions{Context: map[string]any{"label": "login"}}); err != nil {
+				t.Error(err)
+			}
+		}))
+		return site
+	}
+	register("", "main")
+	console := register("/console/", "console")
+
+	for _, tt := range []struct {
+		method, path        string
+		code                int
+		body, cache, target string
+	}{
+		{http.MethodGet, "/login", 200, "<html>main-shell</html>|/login|login|shared|404", "no-store", ""},
+		{http.MethodGet, "/console/login?q=1", 200, "<html>console-shell</html>|/console/login?q=1|login|shared|404", "no-store", ""},
+		{http.MethodHead, "/console/login", 200, "", "no-store", ""},
+		{http.MethodGet, "/console/login?redirect=1", 302, "", "", "/console/"},
+		{http.MethodGet, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "public, max-age=60", ""},
+		{http.MethodPost, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "public, max-age=60", ""},
+		{http.MethodPost, "/console/assets/app.js", 405, "", "", ""},
+		{http.MethodGet, "/assets/app.js", 200, "main-asset", "public, max-age=31536000, immutable", ""},
+		{http.MethodGet, "/console/assets/app.js", 200, "console-asset", "public, max-age=31536000, immutable", ""},
+		{http.MethodGet, "/console/index.html", 200, "<html>console-shell</html>", "no-cache", ""},
+		{http.MethodGet, "/console/fallback", 200, "<html>console-shell</html>", "no-store", ""},
+		{http.MethodGet, "/console/server/entry-server.cjs", 404, "", "", ""},
+	} {
+		t.Run(tt.method+tt.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(tt.method, tt.path, nil))
+			if w.Code != tt.code || (tt.code == 200 && w.Body.String() != tt.body) ||
+				w.Header().Get("Cache-Control") != tt.cache || w.Header().Get("Location") != tt.target {
+				t.Fatalf("response = %d %q %v", w.Code, w.Body.String(), w.Header())
+			}
+		})
+	}
+
+	w := httptest.NewRecorder()
+	console.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/console-other/login", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("site served a URL outside its mount: %d", w.Code)
 	}
 }

@@ -222,9 +222,46 @@ mux.Handle("/", site)
 
 `SiteConfig.Handler` sets the in-process `fetch()` target; if `Renderer.Handler` is also set, `Renderer.Handler` takes precedence. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. If a streamed render fails before headers are sent, `Site` runs `Fallback` (or `ServeShell`); once the stream commits, `Site` reports the error through `OnError` because the partial response cannot be replaced. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
 
-`Site` exposes `ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
+`Site` exposes `ServeHTTP`, `Handle`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
 
 Static asset defaults: `/index.html`, `/sw.js`, and `/manifest.webmanifest` are served with `Cache-Control: no-cache`; `/assets/*` is served with `Cache-Control: public, max-age=31536000, immutable`. Directory paths in `StaticFS` fall through to SSR so they do not shadow frontend routes.
+
+### Page handlers and frontend mounts
+
+Register a site as the catch-all and use `site.Handle` on routes that need Go
+policy before rendering. The callback can send its own response or call
+`render(opts)`, which writes the page or fallback through `ServePage`.
+
+```go
+mux.Handle("GET /login", site.Handle(func(w http.ResponseWriter, r *http.Request, render pbssr.RenderPage) {
+	w.Header().Set("Cache-Control", "no-store")
+	_ = render(pbssr.FetchOptions{BypassCache: true}) // ServePage writes the response or fallback.
+}))
+```
+
+Create one `Site` per independent build. For a site under `/console`, set
+`MountPath: "/console"` and register it on that prefix in your mux. Use the
+public prefix when registering explicit routes on a plain `http.ServeMux`.
+
+```go
+console, err := pbssr.NewSite(pbssr.SiteConfig{
+	MountPath: "/console",
+	PublicDir: "./console/dist",
+	Origin:    "https://example.com",
+	Handler:   apiMux,
+})
+if err != nil {
+	log.Fatal(err)
+}
+defer console.Close()
+mux.Handle("/console/", console)
+```
+
+Build the console frontend for `/console/` and configure its frontend router
+for that base path. PBSSR looks up `/console/assets/app.js` as `assets/app.js`
+inside the console build. Its SSR entry sees the full public URL, such as
+`https://example.com/console/login`. Install a more specific handler on the
+same mux for shared API routes.
 
 ### Single-route adapter (`pbssr.Handler`)
 
@@ -289,40 +326,135 @@ pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 })
 ```
 
-Defaults handled automatically by `RegisterSite`:
+`RegisterSite` adapts the core [page and mount behavior](#page-handlers-and-frontend-mounts)
+to PocketBase's router and request events. It mounts at `/` by default. It reads the build manifest, serves
+assets from `dist/client/`, and keeps the server bundle private. It reloads disk
+builds in development, uses a fixed bundle in production or with `PublicFS`,
+and closes the cache and renderer on `app.OnTerminate()`.
 
-- Reads `server/pbssr-manifest.json` and isolates static files to `dist/client/` via `fs.Sub`.
-- Defaults `Origin` from `app.Settings().Meta.AppURL`.
-- Forwards JS `error` and `warn` logs to `app.Logger()`.
-- Uses `FreshOnAuth(re)` so authenticated requests run in single-use VMs.
-- Sets `FixedBundle = PublicFS != nil || !app.IsDev()`, reloading disk builds in dev and locking bundles in production or embedded executables.
-- Allows `GET` and `HEAD` for page routes by default (configure `AllowMethods` to include `POST` for native HTML forms).
-- Falls back to `site.ServeShell(re, 200)` on SSR errors, 5xx responses, or non-HTML 2xx bodies.
-- Closes the cache and VM pool cleanly on `app.OnTerminate()`.
-- Logs a warning and skips registration if `GET /{path...}` is already registered on the PocketBase router; register API routes before `RegisterSite` and register `RegisterSite` before any other catch-all route.
+The catch-all handles `GET` and `HEAD` pages by default. Set `AllowMethods` to add
+another method to the catch-all. Explicit routes use the method you register
+with PocketBase. The default page handler takes its origin from PocketBase's
+Application URL unless you supply one, and uses a fresh VM for authenticated
+requests. JS warnings and errors go to `app.Logger()`.
 
-### Custom route policy with `Site.ServePage`
+Register API routes before `RegisterSite`. If an existing route already owns
+the root `GET` or methodless catch-all, PBSSR logs a warning and skips the root
+site. A conflicting catch-all at a configured prefix returns a startup error.
 
-Override `Page` when your app needs Go-side auth redirects, visibility checks, or custom response headers, then delegate rendering to `site.ServePage`:
+### Handle a page route in Go
+
+Use `SiteConfig.Routes` for pages that need Go-side decisions before rendering.
+Register the route with PocketBase and wrap the callback in `site.Handle`.
+The callback can return a redirect or call `site.ServeShell`. To render the
+frontend, return `render(opts)` with the request's `pbssr.FetchOptions`.
+
+```go
+package main
+
+import (
+	"github.com/nedpals/playground/pbssr"
+	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
+)
+
+func registerLogin(routes *router.RouterGroup[*core.RequestEvent], site *pbadapter.Site) {
+	routes.GET("/login", site.Handle(func(re *core.RequestEvent, render pbadapter.RenderPage) error {
+		re.Response.Header().Set("Cache-Control", "no-store")
+		return render(pbssr.FetchOptions{
+			BypassCache: true,
+			FreshVM:     pbadapter.FreshOnAuth(re),
+		})
+	}))
+}
+```
+
+`Site.Handle` rejects private paths and recursive SSR subrequests before
+calling your callback. `render(opts)` uses the same `ServePage` path as the
+catch-all. The site supplies `context.template` and forwards the incoming
+`Content-Type` for body-bearing methods. Set `FreshVM: true` to render in a
+single-use VM. If you add custom `Context` to a public page, set a
+`CachePartition` when the context is shared and the response can be cached
+under the default cache policy.
+
+Use `SiteConfig.Page` for policy shared by the site's catch-all pages. For
+policy that should run on both explicit routes and the catch-all, bind
+PocketBase middleware to the site group inside `Routes`.
+
+In buffered mode, the site falls back on render errors, 5xx responses, and
+2xx responses with an explicit non-HTML content type, except 204. Set
+`Handler.Fallback` to supply your own fallback. By default the site tries the
+SPA shell with status 200 and `Cache-Control: no-store`. With
+`Handler.Stream` enabled, the site bypasses the response cache and can fall
+back when rendering fails before headers are sent. Once the stream commits,
+a failure is reported through `Handler.OnError` if configured.
+
+### Mount more than one frontend
+
+Call `RegisterSite` once per build. Use `MountPath` for a frontend that lives
+under a prefix. The following registrations use the `registerLogin` callback
+from the previous example.
 
 ```go
 pbadapter.RegisterSite(app, pbadapter.SiteConfig{
-	PublicDir: "./web/dist",
-	Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
-		re.Response.Header().Set("Cache-Control", "no-store")
-		re.Response.Header().Add("Vary", "Cookie")
-
-		return site.ServePage(re, pbssr.FetchOptions{
-			CachePartition: "public-v1",
-			Context:        map[string]any{"auth": session}, // template injected automatically
-			FreshVM:        session != nil,
-			BypassCache:    session != nil,
-		})
-	},
+	PublicDir: "./main/dist",
+	Routes:    registerLogin,
+})
+pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+	MountPath: "/console",
+	PublicDir: "./console/dist",
+	Routes:    registerLogin,
 })
 ```
 
-`ServePage` injects `template` into `Context`, forwards `Content-Type` on body-bearing methods only (so `GET` requests with `Content-Type` do not bust the cache), preserves pre-set `Cache-Control` and `Vary` headers, logs errors by severity, and falls back to `ServeShell` on errors or 5xx responses.
+| Public URL | Handling |
+| --- | --- |
+| `/login` | Main site's `/login` handler and SSR bundle |
+| `/console/login` | Console site's `/login` handler and SSR bundle |
+| `/console/assets/app.js` | Console build's `assets/app.js` |
+| `/api/collections/...` | Shared PocketBase API |
+
+Build the console app with Vite's `base: '/console/'` and configure its
+frontend router for that base path. The SSR entry receives the public path
+`/console/login` in `request.url`. Go route patterns are relative to their
+site, so both registrations above can use `/login`. The sites use separate
+renderers, caches, assets, and fallback shells.
+
+PocketBase owns the `/api` and `/_` prefixes. With `AllowMissingBuild`, a
+missing build directory at a configured prefix returns 404 under that prefix.
+A missing root build directory skips root site registration.
+
+### Set response headers
+
+A frontend can set headers on the `Response` its Fetch entry returns. With
+`createRequestHandler`, set the `headers` field on the page or stream object.
+For example, an SSR entry can send a robot directive with its HTML.
+
+```ts
+export default function fetch() {
+  return new Response('<!doctype html><title>Preview</title><main>Preview</main>', {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Robots-Tag': 'noindex',
+    },
+  });
+}
+```
+
+Go handlers can set headers on `re.Response.Header()` before calling
+`render(opts)`. When Go and the frontend supply the same header, PocketBase
+page responses use these rules in buffered and streaming mode.
+
+| Header | Result |
+| --- | --- |
+| `Cache-Control` | A value already set in Go takes precedence. |
+| `Set-Cookie`, `Vary` | PBSSR appends the frontend's values. |
+| Other headers supplied by the frontend | The frontend's values replace any existing values for the same header. |
+
+The outgoing `Cache-Control` header controls HTTP caching. To skip PBSSR's
+in-memory response cache for a request, set `BypassCache: true` in its render
+options.
 
 ### Low-level PocketBase adapters
 

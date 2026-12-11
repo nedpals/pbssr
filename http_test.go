@@ -362,7 +362,9 @@ globalThis.__PB_SSR__ = {
       status: 200,
       headers: {
         'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'public, max-age=60',
         'set-cookie': 'a=1',
+        'vary': 'Accept-Language',
       }
     });
   }
@@ -386,6 +388,10 @@ globalThis.__PB_SSR__ = {
 	rw := newRecordingResponseWriter(func(total string, flushes int) {
 		firstFlush <- total
 	})
+
+	rw.Header().Set("Cache-Control", "no-store")
+	rw.Header().Add("Vary", "Cookie")
+	rw.Header().Add("Set-Cookie", "host=1")
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -422,10 +428,16 @@ globalThis.__PB_SSR__ = {
 	if rw.buf.String() != "shell-resolved" {
 		t.Fatalf("final body = %q, want %q", rw.buf.String(), "shell-resolved")
 	}
+	if got := rw.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if got := rw.Header().Values("Vary"); !reflect.DeepEqual(got, []string{"Cookie", "Accept-Language"}) {
+		t.Fatalf("unexpected Vary values %v", got)
+	}
 	if rw.flushes < 2 {
 		t.Fatalf("flushes = %d, want >= 2", rw.flushes)
 	}
-	if rw.header.Get("Content-Type") != "text/html; charset=utf-8" || rw.header.Get("Set-Cookie") != "a=1" {
+	if rw.header.Get("Content-Type") != "text/html; charset=utf-8" || !reflect.DeepEqual(rw.header.Values("Set-Cookie"), []string{"host=1", "a=1"}) {
 		t.Fatalf("unexpected headers: %v", rw.header)
 	}
 }

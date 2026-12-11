@@ -595,6 +595,12 @@ func TestSiteAllowMethods(t *testing.T) {
 		if w.Code != 303 || w.Header().Get("Location") != "/?saved=one" {
 			t.Fatalf("POST /submit with AllowMethods: %d %v", w.Code, w.Header())
 		}
+
+		w = httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/assets/app.js", nil))
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("POST /assets/app.js with AllowMethods: %d, want 405", w.Code)
+		}
 	})
 }
 

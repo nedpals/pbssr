@@ -299,7 +299,7 @@ func serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, r
 		return err
 	}
 
-	copyResponseHeaders(w.Header(), header)
+	CopyPageHeaders(w.Header(), header)
 	w.WriteHeader(code)
 	flusher, hasFlusher := w.(http.Flusher)
 

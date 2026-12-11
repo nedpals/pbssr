@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
-	"slices"
 	"strings"
 
 	"github.com/nedpals/playground/pbssr"
@@ -21,6 +19,11 @@ import (
 
 // SiteConfig hosts a built frontend alongside PocketBase's API and admin routes.
 type SiteConfig struct {
+	// MountPath is the public path for this frontend. Empty and "/" mount at the root.
+	// A frontend mounted below the root must be built for that public base path.
+	MountPath string
+	// Routes registers site-relative routes before the site's catch-all.
+	Routes func(*router.RouterGroup[*core.RequestEvent], *Site)
 	// PublicDir defaults to ./pb_public when PublicFS is nil. Server bundles under server/ stay private.
 	PublicDir string
 	// PublicFS optionally supplies an embed.FS or other build filesystem instead of disk.
@@ -65,7 +68,6 @@ type SiteConfig struct {
 type Site struct {
 	core     *pbssr.Site
 	origin   string
-	stream   bool
 	onError  func(*core.RequestEvent, error)
 	fallback func(*core.RequestEvent, error) error
 }
@@ -109,6 +111,22 @@ func (s *Site) Close() error {
 	return s.core.Close()
 }
 
+// RenderPage serves the current request using the site's page rendering policy.
+type RenderPage = pbssr.RenderPage
+
+// Handle builds a PocketBase page handler that can short-circuit in Go or render
+// through this site. The handler supplies the FetchOptions for its render.
+func (s *Site) Handle(handle func(*core.RequestEvent, RenderPage) error) func(*core.RequestEvent) error {
+	return func(re *core.RequestEvent) error {
+		if _, ok := s.core.SitePath(re.Request); !ok {
+			return router.NewNotFoundError("", nil)
+		}
+		return handle(re, func(opts pbssr.FetchOptions) error {
+			return s.ServePage(re, opts)
+		})
+	}
+}
+
 // ServePage renders an SSR page request, injecting the HTML template into opts.Context,
 // forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
 // Callers retain full control over opts.FreshVM.
@@ -124,43 +142,23 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 		}
 	}
 
-	opts, err := s.core.PreparePageOptions(re.Request, opts)
+	res, committed, err := s.core.RenderPageResponse(re.Response, re.Request, opts)
 	if err != nil {
-		return s.handlePageError(re, err)
-	}
-
-	if s.stream {
-		tw := &trackingResponseWriter{w: re.Response}
-		if err := s.Renderer().ServeFetch(tw, re.Request, opts); err != nil {
-			if !tw.wroteHeader {
-				return s.handlePageError(re, err)
-			}
-			if re.App != nil {
-				reqPath := ""
-				if re.Request != nil && re.Request.URL != nil {
-					reqPath = re.Request.URL.Path
-				}
-				re.App.Logger().Error("pbssr stream failed after headers sent", "path", reqPath, "error", err)
-			}
-			if s.onError != nil {
-				s.onError(re, err)
-			}
-			return nil
+		if !committed {
+			return s.handlePageError(re, err)
+		}
+		if re.App != nil {
+			re.App.Logger().Error("pbssr stream failed after headers sent", "path", re.Request.URL.Path, "error", err)
+		}
+		if s.onError != nil {
+			s.onError(re, err)
 		}
 		return nil
 	}
-
-	res, err := s.Fetch(re.Request, opts)
-	if err != nil {
-		return s.handlePageError(re, err)
+	if res == nil {
+		return nil
 	}
 	defer res.Body.Close()
-
-	if s.core.ShouldFallback(res) {
-		fbErr := fmt.Errorf("pbssr/pocketbase: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
-		return s.handlePageError(re, fbErr)
-	}
-
 	return writeSSRResponse(re, res)
 }
 
@@ -239,10 +237,24 @@ func RegisterSite(app core.App, config SiteConfig) {
 		config.PublicDir = "./pb_public"
 	}
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
-		if e.Router.HasRoute(http.MethodGet, "/{path...}") {
-			if app != nil {
-				app.Logger().Warn("pbssr: RegisterSite skipped because GET /{path...} is already registered; register PBSSR before conflicting catch-all routes")
+		mount, err := pbssr.NormalizeMountPath(config.MountPath)
+		if err != nil {
+			return err
+		}
+		first, _, _ := strings.Cut(strings.TrimPrefix(mount, "/"), "/")
+		if first == "api" || first == "_" || first == ".vite" || strings.EqualFold(first, "server") {
+			return fmt.Errorf("pbssr: reserved PocketBase site mount path %q", config.MountPath)
+		}
+		const catchAll = "/{path...}"
+		pattern := mount + catchAll
+		if e.Router.HasRoute("", pattern) || e.Router.HasRoute(http.MethodGet, pattern) {
+			if mount != "" {
+				return fmt.Errorf("pbssr: catch-all already registered at %q", mount)
 			}
+			if e.Router.HasRoute(http.MethodGet, pattern) {
+				pattern = http.MethodGet + " " + pattern
+			}
+			app.Logger().Warn("pbssr: RegisterSite skipped because " + pattern + " is already registered; register PBSSR before conflicting catch-all routes")
 			return e.Next()
 		}
 
@@ -250,6 +262,11 @@ func RegisterSite(app core.App, config SiteConfig) {
 			info, err := os.Stat(config.PublicDir)
 			if err != nil {
 				if config.AllowMissingBuild && errors.Is(err, fs.ErrNotExist) {
+					if mount != "" {
+						e.Router.Group(mount).Any(catchAll, func(*core.RequestEvent) error {
+							return router.NewNotFoundError("", nil)
+						})
+					}
 					return e.Next()
 				}
 				return fmt.Errorf("pbssr/pocketbase: public directory: %w", err)
@@ -283,6 +300,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 		}
 
 		coreSite, err := pbssr.NewSite(pbssr.SiteConfig{
+			MountPath:         mount,
 			PublicDir:         config.PublicDir,
 			PublicFS:          config.PublicFS,
 			Dev:               app.IsDev(),
@@ -291,6 +309,9 @@ func RegisterSite(app core.App, config SiteConfig) {
 			Renderer:          rcfg,
 			Cache:             config.Cache,
 			Origin:            origin,
+			Stream:            config.Handler.Stream,
+			IsPage:            config.IsPage,
+			AllowMethods:      config.AllowMethods,
 		})
 		if err != nil {
 			return err
@@ -299,14 +320,9 @@ func RegisterSite(app core.App, config SiteConfig) {
 		site := &Site{
 			core:     coreSite,
 			origin:   origin,
-			stream:   config.Handler.Stream,
 			onError:  config.Handler.OnError,
 			fallback: config.Handler.Fallback,
 		}
-		if config.OnReady != nil {
-			config.OnReady(site)
-		}
-
 		if cache := site.Cache(); cache != nil && len(config.InvalidateCollections) > 0 {
 			for _, bind := range []func(...string) *hook.TaggedHook[*core.RecordEvent]{
 				app.OnRecordAfterCreateSuccess,
@@ -328,64 +344,51 @@ func RegisterSite(app core.App, config SiteConfig) {
 			return event.Next()
 		})
 
-		allowMethods := config.AllowMethods
-		if len(allowMethods) == 0 {
-			allowMethods = []string{http.MethodGet, http.MethodHead}
+		routes := e.Router.Group(mount)
+		if config.Routes != nil {
+			config.Routes(routes, site)
 		}
-
-		defaultPage := buildDefaultPageHandler(site, config.Handler)
-		page := func(re *core.RequestEvent) error {
-			if config.Page != nil {
-				return config.Page(re, site)
-			}
-			return defaultPage(re)
+		bindSiteCatchAll(routes, site, config)
+		if config.OnReady != nil {
+			config.OnReady(site)
 		}
-
-		staticFS := site.core.StaticFS()
-		var static func(*core.RequestEvent) error
-		if staticFS != nil {
-			static = apis.Static(staticFS, false)
-		}
-		e.Router.Any("/{path...}", func(re *core.RequestEvent) error {
-			if pbssr.IsSubrequest(re.Request) {
-				return router.NewNotFoundError("", nil)
-			}
-			clean := path.Clean(re.Request.URL.Path)
-			if site.core.IsPrivatePath(clean) {
-				return router.NewNotFoundError("", nil)
-			}
-			if staticFS != nil && clean == "/index.html" && (re.Request.Method == http.MethodGet || re.Request.Method == http.MethodHead) {
-				re.Response.Header().Set("Cache-Control", site.core.StaticCacheControl("/index.html"))
-				return re.FileFS(staticFS, "index.html")
-			}
-
-			relative := strings.TrimPrefix(clean, "/")
-			if staticFS != nil && relative != "" && fs.ValidPath(relative) {
-				if info, statErr := fs.Stat(staticFS, relative); statErr == nil && !info.IsDir() {
-					if re.Request.Method != http.MethodGet && re.Request.Method != http.MethodHead {
-						return router.NewApiError(http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed), nil)
-					}
-					if cc := site.core.StaticCacheControl(clean); cc != "" {
-						re.Response.Header().Set("Cache-Control", cc)
-					}
-					return static(re)
-				}
-			}
-
-			if !slices.Contains(allowMethods, re.Request.Method) {
-				return router.NewApiError(http.StatusMethodNotAllowed, http.StatusText(http.StatusMethodNotAllowed), nil)
-			}
-
-			isPage := clean == "/" || strings.Contains(re.Request.Header.Get("Accept"), "text/html") || !strings.Contains(path.Base(clean), ".")
-			if config.IsPage != nil {
-				isPage = config.IsPage(re.Request)
-			}
-			if !isPage {
-				return router.NewNotFoundError("", nil)
-			}
-			return page(re)
-		})
 		return e.Next()
+	})
+}
+
+func bindSiteCatchAll(routes *router.RouterGroup[*core.RequestEvent], site *Site, config SiteConfig) {
+	defaultPage := buildDefaultPageHandler(site, config.Handler)
+	page := func(re *core.RequestEvent) error {
+		if config.Page != nil {
+			return config.Page(re, site)
+		}
+		return defaultPage(re)
+	}
+
+	staticFS := site.core.StaticFS()
+	var static func(*core.RequestEvent) error
+	if staticFS != nil {
+		static = apis.Static(staticFS, false)
+	}
+	routes.Any("/{path...}", func(re *core.RequestEvent) error {
+		route := site.core.ResolveRequest(re.Request)
+		if staticFS != nil && route.Path == "/index.html" && (re.Request.Method == http.MethodGet || re.Request.Method == http.MethodHead) {
+			re.Response.Header().Set("Cache-Control", site.core.StaticCacheControl(route.Path))
+			return re.FileFS(staticFS, "index.html")
+		}
+		switch route.Status {
+		case http.StatusNotFound:
+			return router.NewNotFoundError("", nil)
+		case http.StatusMethodNotAllowed:
+			return router.NewApiError(route.Status, http.StatusText(route.Status), nil)
+		}
+		if route.StaticFile != "" {
+			if cc := site.core.StaticCacheControl(route.Path); cc != "" {
+				re.Response.Header().Set("Cache-Control", cc)
+			}
+			return static(re)
+		}
+		return page(re)
 	})
 }
 

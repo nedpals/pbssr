@@ -21,7 +21,7 @@ go run . -dev
 
 Open <http://localhost:8080>, edit the HTML or JavaScript, and refresh. The [vanilla starter](examples/vanilla/README.md) includes a Go API, native HTML forms, private server assets, and a single-file `embed.FS` production build.
 
-## Quick start: Vite + React + PocketBase
+## Quick start: Vite + React
 
 Install `pbssr` in your frontend and add the plugin in `vite.config.ts`. It runs live SSR during `vite dev` (resolving `fetch('/api/...')` through Vite's proxy) and splits production output into `dist/client/` (public) and `dist/server/` (private).
 
@@ -62,7 +62,34 @@ await mountReact((posts) => <App posts={posts ?? []} />, {
 });
 ```
 
-Host the built output from PocketBase:
+## Standalone Go (`net/http`)
+
+The core `pbssr` module requires Go 1.27 or later and uses Goja, a WHATWG URL parser, `golang.org/x/text`, and the Go standard library.
+
+```go
+site, err := pbssr.NewSite(pbssr.SiteConfig{
+	PublicDir: "./web/dist", // or PublicFS: embeddedDist
+	Origin:    "https://example.com",
+	Warmup:    2,
+	Handler:   apiMux,
+})
+if err != nil {
+	log.Fatal(err)
+}
+defer site.Close()
+
+mux.Handle("/", site)
+```
+
+Use `site.Handle` for explicit page routes and set `MountPath` when you build
+a second frontend for a prefix such as `/console/`. See the [standalone Go examples
+for page handlers and mounts](DOCS.md#page-handlers-and-frontend-mounts).
+
+See the [React + Vite starter](examples/react-vite/README.md) for a complete runnable `net/http` + React 19 project. The [TanStack Router example](examples/tanstack-router/README.md) adds full-document SSR, Query hydration, and browser checks; its [integration recipe](TANSTACK.md) explains the setup.
+
+## PocketBase
+
+Pass the built frontend to the PocketBase adapter.
 
 ```go
 // main.go
@@ -86,28 +113,16 @@ func main() {
 }
 ```
 
-That single call sets up static asset serving from `dist/client/`, keeps `dist/server/` private, loads `server/pbssr-manifest.json`, forwards JS errors to `app.Logger()`, reads `Origin` from `app.Settings().Meta.AppURL`, isolates authenticated renders in fresh VMs, reloads from disk in dev mode, and falls back to `index.html` if SSR fails.
+`RegisterSite` serves assets from `dist/client/` and loads the server bundle
+from `dist/server/`. By default it uses PocketBase's Application URL for SSR,
+logs JavaScript warnings and errors through PocketBase, and renders authenticated
+requests in a fresh VM. In development it reloads builds from disk. If a render
+fails, the default fallback serves the built `index.html`.
 
-## Standalone Go (`net/http`)
-
-PocketBase is optional. The core `pbssr` module requires Go 1.27 or later and uses Goja, a WHATWG URL parser, `golang.org/x/text`, and the Go standard library.
-
-```go
-site, err := pbssr.NewSite(pbssr.SiteConfig{
-	PublicDir: "./web/dist", // or PublicFS: embeddedDist
-	Origin:    "https://example.com",
-	Warmup:    2,
-	Handler:   apiMux,
-})
-if err != nil {
-	log.Fatal(err)
-}
-defer site.Close()
-
-mux.Handle("/", site)
-```
-
-See the [React + Vite starter](examples/react-vite/README.md) for a complete runnable `net/http` + React 19 project. The [TanStack Router example](examples/tanstack-router/README.md) adds full-document SSR, Query hydration, and browser checks; its [integration recipe](TANSTACK.md) explains the setup.
+Use `Site.Handle` when a page needs Go-side policy before rendering. To serve
+another frontend under a path such as `/console`, register its build with
+`MountPath: "/console"`. See [PocketBase page handlers](DOCS.md#handle-a-page-route-in-go)
+and [multi-frontend hosting](DOCS.md#mount-more-than-one-frontend).
 
 ## What is included
 

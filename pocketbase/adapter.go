@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 
 	"github.com/dop251/goja"
@@ -198,19 +197,7 @@ func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.Req
 }
 
 func writeSSRResponse(re *core.RequestEvent, res *http.Response) error {
-	dst := re.Response.Header()
-	preserveCacheControl := dst.Get("Cache-Control") != ""
-	for k, vals := range res.Header {
-		if preserveCacheControl && strings.EqualFold(k, "Cache-Control") {
-			continue
-		}
-		if !strings.EqualFold(k, "Set-Cookie") && !strings.EqualFold(k, "Vary") {
-			dst.Del(k)
-		}
-		for _, v := range vals {
-			dst.Add(k, v)
-		}
-	}
+	pbssr.CopyPageHeaders(re.Response.Header(), res.Header)
 
 	if re.Request.Method == http.MethodHead ||
 		res.StatusCode == http.StatusNoContent ||
