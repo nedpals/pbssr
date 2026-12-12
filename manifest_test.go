@@ -1,6 +1,7 @@
 package pbssr
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"strings"
@@ -64,6 +65,51 @@ func TestBuildManifestContract(t *testing.T) {
 				if !strings.Contains(err.Error(), w) {
 					t.Fatalf("err=%q missing %q", err.Error(), w)
 				}
+			}
+		})
+	}
+}
+
+func TestBuildManifestPathValidation(t *testing.T) {
+	base := BuildManifest{Version: 1, Entry: "server/app.cjs", Template: "client/index.html", GlobalName: "app", ClientDir: "client"}
+	for _, tc := range []struct {
+		name  string
+		edit  func(*BuildManifest)
+		valid bool
+	}{
+		{"split", func(*BuildManifest) {}, true},
+		{"legacy empty", func(m *BuildManifest) { m.ClientDir = "" }, true},
+		{"legacy dot", func(m *BuildManifest) { m.ClientDir = "." }, true},
+		{"template outside client", func(m *BuildManifest) { m.Template = "server/template.html" }, true},
+		{"entry sibling prefix", func(m *BuildManifest) { m.Entry = "client-private/app.cjs" }, true},
+		{"manifest sibling prefix", func(m *BuildManifest) { m.ClientDir = "serve" }, true},
+		{"entry in client", func(m *BuildManifest) { m.Entry = "client/app.cjs" }, false},
+		{"entry equals client", func(m *BuildManifest) { m.Entry = "client" }, false},
+		{"manifest in client", func(m *BuildManifest) { m.ClientDir = "server"; m.Entry = "other/app.cjs" }, false},
+		{"manifest equals client", func(m *BuildManifest) { m.ClientDir = BuildManifestPath; m.Entry = "other/app.cjs" }, false},
+		{"entry backslash", func(m *BuildManifest) { m.Entry = `server\app.cjs` }, false},
+		{"template backslash", func(m *BuildManifest) { m.Template = `client\index.html` }, false},
+		{"client backslash", func(m *BuildManifest) { m.ClientDir = `client\nested` }, false},
+		{"entry nul", func(m *BuildManifest) { m.Entry = "server/\x00app.cjs" }, false},
+		{"template nul", func(m *BuildManifest) { m.Template = "client/\x00index.html" }, false},
+		{"client nul", func(m *BuildManifest) { m.ClientDir = "client/\x00nested" }, false},
+		{"entry traversal", func(m *BuildManifest) { m.Entry = "../app.cjs" }, false},
+		{"template absolute", func(m *BuildManifest) { m.Template = "/index.html" }, false},
+		{"client traversal", func(m *BuildManifest) { m.ClientDir = "client/../server" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := base
+			tc.edit(&m)
+			data, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: data}})
+			if tc.valid && (err != nil || got == nil || *got != m) {
+				t.Fatalf("got %+v, %v; want %+v", got, err, m)
+			}
+			if !tc.valid && err == nil {
+				t.Fatalf("accepted %+v", m)
 			}
 		})
 	}

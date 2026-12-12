@@ -34,11 +34,11 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 		return nil, fmt.Errorf("pbssr: unsupported build manifest %q version %d (expected 1)", BuildManifestPath, manifest.Version)
 	}
 	for _, path := range []string{manifest.Entry, manifest.Template} {
-		if path != "" && (!fs.ValidPath(path) || path == ".") {
+		if path != "" && (!validManifestPath(path) || path == ".") {
 			return nil, fmt.Errorf("pbssr: invalid build manifest %q path %q", BuildManifestPath, path)
 		}
 	}
-	if manifest.ClientDir != "" && manifest.ClientDir != "." && !fs.ValidPath(manifest.ClientDir) {
+	if manifest.ClientDir != "" && manifest.ClientDir != "." && !validManifestPath(manifest.ClientDir) {
 		return nil, fmt.Errorf("pbssr: invalid build manifest %q path %q", BuildManifestPath, manifest.ClientDir)
 	}
 	var missing []string
@@ -54,5 +54,17 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("pbssr: incomplete build manifest %q: missing %s", BuildManifestPath, strings.Join(missing, ", "))
 	}
+	if manifest.ClientDir != "" && manifest.ClientDir != "." {
+		for _, privatePath := range []string{manifest.Entry, BuildManifestPath} {
+			if privatePath == manifest.ClientDir || strings.HasPrefix(privatePath, manifest.ClientDir+"/") {
+				return nil, fmt.Errorf("pbssr: build manifest %q private path %q overlaps clientDir %q", BuildManifestPath, privatePath, manifest.ClientDir)
+			}
+		}
+	}
 	return &manifest, nil
+}
+
+// Manifest paths use portable slash-separated filesystem names on every host.
+func validManifestPath(name string) bool {
+	return fs.ValidPath(name) && !strings.ContainsAny(name, "\\\x00")
 }
