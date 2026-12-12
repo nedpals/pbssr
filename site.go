@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -76,6 +77,8 @@ type Site struct {
 	files         fs.FS
 	staticFS      fs.FS
 	staticRoot    *os.Root
+	closeOnce     sync.Once
+	closeErr      error
 	template      string
 	templateErr   error
 	templatePath  string
@@ -217,6 +220,21 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		rcfg.GlobalName = manifest.GlobalName
 	}
 	rcfg.FixedBundle = cfg.PublicFS != nil || !cfg.Dev
+	// BundleFS and BundleBytes are trusted caller inputs; only a disk bundle
+	// can overlap the disk-backed public root.
+	if staticRoot != nil && rcfg.BundleFS == nil && len(rcfg.BundleBytes) == 0 && rcfg.BundlePath != "" {
+		bundle, err := resolveBuildPath(rcfg.BundlePath)
+		if err != nil {
+			return nil, fmt.Errorf("pbssr: resolve renderer bundle: %w", err)
+		}
+		bundle, err = filepath.Abs(bundle)
+		if err != nil {
+			return nil, fmt.Errorf("pbssr: resolve renderer bundle: %w", err)
+		}
+		if pathWithin(staticRoot.Name(), bundle) {
+			return nil, fmt.Errorf("pbssr: renderer bundle overlaps client directory")
+		}
+	}
 
 	privateBundle := ""
 	if cfg.PublicFS != nil && useManifestEntry {
@@ -293,14 +311,16 @@ func (s *Site) StaticFS() fs.FS {
 
 // Close cancels cached work and closes the underlying Renderer.
 func (s *Site) Close() error {
-	if s.cache != nil {
-		_ = s.cache.Close()
-	}
-	err := s.renderer.Close()
-	if s.staticRoot != nil {
-		err = errors.Join(err, s.staticRoot.Close())
-	}
-	return err
+	s.closeOnce.Do(func() {
+		if s.cache != nil {
+			_ = s.cache.Close()
+		}
+		s.closeErr = s.renderer.Close()
+		if s.staticRoot != nil {
+			s.closeErr = errors.Join(s.closeErr, s.staticRoot.Close())
+		}
+	})
+	return s.closeErr
 }
 
 // Template returns the HTML template, reloading from disk in Dev mode when PublicFS is nil.

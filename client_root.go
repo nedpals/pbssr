@@ -13,6 +13,14 @@ import (
 // Build files must remain operator-controlled; these checks are not a defense
 // against concurrent changes to the build tree.
 func openClientRoot(buildDir, clientDir, entry string) (*os.Root, error) {
+	build, err := filepath.EvalSymlinks(buildDir)
+	if err != nil {
+		return nil, err
+	}
+	build, err = filepath.Abs(build)
+	if err != nil {
+		return nil, err
+	}
 	client, err := filepath.EvalSymlinks(filepath.Join(buildDir, filepath.FromSlash(clientDir)))
 	if err != nil {
 		return nil, err
@@ -20,6 +28,9 @@ func openClientRoot(buildDir, clientDir, entry string) (*os.Root, error) {
 	client, err = filepath.Abs(client)
 	if err != nil {
 		return nil, err
+	}
+	if client == build || !pathWithin(build, client) {
+		return nil, fmt.Errorf("client directory must resolve to a strict descendant of the build directory")
 	}
 	for _, name := range []string{entry, BuildManifestPath} {
 		private, err := resolveBuildPath(filepath.Join(buildDir, filepath.FromSlash(name)))

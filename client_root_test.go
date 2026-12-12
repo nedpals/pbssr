@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 )
 
 func TestDiskClientRootContainment(t *testing.T) {
@@ -55,6 +56,9 @@ func TestDiskClientRootContainment(t *testing.T) {
 	if err := site.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := site.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
 	if _, err := fs.ReadFile(site.StaticFS(), "ok.txt"); err == nil {
 		t.Error("root remains open after Close")
 	}
@@ -77,5 +81,93 @@ func TestDiskClientRootRejectsPrivateAlias(t *testing.T) {
 	if err == nil {
 		site.Close()
 		t.Fatal("accepted private client alias")
+	}
+}
+
+func splitDiskFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"client", "server"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, data := range map[string]string{
+		"client/index.html": "shell", "client/bundle.cjs": "public bundle", "server/app.cjs": "private bundle",
+		BuildManifestPath: `{"version":1,"entry":"server/app.cjs","globalName":"app","template":"client/index.html","clientDir":"client"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestDiskClientRootRejectsOutsideBuild(t *testing.T) {
+	dir := splitDiskFixture(t)
+	sibling := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sibling, "index.html"), []byte("sibling"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "client")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sibling, filepath.Join(dir, "client")); err != nil {
+		t.Fatal(err)
+	}
+	site, err := NewSite(SiteConfig{PublicDir: dir})
+	if err == nil {
+		site.Close()
+		t.Fatal("accepted client directory outside build")
+	}
+}
+
+func TestDiskClientRootRendererBundle(t *testing.T) {
+	dir := splitDiskFixture(t)
+	alias := filepath.Join(dir, "server", "alias.cjs")
+	if err := os.Symlink("../client/bundle.cjs", alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		renderer Config
+		reject   bool
+	}{
+		{"public disk bundle", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs")}, true},
+		{"aliased disk bundle", Config{BundlePath: alias}, true},
+		{"private disk bundle", Config{BundlePath: filepath.Join(dir, "server", "app.cjs")}, false},
+		{"trusted bytes", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs"), BundleBytes: []byte("bundle")}, false},
+		{"trusted fs", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs"), BundleFS: fstest.MapFS{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site, err := NewSite(SiteConfig{PublicDir: dir, Renderer: tc.renderer})
+			if err != nil && !tc.reject {
+				t.Fatal(err)
+			}
+			if err == nil {
+				defer site.Close()
+				if tc.reject {
+					t.Fatal("accepted public disk bundle")
+				}
+			}
+		})
+	}
+}
+
+func TestDiskClientRootAllowsInternalAlias(t *testing.T) {
+	dir := splitDiskFixture(t)
+	if err := os.Rename(filepath.Join(dir, "client"), filepath.Join(dir, "public")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("public", filepath.Join(dir, "client")); err != nil {
+		t.Fatal(err)
+	}
+	site, err := NewSite(SiteConfig{PublicDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer site.Close()
+	if data, err := fs.ReadFile(site.StaticFS(), "index.html"); err != nil || string(data) != "shell" {
+		t.Fatalf("public shell: %q, %v", data, err)
 	}
 }

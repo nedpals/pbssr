@@ -147,8 +147,10 @@ Maintainers must review this contract before finalizing the runtime and security
 When a guarantee changes, update this contract, the linked tests, the results and the user docs together.
 
 For disk-backed builds with an explicit split `clientDir`, static asset access is
-rooted at the resolved client directory. Symlinks in that directory cannot be
-used to serve files outside it, and construction rejects overlaps with the
+rooted at the resolved client directory, which must be a strict descendant of
+the resolved build directory. When the renderer reads its bundle from disk,
+the bundle path cannot resolve inside the client root. Symlinks in that
+directory cannot be used to serve files outside it, and construction rejects overlaps with the
 resolved private manifest and entry directories. The operator must control the
 provenance of build files and write access to the build tree, including during
 site construction and operation. Caller-supplied filesystems are trusted. Legacy
