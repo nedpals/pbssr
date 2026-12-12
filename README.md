@@ -10,7 +10,9 @@ Render React, Preact, Vue, or plain JavaScript right inside your Go binary using
 
 Hosting a Vite app from Go or PocketBase usually forces an awkward choice. You either serve an empty `<div id="root"></div>` (bad for search crawlers, link previews, and slow connections), maintain a duplicate HTML/metadata renderer in Go, or deploy a separate Node.js container just to render pages.
 
-`pbssr` keeps the single-binary setup you picked Go for. Your Vite server bundle runs in a bounded pool of Goja VMs inside the Go process. Same-origin `fetch('/api/...')` calls dispatch directly to your Go `http.Handler` in memory with zero TCP hop, and cross-origin `fetch()` calls go out through an SSRF-safe Go `http.RoundTripper`.
+`pbssr` keeps the single-binary setup you picked Go for. Your trusted Vite server bundle runs in a bounded pool of Goja VMs inside the Go process. Same-origin `fetch('/api/...')` calls go straight to your Go `http.Handler` without opening a TCP connection. Cross-origin `fetch()` calls use a Go `http.RoundTripper`. The default transport checks IP addresses when it connects.
+
+See the [security model](docs/security-model.md) for current limits and proposed defaults, and [SECURITY.md](SECURITY.md) for reporting status.
 
 ## Try it in 10 seconds (zero Node, zero bundler)
 

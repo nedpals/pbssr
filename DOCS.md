@@ -67,9 +67,9 @@ if err := renderer.Warmup(ctx, 2); err != nil {
 }
 ```
 
-### Production-safe defaults
+### Renderer defaults
 
-Zero values in `pbssr.Config` select bounded production defaults. Pass a negative number to disable a numeric limit.
+These are current `pbssr.Config` defaults. See the [security model](docs/security-model.md) for limitations and proposed changes.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -128,16 +128,16 @@ Call `renderer.Stats()` to inspect `ActiveRenders`, `IdleVMs`, `TotalRenders`, `
 1. Same-origin and relative URLs (`/api/posts` or `https://example.com/api/posts`) dispatch in-process to `Config.Handler` (or `FetchOptions.Handler`). `pbssr.IsSubrequest(r)` returns `true` on these requests so route adapters block recursive SSR loops.
 2. Cross-origin `http://` and `https://` URLs (`https://api.stripe.com/...`) dispatch through `Config.Transport` (`http.RoundTripper`).
 
-### SSRF-safe default outbound transport
+### Default outbound address filtering
 
-When `Config.Transport` is `nil`, `pbssr` uses a shared default `*http.Transport` (cloned from `http.DefaultTransport`) whose `net.Dialer.Control` hook checks every resolved IP address right before opening a socket and rejects:
+When `Config.Transport` is `nil`, `pbssr` uses a shared default `*http.Transport` (cloned from `http.DefaultTransport`) whose `net.Dialer.Control` hook checks the direct dial address and rejects:
 
 - loopback (`127.0.0.0/8`, `::1`)
 - private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`)
 - link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`)
 - multicast, interface-local, unspecified, and IPv4-mapped IPv6 equivalents
 
-Checking inside `Dialer.Control` prevents DNS rebinding attacks. Public `https://` APIs work out of the box, while accidental SSRF to internal networks or cloud metadata fails at dial time.
+Outbound Fetch is on by default. If Go uses a proxy, the address check may apply only to the proxy. If you supply a custom transport, you control which addresses it checks. Restrict where the host can connect.
 
 ### Customizing or disabling outbound fetch
 
@@ -158,12 +158,12 @@ renderer := pbssr.New(pbssr.Config{
 })
 ```
 
-### Security invariants
+### Current Fetch behavior
 
-- Incoming `req.Header` values are never exposed to JS automatically; pass `FetchOptions.RequestHeaders` explicitly.
-- `FetchOptions.SubrequestHeaders` (such as an auth cookie) are forwarded only to same-origin `Handler` calls and never attached to cross-origin outbound requests.
+- Use `FetchOptions.RequestHeaders` to select headers for JS. Site also supplies Content-Type for body-bearing methods.
+- PBSSR adds `FetchOptions.SubrequestHeaders` (such as an auth cookie) only to in-process `Handler` calls.
 - `AllowFetch` applies to same-origin requests; `AllowOutboundFetch` applies to cross-origin requests.
-- Redirects are followed hop by hop inside `pbssr` (up to 5 hops, honoring `redirect: 'follow' | 'manual' | 'error'`). Every redirect target is re-validated against same-origin/outbound policy, and `Authorization` and `Cookie` headers are stripped whenever a redirect crosses origins.
+- `pbssr` follows up to 5 redirects, honoring `redirect: 'follow' | 'manual' | 'error'`. It checks each destination and removes JS-supplied `Authorization` and `Cookie` headers when the origin changes. The host chooses headers for in-process calls separately.
 - `MaxFetchResponseBytes`, `MaxFetchCount`, `RenderTimeout`, and JS `AbortSignal` apply to both same-origin and outbound requests.
 
 ## Web Platform, Streams, and optional Node APIs
@@ -195,7 +195,7 @@ renderer := pbssr.New(pbssr.Config{
 })
 ```
 
-`nodejs.Init` shares one mutex-safe `require.Registry` across pooled VMs, enables global `Buffer` plus `require("buffer")`, `require("util")`, and `require("url")` (including `node:` prefixes), blocks host filesystem reads unless `FS` or `SourceLoader` is set, and keeps host `os.Environ()` isolated.
+`nodejs.Init` shares one mutex-safe `require.Registry` across pooled VMs, enables global `Buffer` plus `require("buffer")`, `require("util")`, and `require("url")` (including `node:` prefixes), and by default blocks file loading and limits which environment values JS can read. Supply only registries, loaders and filesystems you trust.
 
 ## Hosting sites with net/http
 
@@ -300,11 +300,11 @@ defer cache.Close()
 res, status, err := cache.FetchWithStatus(req, opts) // HIT, STALE, MISS, COALESCED, BYPASS
 ```
 
-Default safety rules:
+Default cache rules:
 
-- Caches only anonymous `GET` and `HEAD` requests without `Cookie`, `Authorization`, `RequestHeaders`, or `SubrequestHeaders`.
-- Bypasses responses carrying `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary` headers outside the permitted set (`Accept-Encoding`, `Cookie`, `Authorization`). `Vary: *` and other headers such as `Accept-Language` or `Origin` are rejected so shared cache entries cannot leak across variants.
-- `FreshVM`, `BypassCache`, and per-request `Handler` overrides always bypass caching and coalescing.
+- Considers only `GET` and `HEAD` requests without `Cookie`, `Authorization`, `RequestHeaders`, or `SubrequestHeaders`.
+- Skips storing responses with `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary` headers outside the permitted set (`Accept-Encoding`, `Cookie`, `Authorization`). Callers already waiting on the same render can still receive the response.
+- `FreshVM` and `BypassCache` bypass caching and coalescing. The default key also excludes per-request `Handler` overrides.
 - Requests with non-nil `Context` bypass the cache unless `CachePartition` explicitly names a shared public cache partition (for example `"site-template"` or `"tenant-a:en"`).
 - `cache.Purge()` invalidates entries and prevents older in-flight renders from writing stale results back.
 
@@ -504,7 +504,7 @@ Because `vite dev` runs your server entry in Node while production runs the comp
 | Node built-ins | Full Node standard library | Disabled by default; `Buffer`, `util`, and `url` require `pbssr/nodejs` |
 | Timers | Real wall-clock `setTimeout` and `setInterval` | Microtasks and `delay <= 0` drain; `delay > 0` timers are ignored |
 | `Intl` / CLDR | Full ICU data from Node | Go-backed `Intl` with common locales and English month/weekday fallback |
-| `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | In-process `http.Handler` for same-origin; SSRF-safe transport for outbound |
+| `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | In-process `http.Handler` for same-origin; the default transport checks IP addresses when it connects |
 | Error behavior | Logs error and falls back to the SPA shell | `Fallback` / `ServeShell` (with `X-PBSSR-Fallback: 1` when `Dev: true`), plus `OnError` hook |
 
 Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020 bundle in real Goja rather than relying on `vite dev` alone. See [Checking bundles and deploying](#checking-bundles-and-deploying).
@@ -545,7 +545,7 @@ export default createRequestHandler(async () => ({
 Applications often mix rendering modes across routes while sharing one build and service worker:
 
 - **Public SSR:** anonymous `GET`/`HEAD` routes render full HTML and use `ResponseCache` with `CachePartition` when `Context` is shared.
-- **Authenticated SSR:** routes with a user session set `FreshVM: true` and `BypassCache: true` (for example via `pocketbase.FreshOnAuth(re)`) so each request runs in an isolated VM and never enters the shared cache.
+- **Authenticated SSR:** routes with a user session set `FreshVM: true` and `BypassCache: true` (for example via `pocketbase.FreshOnAuth(re)`) to run each request in a fresh VM and skip PBSSR ResponseCache.
 - **Metadata-only (`headOnly`) rendering:** private or interactive routes can pass a flag in `Context` (or handle the route in `entry-server.tsx`) to emit `<title>` and `<meta>` tags with an empty root shell, letting the client mount the full UI.
 - **Client-only SPA shells:** `site.ServeShell` (or `SiteConfig.IsPage` / `SiteConfig.Fallback`) serves `client/index.html` with `Cache-Control: no-store` when SSR is skipped or fails.
 - **Native HTML form actions:** add `"POST"` to `AllowMethods` so non-JS form submissions reach `entry-server.tsx` and return redirects or validation HTML.

@@ -18,7 +18,7 @@ replacement build system or a drop-in deployment adapter for every web framework
 | `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
 | `pbssr-check` CLI | Tested | Bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
-| Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`) | Experimental | Shared `require.Registry` with `FS`/`SourceLoader` sandboxing |
+| Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`) | Experimental | Shared `require.Registry` with trusted `FS`/`SourceLoader` overrides |
 | TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + full-document hydration and `@tanstack/react-router-ssr-query` verified in the standalone Goja/Chromium example with a `node:stream` build stub; progressive HTML streaming remains experimental |
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | Experimental | Custom Go binary required; `$app` queries run synchronously without per-call context |
 | Full TanStack Start / Nuxt / SvelteKit / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
@@ -88,7 +88,7 @@ those Go bindings, and application authorization remains the host's responsibili
 
 | Surface | Contract |
 | --- | --- |
-| `fetch()` | Same-origin URLs dispatch in-process to `Config.Handler`; cross-origin `http`/`https` URLs dispatch via `Config.Transport` (defaulting to an SSRF-safe `http.RoundTripper` that blocks loopback, private, and link-local/metadata IPs at dial time). Set `DisableOutboundFetch: true` to block all cross-origin calls, or `AllowOutboundFetch` to allowlist hosts. Host `SubrequestHeaders` are never sent cross-origin, and every redirect hop is re-checked. |
+| `fetch()` | PBSSR sends same-origin requests to `Config.Handler` in memory. Cross-origin `http`/`https` requests use `Config.Transport`. For direct connections the default transport filters loopback, private and link-local IPs. Set `DisableOutboundFetch: true` to turn off outbound requests or use `AllowOutboundFetch` to limit them to specific hosts. PBSSR attaches host `SubrequestHeaders` to in-process calls only and rechecks redirects it follows. |
 | Headers | Incoming headers are hidden by default. `RequestHeaders` exposes selected values to JS; `SubrequestHeaders` forwards selected values to backend calls. `RegisterSite` exposes Content-Type for native forms by default; lower-level callers select it explicitly. |
 | Context | JSON-serializable data copied into the VM per request; not arbitrary Go objects. Use `OnInitVM` for trusted host bindings. |
 | Forms | URL-encoded and multipart bodies; multipart file bytes are preserved. Invalid/unsupported content types reject. Request bodies are buffered, not streamed uploads. |
@@ -104,8 +104,8 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
 ## Pooling, caching, and resource limits
 
 - A pooled VM retains module closures and mutations to existing objects. Cleanup
-  removes newly added enumerable globals, storage, timers, and pending work; it is
-  not a full VM snapshot restore. Create request state per invocation. `FreshVM`
+  clears storage and timers, requests cancellation of pending work and tries
+  to remove new enumerable globals. It cannot restore the original VM state. Create request state per invocation. `FreshVM`
   runs a single-use VM and always bypasses ResponseCache and coalescing.
 - Context-bearing requests bypass the default cache unless `CachePartition`
   explicitly classifies shared inputs. Include tenant, locale, and build variants
@@ -114,8 +114,8 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
 - ResponseCache is an application TTL cache, not a full HTTP caching proxy. The
   default rejects cookies, `private`/`no-store`/`no-cache` responses, and any
   `Vary` header outside `Accept-Encoding`, `Cookie`, and `Authorization` (such as
-  `Vary: *`, `Accept-Language`, or `Origin`) so shared cache entries cannot leak
-  across variants.
+  `Vary: *`, `Accept-Language`, or `Origin`) for storage. Callers waiting for the same
+  render can still receive a response that the cache declines to store. See the [security model](docs/security-model.md).
   Numeric origin freshness directives do not automatically replace `CacheConfig.TTL`;
   set an appropriate TTL explicitly or bypass the cache.
 - Invalidation prevents old active renders and refreshes from storing results or
@@ -124,7 +124,7 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   the configured grace window; a non-cacheable refresh removes the old entry.
 - `PoolSize` bounds idle retention. Set `MaxConcurrent` to bound active VM creation.
   `MaxIdleTime` evicts on later acquisition, not through a background reaper.
-- `RenderTimeout` bounds VM execution and subrequests. HTTP request-body reads
+- `RenderTimeout` sets a deadline. Native code must honor cancellation. HTTP request-body reads
   happen before that timer; configure HTTP server read deadlines too. Buffered
   response size checks happen after JS body collection, so they are not heap quotas.
 - Configure HTTP write deadlines for streaming. After headers are sent, failures
