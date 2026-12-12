@@ -19,19 +19,39 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 `pbssr` is layered into a general-purpose Goja runtime package (`pbssr/runtime`), a bolt-on Web Fetch module (`pbssr/fetch`), and the root HTTP/SSR adapter (`pbssr`):
 
-- **`pbssr/runtime`** (`runtime.Runtime`, `runtime.VM`, `runtime.Module`): Owns bundle loading/reloading (`BundlePath`/`BuildDir`, `BundleFS`, `BundleBytes`), the bounded VM channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Stats`), `Run`/`Call`/`CallWithOptions` execution, the single-threaded `Await` event loop (`DrainZeroTimers` + `DispatchAsync`), global cleanup (`snapshotGlobals`/`cleanGlobals`), and core Web platform APIs.
+- **`pbssr/runtime`** (`runtime.Runtime`, `runtime.VM`, `runtime.Module`): Owns bundle loading/reloading (`BundlePath`/`BuildDir`, `BundleFS`, `BundleBytes`), the bounded VM channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Shutdown`, `Stats`), `Run`/`Call`/`CallWithOptions` execution, the single-threaded `Await` event loop (`DrainZeroTimers` + `DispatchAsync`), global cleanup (`snapshotGlobals`/`cleanGlobals`), and core Web platform APIs.
 - **`pbssr/fetch`** (`fetch.Module`, `fetch.New`, `fetch.Enable`, `fetch.WithRequest`): A bolt-on `runtime.Module` that installs `fetch()`, `Headers`, `FormData`, `Request`, `Response`, and `location` on pooled VMs, reading per-request `RequestScope` (`Location`, `SubrequestHeaders`, `Handler`) from `context.Context`.
 - **Root `pbssr`** (`Renderer`, `Site`, `ResponseCache`, `Handler`): Attaches `fetch.New(...)` (plus any custom `Config.Modules`) to an underlying `*runtime.Runtime` (exposed via `Renderer.Runtime()`), adapts HTTP `Fetch`/`ServeFetch`, and aliases `Stats` and sentinel errors (`ErrBundleNotFound`, `ErrBusy`, `ErrClosed`, `ErrRequestBodyTooLarge`, `ErrResponseBodyTooLarge`, `ErrFetchLimitExceeded`) to their canonical definitions in `pbssr/runtime` and `pbssr/fetch`.
 
-`Renderer` uses `runtime.Runtime`'s bounded channel pool with the following defaults (`RenderTimeout: 3s`, `MaxConcurrent: max(2, min(8, GOMAXPROCS))`, `MaxRendersPerVM: 500`, `MaxIdleTime: 5m`, `MaxFetchCount: 32`, `MaxFetchResponseBytes`/`MaxResponseBodyBytes: 8 MiB`, `AllowJSCredentials: false`). Idle VMs survive Go GC cycles, `MaxRendersPerVM` limits reuse, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` drains idle VMs and rejects new work with `ErrClosed`.
+`Renderer` uses `runtime.Runtime`'s bounded channel pool with the following defaults (`RenderTimeout: 3s`, `MaxConcurrent: max(2, min(8, GOMAXPROCS))`, `MaxRendersPerVM: 500`, `MaxIdleTime: 5m`, `MaxFetchCount: 32`, `MaxFetchResponseBytes`/`MaxResponseBodyBytes: 8 MiB`, `AllowJSCredentials: false`). Idle VMs survive Go GC cycles, `MaxRendersPerVM` limits reuse, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` detaches idle VMs and rejects new work with `ErrClosed`.
 
 `pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `StaticFS`, and production `Warmup`). `SiteConfig.Handler` sets the in-process `fetch()` target (with `Renderer.Handler` taking precedence if both are set), and `SiteConfig.Stream` enables incremental chunked streaming via `Renderer.ServeFetch` while bypassing `ResponseCache`. When `server/pbssr-manifest.json` specifies `clientDir`, `NewSite` scopes static serving via `fs.Sub(files, clientDir)`. If you supply the filesystem, make sure it blocks reads outside that directory.
 
-After the bundle loads, `newVM` records the enumerable keys on `globalThis`. Between renders, `reset()` tries to remove new enumerable keys unless you set `DisableGlobalCleanup`. `FetchOptions.FreshVM = true` runs a single-use VM. Go process state remains shared. See the [security model](docs/security-model.md).
+After the bundle loads, `initVM` records the enumerable keys on `globalThis`. Between renders, `reset()` tries to remove new enumerable keys unless you set `DisableGlobalCleanup`. `FetchOptions.FreshVM = true` runs a single-use VM. Go process state remains shared. See the [security model](docs/security-model.md).
 
 Bundle loading accepts disk paths (`BundlePath` / `BuildDir`), `fs.FS` (`BundleFS`), or in-memory bytes (`BundleBytes`). `Config.OnInitVM` runs after Web API installation and before bundle execution so hosts can inject custom Go helpers or PocketBase's `jsvm` bindings.
 
 `pbssr.ResponseCache` adds bounded LRU/TTL caching, singleflight coalescing for concurrent misses on the same key, and Stale-While-Revalidate background refreshes without external dependencies.
+
+### VM ownership and lifecycle
+
+A VM has one owner at a time. Register hooks in `Module.InitVM` and keep state specific to that VM in the hook closures. Modules can initialize different VMs concurrently. PBSSR calls hooks outside pool locks. Only the owner may use Goja or VM methods. A `DispatchAsync` worker must use Go data and return any Goja work as a completion for the owner.
+
+1. PBSSR installs core APIs, runs modules in order, calls `OnInitVM`, evaluates the bundle, snapshots globals and resolves the entry. Register `OnDispose` as soon as you acquire each resource. Even a failure partway through a module runs the disposers registered so far. Warmup stops after initialization and attempts to pool the VM.
+2. Each run installs its context and task queue, then calls `OnRunStart(ctx)` hooks in registration order. The first error or panic skips the remaining starts and the run callback.
+3. Once the run context is installed, every exit cancels pending tasks and the subcontext, then calls **all** `OnRunEnd` hooks in reverse registration order. End hooks must tolerate a skipped or incomplete start. The run context remains available through end and reset. Async dispatch is closed during cleanup.
+4. On successful pooled runs still eligible for reuse, `OnReset` hooks run in reverse registration order before PBSSR clears timers, storage and stray globals. A full pool, reload or close can still prevent return after reset.
+5. Discarding a VM runs `OnDispose` hooks once in reverse registration order. This includes failed initialization, fresh runs, errors, timeouts, recycling, idle eviction and retirement. A successful reload detaches the old idle pool. Active owners finish on their original bundle and dispose their VMs on return. A compile failure leaves the previous pool in place.
+
+PBSSR converts initialization, run and hook panics to errors. After a cleanup panic PBSSR runs the remaining hooks in that phase and discards the VM. The owning operation reports errors, including disposal failures. Cancellation takes precedence over execution errors. `Shutdown` reports panics from idle disposal initiated by `Close`.
+
+### Closing a runtime
+
+`Close()` rejects new work, wakes slot waiters with `ErrClosed` and starts idle disposal without waiting for active owners. It is safe to call repeatedly, including from a hook.
+
+`Shutdown(ctx)` calls `Close` and waits for admitted runs, warmups, idle disposal and `DispatchAsync` workers to exit. HTTP and email hosts can use `renderer.Runtime().Shutdown(ctx)`. Call it outside those operations to avoid waiting on yourself. If the grace period expires, PBSSR requests cancellation of active VM work, interrupts JavaScript and returns the caller's context error. Call `Shutdown` again with a new context to wait for completion.
+
+Go code must cooperate with cancellation. Initialization and disposal hooks have no run context and must bound their own work. A worker can outlive run cleanup and VM disposal, so it must own any resources it still needs. The runtime cannot stop arbitrary Go calls or track goroutines started independently by an extension.
 
 ### Parallel subrequests and incremental streaming
 

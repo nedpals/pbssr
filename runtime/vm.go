@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
@@ -20,8 +21,7 @@ type timerEntry struct {
 
 // VM wraps a single pooled Goja runtime and its per-run Web platform state.
 // VM methods must only be called on the goroutine currently executing a Run
-// or Module.InitVM callback, except where noted (such as the fn passed to
-// DispatchAsync).
+// or lifecycle callback. DispatchAsync workers may only use Go data.
 type VM struct {
 	vm                   *goja.Runtime
 	entry                *goja.Object
@@ -34,28 +34,35 @@ type VM struct {
 	disableGlobalCleanup bool
 	logger               func(level string, args ...any)
 
-	asyncDone       chan func()
-	pendingAsync    int
-	asyncCleanups   []func()
-	resetCallbacks  []func()
-	nextTimerID     int64
-	zeroTimers      []int64
-	timers          map[int64]timerEntry
-	localStorage    map[string]string
-	sessionStorage  map[string]string
-	baselineGlobals map[string]struct{}
+	activity         *sync.WaitGroup
+	asyncDone        chan func()
+	pendingAsync     int
+	asyncCleanups    []func()
+	startCallbacks   []func(context.Context) error
+	endCallbacks     []func()
+	resetCallbacks   []func()
+	disposeCallbacks []func()
+	disposed         bool
+	nextTimerID      int64
+	zeroTimers       []int64
+	timers           map[int64]timerEntry
+	localStorage     map[string]string
+	sessionStorage   map[string]string
+	baselineGlobals  map[string]struct{}
 
 	renders  int
 	lastUsed time.Time
 }
 
-func newVMState(vm *goja.Runtime, cfg Config) *VM {
+func (r *Runtime) newVMState() *VM {
+	cfg := r.cfg
 	maxTicks := cfg.MaxTimerTicks
 	if maxTicks <= 0 {
 		maxTicks = defaultMaxTimerTicks
 	}
 	return &VM{
-		vm:                   vm,
+		vm:                   goja.New(),
+		activity:             &r.activity,
 		start:                time.Now(),
 		maxTimerTicks:        maxTicks,
 		exposeWindow:         cfg.ExposeWindow,
@@ -100,12 +107,62 @@ func (v *VM) Logger() func(level string, args ...any) {
 	return v.logger
 }
 
-// OnReset registers a per-VM cleanup callback invoked on every reset() before
-// returning the VM to the pool.
+// OnRunStart registers a per-VM hook called in registration order after
+// the run context is installed. The first error or panic skips execution.
+func (v *VM) OnRunStart(fn func(context.Context) error) {
+	if fn != nil {
+		v.startCallbacks = append(v.startCallbacks, fn)
+	}
+}
+
+// OnRunEnd registers cleanup after task cancellation, including on partial
+// start. All end hooks run in reverse order, even if their start was skipped.
+func (v *VM) OnRunEnd(fn func()) {
+	if fn != nil {
+		v.endCallbacks = append(v.endCallbacks, fn)
+	}
+}
+
+// OnReset registers cleanup before attempted reuse, in reverse order.
+// Retirement or a full pool may still prevent reuse after reset.
 func (v *VM) OnReset(fn func()) {
 	if fn != nil {
 		v.resetCallbacks = append(v.resetCallbacks, fn)
 	}
+}
+
+// OnDispose registers final cleanup in reverse order, including on partial
+// initialization. Register immediately after acquiring a VM-owned resource.
+func (v *VM) OnDispose(fn func()) {
+	if fn != nil {
+		v.disposeCallbacks = append(v.disposeCallbacks, fn)
+	}
+}
+
+// Each hook gets its own recovery boundary so a panic cannot skip its peers.
+func cleanupHooks(phase string, hooks []func()) (err error) {
+	for i := len(hooks) - 1; i >= 0; i-- {
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					err = errors.Join(err, fmt.Errorf("pbssr: panic during %s: %v", phase, rec))
+				}
+			}()
+			hooks[i]()
+		}()
+	}
+	return err
+}
+
+// Only the exclusive owner can dispose a VM, including a detached idle VM.
+func (v *VM) dispose() error {
+	if v.disposed {
+		return nil
+	}
+	v.disposed = true
+	hooks := v.disposeCallbacks
+	v.startCallbacks, v.endCallbacks, v.resetCallbacks, v.disposeCallbacks = nil, nil, nil, nil
+	return cleanupHooks("dispose", hooks)
 }
 
 func (v *VM) snapshotGlobals() {
@@ -161,17 +218,41 @@ func (v *VM) cancelPendingAsync() {
 	v.asyncDone = nil
 }
 
-func (v *VM) reset() {
-	v.cancelPendingAsync()
-	for _, fn := range v.resetCallbacks {
-		fn()
+func (v *VM) run(ctx context.Context, fn func(context.Context, *VM) error) (err error) {
+	v.beginRun(ctx)
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("pbssr: panic during render: %v", rec)
+		}
+		v.cancelPendingAsync()
+		if cleanupErr := cleanupHooks("run end", v.endCallbacks); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
+	}()
+	for _, start := range v.startCallbacks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := start(ctx); err != nil {
+			return fmt.Errorf("pbssr: run start: %w", err)
+		}
 	}
-	v.activeCtx = nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fn(ctx, v)
+}
+
+func (v *VM) reset() error {
+	if err := cleanupHooks("reset", v.resetCallbacks); err != nil {
+		return err
+	}
 	v.zeroTimers = nil
 	clear(v.timers)
 	clear(v.localStorage)
 	clear(v.sessionStorage)
 	v.cleanGlobals()
+	return nil
 }
 
 // InRun reports whether the VM is currently inside an active Runtime.Run invocation.
@@ -213,7 +294,7 @@ func (v *VM) DispatchAsync(fn func(ctx context.Context) func()) (cancel func()) 
 	doneCh := v.asyncDone
 	runDone := runCtx.Done()
 
-	go func() {
+	v.activity.Go(func() {
 		var complete func()
 		var panicked any
 		func() {
@@ -239,7 +320,7 @@ func (v *VM) DispatchAsync(fn func(ctx context.Context) func()) (cancel func()) 
 		case doneCh <- wrapped:
 		case <-runDone:
 		}
-	}()
+	})
 
 	return cancel
 }

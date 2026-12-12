@@ -134,7 +134,13 @@ type Runtime struct {
 	cfg   Config
 	slots chan struct{}
 
-	closed        atomic.Bool
+	closing      chan struct{}
+	drained      chan struct{}
+	drainErr     error // published by closing drained
+	activity     sync.WaitGroup
+	abort        context.Context
+	cancelActive context.CancelFunc
+
 	activeRenders atomic.Int64
 	totalRenders  atomic.Int64
 	vmCreations   atomic.Int64
@@ -142,8 +148,11 @@ type Runtime struct {
 	vmEvictions   atomic.Int64
 	bundleReloads atomic.Int64
 
-	mu    sync.RWMutex
-	state *bundleState
+	// loadMu serializes slow loads. mu protects publication, admission and
+	// idle transfers. Never invoke lifecycle hooks under either lock.
+	loadMu sync.Mutex
+	mu     sync.Mutex
+	state  *bundleState
 }
 
 // New creates a new Runtime with the provided configuration.
@@ -182,7 +191,11 @@ func New(cfg Config) *Runtime {
 	if len(cfg.Modules) > 0 {
 		cfg.Modules = append([]Module(nil), cfg.Modules...)
 	}
-	r := &Runtime{cfg: cfg}
+	abort, cancel := context.WithCancel(context.Background())
+	r := &Runtime{
+		cfg: cfg, closing: make(chan struct{}), drained: make(chan struct{}),
+		abort: abort, cancelActive: cancel,
+	}
 	if cfg.MaxConcurrent > 0 {
 		r.slots = make(chan struct{}, cfg.MaxConcurrent)
 	}
@@ -250,87 +263,83 @@ func (r *Runtime) readBundle() ([]byte, string, error) {
 	return src, r.cfg.BundlePath, nil
 }
 
-func (r *Runtime) loadState() (*bundleState, error) {
-	if len(r.cfg.BundleBytes) > 0 {
-		r.mu.RLock()
-		st := r.state
-		r.mu.RUnlock()
-		if st != nil {
-			return st, nil
-		}
-
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.state != nil {
-			return r.state, nil
-		}
-		prog, err := goja.Compile(r.cfg.BundleName, string(r.cfg.BundleBytes), false)
-		if err != nil {
-			return nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
-		}
-		st = &bundleState{
-			program: prog,
-			idle:    make(chan *VM, r.poolSize()),
-		}
-		r.state = st
-		r.bundleReloads.Add(1)
-		return st, nil
+func (r *Runtime) closed() bool {
+	select {
+	case <-r.closing:
+		return true
+	default:
+		return false
 	}
+}
 
-	if r.cfg.FixedBundle {
-		r.mu.RLock()
-		st := r.state
-		r.mu.RUnlock()
-		if st != nil {
-			return st, nil
-		}
-	}
-	info, err := r.statBundle()
-	if err != nil {
-		return nil, err
-	}
-
-	r.mu.RLock()
-	st := r.state
-	r.mu.RUnlock()
-	if st.matches(info) {
-		return st, nil
-	}
-
+func (r *Runtime) current() *bundleState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cfg.FixedBundle && r.state != nil {
-		return r.state, nil
+	return r.state
+}
+
+func (r *Runtime) loadState() (*bundleState, error) {
+	if st := r.current(); st != nil {
+		if len(r.cfg.BundleBytes) > 0 || r.cfg.FixedBundle {
+			return st, nil
+		}
+		info, err := r.statBundle()
+		if err != nil {
+			return nil, err
+		}
+		if st.matches(info) {
+			return st, nil
+		}
 	}
-	info, err = r.statBundle()
-	if err != nil {
-		return nil, err
+	st, old, err := r.reload()
+	if old != nil {
+		if err := old.drain(); err != nil {
+			return nil, err
+		}
 	}
-	if r.state.matches(info) {
-		return r.state, nil
+	return st, err
+}
+
+func (r *Runtime) reload() (current, retired *bundleState, err error) {
+	r.loadMu.Lock()
+	defer r.loadMu.Unlock()
+	if r.closed() {
+		return nil, nil, ErrClosed
+	}
+	old := r.current()
+	src, name := r.cfg.BundleBytes, r.cfg.BundleName
+	if old != nil && (len(src) > 0 || r.cfg.FixedBundle) {
+		return old, nil, nil
 	}
 
-	src, name, err := r.readBundle()
+	st := &bundleState{}
+	if len(src) == 0 {
+		info, err := r.statBundle()
+		if err != nil {
+			return nil, nil, err
+		}
+		if old.matches(info) {
+			return old, nil, nil
+		}
+		st.modTime, st.size = info.ModTime(), info.Size()
+		src, name, err = r.readBundle()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	st.program, err = goja.Compile(name, string(src), false)
 	if err != nil {
-		return nil, err
+		return nil, nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 	}
-	prog, err := goja.Compile(name, string(src), false)
-	if err != nil {
-		return nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
+	st.idle = make(chan *VM, r.poolSize())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed() {
+		return nil, nil, ErrClosed
 	}
-	st = &bundleState{
-		modTime: info.ModTime(),
-		size:    info.Size(),
-		program: prog,
-		idle:    make(chan *VM, r.poolSize()),
-	}
-	old := r.state
 	r.state = st
 	r.bundleReloads.Add(1)
-	if old != nil {
-		drainIdlePool(old.idle)
-	}
-	return st, nil
+	return st, old, nil
 }
 
 var browserOnlyGlobals = []string{"window", "document", "HTMLElement", "Element", "MutationObserver"}
@@ -347,28 +356,75 @@ func wrapBundleExecError(err error) error {
 	return fmt.Errorf("pbssr: execute bundle: %w", err)
 }
 
-func drainIdlePool(ch chan *VM) {
-	if ch == nil {
-		return
+// drain owns the detached pool. No borrower or return can reach it now.
+func (st *bundleState) drain() (err error) {
+	for len(st.idle) > 0 {
+		if e := (<-st.idle).dispose(); e != nil {
+			err = errors.Join(err, e)
+		}
 	}
+	return err
+}
+
+// Recheck the state after every eviction. A disposer can itself trigger
+// reload or close. A checkout transfers exclusive ownership to the caller.
+func (r *Runtime) checkout(fresh bool) (*bundleState, *VM, error) {
 	for {
-		select {
-		case <-ch:
-		default:
-			return
+		r.mu.Lock()
+		st := r.state
+		if st == nil {
+			r.mu.Unlock()
+			return nil, nil, ErrClosed
+		}
+		if fresh || len(st.idle) == 0 {
+			r.mu.Unlock()
+			return st, nil, nil
+		}
+		v := <-st.idle
+		r.mu.Unlock()
+		if r.cfg.MaxIdleTime <= 0 || time.Since(v.lastUsed) <= r.cfg.MaxIdleTime {
+			return st, v, nil
+		}
+		r.vmEvictions.Add(1)
+		if err := v.dispose(); err != nil {
+			return nil, nil, err
 		}
 	}
 }
 
+func (r *Runtime) put(st *bundleState, v *VM) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state != st || len(st.idle) == cap(st.idle) {
+		return false
+	}
+	v.lastUsed = time.Now()
+	st.idle <- v
+	return true
+}
+
+// Admission and Close share the same lock. After Close, only an existing
+// owner can add work (a DispatchAsync worker) before releasing its count.
+func (r *Runtime) admit() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed() {
+		return false
+	}
+	r.activity.Add(1)
+	return true
+}
+
 // Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize) VMs into the idle pool.
-// If n <= 0, it defaults to poolSize.
+// If n <= 0, it defaults to poolSize. A concurrent reload supersedes this warmup.
 func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if r.closed.Load() {
+	if !r.admit() {
 		return ErrClosed
 	}
+	defer r.activity.Done()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -381,59 +437,73 @@ func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	}
 	target := min(n, cap(st.idle))
 	for created := 0; created < target && len(st.idle) < target; created++ {
-		if r.closed.Load() {
-			return ErrClosed
+		if r.current() != st {
+			break
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		gojaVM := goja.New()
-		interrupted := make(chan struct{})
-		stopInterrupt := context.AfterFunc(ctx, func() {
-			gojaVM.Interrupt(ctx.Err())
-			close(interrupted)
-		})
-		v, err := r.newVM(gojaVM, st.program)
-		if !stopInterrupt() {
-			<-interrupted
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+		v := r.newVMState()
+		pooled, err := r.execute(ctx, st, v, false, nil)
+		if pooled {
+			continue
 		}
 		if err != nil {
 			return err
 		}
-		if r.closed.Load() {
-			return ErrClosed
-		}
-		v.lastUsed = time.Now()
-		select {
-		case st.idle <- v:
-		default:
-			return nil
-		}
+		break
 	}
+	if r.closed() {
+		return ErrClosed
+	}
+	return ctx.Err()
+}
+
+// Close rejects new work, wakes slot waiters and detaches the idle pool.
+// Retirement proceeds asynchronously. Active VM owners may finish normally.
+// Close is idempotent and safe from a lifecycle hook.
+func (r *Runtime) Close() error {
+	r.mu.Lock()
+	if r.closed() {
+		r.mu.Unlock()
+		return nil
+	}
+	close(r.closing)
+	st := r.state
+	r.state = nil
+	r.mu.Unlock()
+
+	go func() {
+		if st != nil {
+			r.drainErr = st.drain()
+		}
+		r.activity.Wait()
+		close(r.drained)
+	}()
 	return nil
 }
 
-// Close marks the runtime as closed and drains any idle pooled VMs.
-// Subsequent Run, Call, and Warmup calls return ErrClosed.
-func (r *Runtime) Close() error {
-	r.closed.Store(true)
-	r.mu.RLock()
-	st := r.state
-	r.mu.RUnlock()
-	if st != nil {
-		drainIdlePool(st.idle)
+// Shutdown calls Close and waits for runs, warmups, DispatchAsync workers
+// and idle disposal. On expiry it requests cancellation of active operations
+// and returns ctx.Err(). Go code must cooperate. Call Shutdown again to wait
+// for completion. Calling it from owned work would wait for that work itself.
+func (r *Runtime) Shutdown(ctx context.Context) error {
+	_ = r.Close()
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return nil
+	select {
+	case <-r.drained:
+		return r.drainErr
+	case <-ctx.Done():
+		r.cancelActive()
+		return ctx.Err()
+	}
 }
 
 // Stats returns a snapshot of the runtime's counters and idle pool count.
 func (r *Runtime) Stats() Stats {
-	r.mu.RLock()
-	st := r.state
-	r.mu.RUnlock()
+	st := r.current()
 	idle := 0
 	if st != nil {
 		idle = len(st.idle)
@@ -449,44 +519,45 @@ func (r *Runtime) Stats() Stats {
 	}
 }
 
-func (r *Runtime) newVM(gojaVM *goja.Runtime, prog *goja.Program) (*VM, error) {
-	v := newVMState(gojaVM, r.cfg)
+func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
+	gojaVM := v.vm
 	if err := installWebAPIs(gojaVM, v); err != nil {
-		return nil, fmt.Errorf("pbssr: install web APIs: %w", err)
+		return fmt.Errorf("pbssr: install web APIs: %w", err)
 	}
 	for _, mod := range r.cfg.Modules {
 		if mod == nil {
 			continue
 		}
 		if err := mod.InitVM(v); err != nil {
-			return nil, fmt.Errorf("pbssr: init module: %w", err)
+			return fmt.Errorf("pbssr: init module: %w", err)
 		}
 	}
 	if r.cfg.OnInitVM != nil {
 		if err := r.cfg.OnInitVM(gojaVM); err != nil {
-			return nil, fmt.Errorf("pbssr: init vm hook: %w", err)
+			return fmt.Errorf("pbssr: init vm hook: %w", err)
 		}
 	}
 	if _, err := gojaVM.RunProgram(prog); err != nil {
-		return nil, wrapBundleExecError(err)
+		return wrapBundleExecError(err)
 	}
 	v.snapshotGlobals()
 
 	globalObj := gojaVM.Get(r.cfg.GlobalName)
 	if globalObj == nil || goja.IsUndefined(globalObj) || goja.IsNull(globalObj) {
-		return nil, fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
+		return fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
 	}
 	v.entry = globalObj.ToObject(gojaVM)
 	r.vmCreations.Add(1)
-	return v, nil
+	return nil
 }
 
 // Run acquires a pooled VM (or creates a fresh one if opts.FreshVM is true),
 // sets up the run context and interrupt handling, and invokes fn(ctx, vm).
-func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Context, *VM) error) (retErr error) {
-	if r.closed.Load() {
+func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Context, *VM) error) error {
+	if !r.admit() {
 		return ErrClosed
 	}
+	defer r.activity.Done()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -522,6 +593,8 @@ func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Cont
 				select {
 				case r.slots <- struct{}{}:
 					defer func() { <-r.slots }()
+				case <-r.closing:
+					return ErrClosed
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-timer.C:
@@ -530,84 +603,100 @@ func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Cont
 			}
 		}
 	}
-	if r.closed.Load() {
+	if r.closed() {
 		return ErrClosed
 	}
 	r.activeRenders.Add(1)
 	defer r.activeRenders.Add(-1)
 	r.totalRenders.Add(1)
 
-	st, err := r.loadState()
-	if err != nil {
+	if fn == nil {
+		return errors.New("pbssr: nil run callback")
+	}
+	if _, err := r.loadState(); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	var v *VM
-	var gojaVM *goja.Runtime
-	if !opts.FreshVM {
-		for {
-			select {
-			case candidate := <-st.idle:
-				if r.cfg.MaxIdleTime > 0 && !candidate.lastUsed.IsZero() && time.Since(candidate.lastUsed) > r.cfg.MaxIdleTime {
-					r.vmEvictions.Add(1)
-					continue
-				}
-				v = candidate
-				gojaVM = v.vm
-			default:
-			}
-			break
-		}
+	st, v, err := r.checkout(opts.FreshVM)
+	if err != nil {
+		return err
 	}
-	if gojaVM == nil {
-		gojaVM = goja.New()
+	if v == nil {
+		v = r.newVMState()
+	}
+	_, err = r.execute(ctx, st, v, opts.FreshVM, fn)
+	return err
+}
+
+// execute owns v from checkout through initialization, execution and reset.
+// Stop and join the interrupt before transferring ownership or disposing.
+// A nil callback denotes initialization only (Warmup).
+func (r *Runtime) execute(ctx context.Context, st *bundleState, v *VM, fresh bool, fn func(context.Context, *VM) error) (pooled bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopAbort := context.AfterFunc(r.abort, cancel)
+	defer stopAbort()
+	if r.abort.Err() != nil {
+		cancel()
 	}
 
 	interrupted := make(chan struct{})
-	stopInterrupt := context.AfterFunc(ctx, func() {
-		gojaVM.Interrupt(ctx.Err())
+	stop := context.AfterFunc(ctx, func() {
+		v.vm.Interrupt(ctx.Err())
 		close(interrupted)
 	})
 	defer func() {
-		if !stopInterrupt() {
+		if !stop() {
 			<-interrupted
 		}
 		if rec := recover(); rec != nil {
-			retErr = fmt.Errorf("pbssr: panic during render: %v", rec)
+			err = fmt.Errorf("pbssr: panic during VM execution: %v", rec)
 		}
-		if v != nil {
-			v.cancelPendingAsync()
+		if ctx.Err() != nil {
+			err = ctx.Err()
 		}
-		if err := ctx.Err(); err != nil {
-			retErr = err
+		v.activeCtx = nil
+		if err == nil && pooled && r.put(st, v) {
+			return
 		}
-		if retErr == nil && v != nil && !opts.FreshVM {
-			v.renders++
-			if r.cfg.MaxRendersPerVM > 0 && v.renders >= r.cfg.MaxRendersPerVM {
-				r.vmRecycles.Add(1)
-			} else if !r.closed.Load() {
-				v.reset()
-				v.lastUsed = time.Now()
-				select {
-				case st.idle <- v:
-				default:
-				}
-			}
+		pooled = false
+		if cleanupErr := v.dispose(); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
 		}
 	}()
-
-	if v == nil {
-		v, err = r.newVM(gojaVM, st.program)
-		if err != nil {
-			return err
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if v.entry == nil {
+		if err := r.initVM(v, st.program); err != nil {
+			return false, err
 		}
 	}
-
-	v.beginRun(ctx)
-	return fn(ctx, v)
+	if fn != nil {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := v.run(ctx, fn); err != nil {
+			return false, err
+		}
+		if fresh || ctx.Err() != nil {
+			return false, nil
+		}
+		v.renders++
+		if r.cfg.MaxRendersPerVM > 0 && v.renders >= r.cfg.MaxRendersPerVM {
+			r.vmRecycles.Add(1)
+			return false, nil
+		}
+		if r.current() != st {
+			return false, nil
+		}
+		if err := v.reset(); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Call invokes a JS function on the bundle's entry object, passing JSON-encoded
