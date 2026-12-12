@@ -75,6 +75,7 @@ type Site struct {
 	cache         *ResponseCache
 	files         fs.FS
 	staticFS      fs.FS
+	staticRoot    *os.Root
 	template      string
 	templateErr   error
 	templatePath  string
@@ -131,8 +132,23 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 
 	staticFS := files
+	var staticRoot *os.Root
+	defer func() {
+		if staticRoot != nil {
+			_ = staticRoot.Close()
+		}
+	}()
 	if files != nil && clientDir != "" {
-		sub, err := fs.Sub(files, clientDir)
+		var sub fs.FS
+		var err error
+		if cfg.PublicFS == nil {
+			staticRoot, err = openClientRoot(cfg.PublicDir, clientDir, manifest.Entry)
+			if err == nil {
+				sub = staticRoot.FS()
+			}
+		} else {
+			sub, err = fs.Sub(files, clientDir)
+		}
 		if err != nil {
 			if !cfg.AllowMissingBuild || !errors.Is(err, fs.ErrNotExist) {
 				return nil, fmt.Errorf("pbssr: client directory %q: %w", clientDir, err)
@@ -239,12 +255,13 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		fallbackOn5xx = *cfg.FallbackOn5xx
 	}
 
-	return &Site{
+	site := &Site{
 		cfg:           cfg,
 		renderer:      renderer,
 		cache:         cache,
 		files:         files,
 		staticFS:      staticFS,
+		staticRoot:    staticRoot,
 		template:      string(templateBytes),
 		templateErr:   templateErr,
 		templatePath:  templatePath,
@@ -254,7 +271,9 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		privateBundle: privateBundle,
 		allowMethods:  allowMethods,
 		fallbackOn5xx: fallbackOn5xx,
-	}, nil
+	}
+	staticRoot = nil // ownership transferred to Site
+	return site, nil
 }
 
 // Renderer returns the underlying SSR Renderer.
@@ -267,7 +286,7 @@ func (s *Site) Cache() *ResponseCache {
 	return s.cache
 }
 
-// StaticFS returns the filesystem exposed for public static assets (isolated to clientDir when configured).
+// StaticFS returns the filesystem exposed for public static assets.
 func (s *Site) StaticFS() fs.FS {
 	return s.staticFS
 }
@@ -277,7 +296,11 @@ func (s *Site) Close() error {
 	if s.cache != nil {
 		_ = s.cache.Close()
 	}
-	return s.renderer.Close()
+	err := s.renderer.Close()
+	if s.staticRoot != nil {
+		err = errors.Join(err, s.staticRoot.Close())
+	}
+	return err
 }
 
 // Template returns the HTML template, reloading from disk in Dev mode when PublicFS is nil.

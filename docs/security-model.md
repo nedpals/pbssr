@@ -145,3 +145,11 @@ Maintainers must review this contract before finalizing the runtime and security
 - [#142](https://github.com/nedpals/playground/issues/142) must verify package contents and clean external installs before maintainers consider publication.
 
 When a guarantee changes, update this contract, the linked tests, the results and the user docs together.
+
+For disk-backed builds with an explicit split `clientDir`, static asset access is
+rooted at the resolved client directory. Symlinks in that directory cannot be
+used to serve files outside it, and construction rejects overlaps with the
+resolved private manifest and entry directories. The operator must control the
+provenance of build files and write access to the build tree, including during
+site construction and operation. Caller-supplied filesystems are trusted. Legacy
+flat builds do not receive this split-directory symlink containment.
