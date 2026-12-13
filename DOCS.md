@@ -66,6 +66,27 @@ renderer := pbssr.New(pbssr.Config{
 defer renderer.Close()
 ```
 
+### Standalone runtime bundle sources
+
+Pass a trusted application bundle to `runtime.New` from `github.com/nedpals/playground/pbssr/runtime`.
+
+```go
+rt := runtime.New(runtime.Config{
+	Bundle: runtime.BundleFS(embedded, "dist/server/entry-server.cjs"),
+})
+defer rt.Close()
+```
+
+- `BundleFile(path)` reads from disk and uses the supplied path in diagnostics and for resolving source maps.
+- `BundleFS(files, path)` uses a relative, slash-separated `fs.FS` path for the entry and resolves external source maps within the same filesystem.
+- `BundleBytes(name, data)` copies the bytes at construction. It uses the supplied virtual filename or `entry-server.cjs` when the name is empty. It accepts inline source maps and ignores external map references.
+
+`Bundle.Name()` identifies the generated source in diagnostics. A source map can replace generated locations with original ones. The name stays stable as the source changes. `runtime.New` does no bundle I/O or compilation. Each runtime keeps the first successfully compiled revision by default.
+
+Use `BundleFile(path).WithDevReload()` or `BundleFS(files, path).WithDevReload()` to read and compare entry bytes on each call or warmup. Timestamp-only and external-map-only changes keep the current revision. Publish disk updates by replacing a complete file. For a mutable `fs.FS`, synchronize updates with readers. A read or compile failure returns an error and leaves the current pool attached. A successfully compiled revision takes over atomically. Active VMs can finish on the previous revision and are disposed on return. Bundle execution and entry resolution still occur when a VM initializes, and `Call` checks the requested export.
+
+An explicit `runtime.Config.Bundle` takes precedence over all legacy source fields, including `FixedBundle`. With a zero `Bundle`, legacy selection still uses non-empty `BundleBytes` first, then `BundleFS` if supplied, otherwise disk. `BundlePath` takes precedence over the path derived from `BuildDir`. Legacy disk and FS reload still checks modification time and size unless `FixedBundle` is set.
+
 ### Renderer defaults
 
 These are current `pbssr.Config` defaults. See the [security model](docs/security-model.md) for limitations and proposed changes.

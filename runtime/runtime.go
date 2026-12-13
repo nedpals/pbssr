@@ -1,14 +1,12 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -24,7 +22,7 @@ const (
 	defaultMaxIdleTime     = 5 * time.Minute
 )
 
-// ErrBundleNotFound is returned when the configured SSR bundle file does not exist on disk or in BundleFS.
+// ErrBundleNotFound is returned when the configured bundle file does not exist.
 var ErrBundleNotFound = errors.New("pbssr: SSR bundle not found")
 
 // ErrBusy indicates that all configured render slots are in use.
@@ -48,6 +46,10 @@ func (f ModuleFunc) InitVM(vm *VM) error { return f(vm) }
 
 // Config configures a reusable Goja Runtime pool.
 type Config struct {
+	// Bundle selects the JavaScript source. When set with a constructor, it takes
+	// precedence over BuildDir, BundlePath, BundleFS, BundleBytes, BundleName,
+	// and FixedBundle.
+	Bundle Bundle
 	// BuildDir defaults BundlePath to BuildDir/server/entry-server.cjs.
 	BuildDir string
 	// BundlePath is the path to the compiled SSR bundle (e.g. dist/server/entry-server.cjs).
@@ -131,14 +133,15 @@ type CallOptions struct {
 type bundleState struct {
 	modTime time.Time
 	size    int64
+	digest  [sha256.Size]byte
 	program *goja.Program
 	idle    chan *VM
 }
 
-// Runtime compiles a JS bundle once and pools initialized Goja VMs across runs.
-// It automatically reloads the bundle if the file's modification time or size changes.
+// Runtime compiles a JS bundle lazily and pools initialized Goja VMs across runs.
 type Runtime struct {
 	cfg     Config
+	bundle  Bundle
 	slots   chan struct{}
 	workers chan struct{}
 
@@ -163,17 +166,10 @@ type Runtime struct {
 	state  *bundleState
 }
 
-// New creates a new Runtime with the provided configuration.
+// New creates a Runtime without reading or compiling its bundle.
 func New(cfg Config) *Runtime {
-	if len(cfg.BundleBytes) > 0 {
-		cfg.BundleBytes = bytes.Clone(cfg.BundleBytes)
-	}
-	if cfg.BundlePath == "" && cfg.BuildDir != "" {
-		cfg.BundlePath = filepath.Join(cfg.BuildDir, "server", "entry-server.cjs")
-	}
-	if cfg.BundleName == "" {
-		cfg.BundleName = "entry-server.cjs"
-	}
+	bundle := resolveBundle(cfg)
+	cfg.BundleBytes = nil
 	if cfg.GlobalName == "" {
 		cfg.GlobalName = "__PB_SSR__"
 	}
@@ -210,7 +206,7 @@ func New(cfg Config) *Runtime {
 	}
 	abort, cancel := context.WithCancel(context.Background())
 	r := &Runtime{
-		cfg: cfg, closing: make(chan struct{}), drained: make(chan struct{}),
+		cfg: cfg, bundle: bundle, closing: make(chan struct{}), drained: make(chan struct{}),
 		abort: abort, cancelActive: cancel,
 		workers: make(chan struct{}, cfg.MaxAsyncWorkers),
 	}
@@ -230,55 +226,8 @@ func (r *Runtime) poolSize() int {
 	return max(2, goruntime.GOMAXPROCS(0))
 }
 
-func (r *Runtime) fsBundlePath() string {
-	return strings.TrimPrefix(filepath.ToSlash(r.cfg.BundlePath), "/")
-}
-
 func (s *bundleState) matches(info fs.FileInfo) bool {
 	return s != nil && s.modTime.Equal(info.ModTime()) && s.size == info.Size()
-}
-
-func (r *Runtime) statBundle() (fs.FileInfo, error) {
-	if r.cfg.BundleFS != nil {
-		info, err := fs.Stat(r.cfg.BundleFS, r.fsBundlePath())
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-			}
-			return nil, fmt.Errorf("pbssr: stat bundle: %w", err)
-		}
-		return info, nil
-	}
-	info, err := os.Stat(r.cfg.BundlePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-		}
-		return nil, fmt.Errorf("pbssr: stat bundle: %w", err)
-	}
-	return info, nil
-}
-
-func (r *Runtime) readBundle() ([]byte, string, error) {
-	if r.cfg.BundleFS != nil {
-		p := r.fsBundlePath()
-		src, err := fs.ReadFile(r.cfg.BundleFS, p)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, "", fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-			}
-			return nil, "", fmt.Errorf("pbssr: read bundle: %w", err)
-		}
-		return src, p, nil
-	}
-	src, err := os.ReadFile(r.cfg.BundlePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, "", fmt.Errorf("%w: %w", ErrBundleNotFound, err)
-		}
-		return nil, "", fmt.Errorf("pbssr: read bundle: %w", err)
-	}
-	return src, r.cfg.BundlePath, nil
 }
 
 func (r *Runtime) closed() bool {
@@ -298,15 +247,17 @@ func (r *Runtime) current() *bundleState {
 
 func (r *Runtime) loadState() (*bundleState, error) {
 	if st := r.current(); st != nil {
-		if len(r.cfg.BundleBytes) > 0 || r.cfg.FixedBundle {
+		if !r.bundle.devReload {
 			return st, nil
 		}
-		info, err := r.statBundle()
-		if err != nil {
-			return nil, err
-		}
-		if st.matches(info) {
-			return st, nil
+		if r.bundle.legacy {
+			info, err := r.bundle.stat()
+			if err != nil {
+				return nil, bundleIOError("stat", err)
+			}
+			if st.matches(info) {
+				return st, nil
+			}
 		}
 	}
 	st, old, err := r.reload()
@@ -325,27 +276,33 @@ func (r *Runtime) reload() (current, retired *bundleState, err error) {
 		return nil, nil, ErrClosed
 	}
 	old := r.current()
-	src, name := r.cfg.BundleBytes, r.cfg.BundleName
-	if old != nil && (len(src) > 0 || r.cfg.FixedBundle) {
+	b := r.bundle
+	if old != nil && !b.devReload {
 		return old, nil, nil
 	}
 
 	st := &bundleState{}
-	if len(src) == 0 {
-		info, err := r.statBundle()
+	if b.legacy && b.kind != bundleBytes {
+		info, err := b.stat()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, bundleIOError("stat", err)
 		}
 		if old.matches(info) {
 			return old, nil, nil
 		}
 		st.modTime, st.size = info.ModTime(), info.Size()
-		src, name, err = r.readBundle()
-		if err != nil {
-			return nil, nil, err
+	}
+	src, err := b.read()
+	if err != nil {
+		return nil, nil, err
+	}
+	if b.devReload && !b.legacy {
+		st.digest = sha256.Sum256(src)
+		if old != nil && old.digest == st.digest {
+			return old, nil, nil
 		}
 	}
-	st.program, err = goja.Compile(name, string(src), false)
+	st.program, err = b.compile(src)
 	if err != nil {
 		return nil, nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 	}

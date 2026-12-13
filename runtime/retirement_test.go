@@ -88,7 +88,7 @@ func TestRetireDuringOwnership(t *testing.T) {
 					}
 					return nil
 				})
-				r = runtime.New(runtime.Config{BundleFS: files, BundlePath: "bundle", PoolSize: 1, Modules: []runtime.Module{mod}})
+				r = runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "bundle").WithDevReload(), PoolSize: 1, Modules: []runtime.Module{mod}})
 				defer r.Close()
 				done := make(chan error, 1)
 				go func() {

@@ -19,7 +19,7 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 `pbssr` is layered into a general-purpose Goja runtime package (`pbssr/runtime`), a bolt-on Web Fetch module (`pbssr/fetch`), and the root HTTP/SSR adapter (`pbssr`):
 
-- **`pbssr/runtime`** (`runtime.Runtime`, `runtime.VM`, `runtime.Module`): Owns bundle loading/reloading (`BundlePath`/`BuildDir`, `BundleFS`, `BundleBytes`), the bounded VM channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Shutdown`, `Stats`), `Run`/`Call`/`CallWithOptions` execution, the single-threaded `Await` event loop (`DrainZeroTimers` + `DispatchAsync`), global cleanup (`snapshotGlobals`/`cleanGlobals`), and core Web platform APIs.
+- **`pbssr/runtime`** (`runtime.Runtime`, `runtime.VM`, `runtime.Module`): Owns [bundle loading and reloading](DOCS.md#standalone-runtime-bundle-sources), the bounded VM channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Shutdown`, `Stats`), `Run`/`Call`/`CallWithOptions` execution, the single-threaded `Await` event loop (`DrainZeroTimers` + `DispatchAsync`), global cleanup (`snapshotGlobals`/`cleanGlobals`), and core Web platform APIs.
 - **`pbssr/fetch`** (`fetch.Module`, `fetch.New`, `fetch.Enable`, `fetch.WithRequest`): A bolt-on `runtime.Module` that installs `fetch()`, `Headers`, `FormData`, `Request`, `Response`, and `location` on pooled VMs, reading per-request `RequestScope` (`Location`, `SubrequestHeaders`, `Handler`) from `context.Context`.
 - **Root `pbssr`** (`Renderer`, `Site`, `ResponseCache`, `Handler`): Attaches `fetch.New(...)` (plus any custom `Config.Modules`) to an underlying `*runtime.Runtime` (exposed via `Renderer.Runtime()`), adapts HTTP `Fetch`/`ServeFetch`, and aliases `Stats` and sentinel errors (`ErrBundleNotFound`, `ErrBusy`, `ErrClosed`, `ErrRequestBodyTooLarge`, `ErrResponseBodyTooLarge`, `ErrFetchLimitExceeded`) to their canonical definitions in `pbssr/runtime` and `pbssr/fetch`.
 
@@ -29,7 +29,7 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 After the bundle loads, `initVM` records the enumerable keys on `globalThis`. Between renders, `reset()` tries to remove new enumerable keys unless you set `DisableGlobalCleanup`. HTTP renders use a single-use VM by default. The request privacy policy permits reuse only for public renders that explicitly set `AllowPooledVM`. Go process state remains shared. See the [security model](docs/security-model.md).
 
-Bundle loading accepts disk paths (`BundlePath` / `BuildDir`), `fs.FS` (`BundleFS`), or in-memory bytes (`BundleBytes`). `Config.OnInitVM` runs after Web API installation and before bundle execution so hosts can inject custom Go helpers or PocketBase's `jsvm` bindings.
+`Config.OnInitVM` runs after Web API installation and before bundle execution so hosts can inject custom Go helpers or PocketBase's `jsvm` bindings.
 
 `pbssr.ResponseCache` adds bounded LRU/TTL caching, singleflight coalescing for concurrent misses on the same key, and Stale-While-Revalidate background refreshes without external dependencies.
 
