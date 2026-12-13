@@ -17,10 +17,25 @@ import (
 
 // FetchOptions controls what the bundle can see and fetch for one document request.
 type FetchOptions struct {
+	// Visibility defaults to Auto. Public asserts the render is public, including
+	// its URL, body, and any data the bundle loads.
+	Visibility Visibility
+	// Sensitive lets host policy mark a request private, including custom auth
+	// and sensitive URLs. It takes precedence over Public.
+	Sensitive bool
+	// AllowPooledVM opts an audited, stateless Public render into VM reuse.
+	AllowPooledVM bool
+	// HostResponseHeaders supplies headers already chosen by the host for a
+	// buffered call. PBSSR reads these for privacy policy. Writer-based paths
+	// also consider the headers on their ResponseWriter.
+	HostResponseHeaders http.Header
 	// Origin is the configured public origin. Empty uses the in-memory http://127.0.0.1 origin.
 	Origin string
 	// Context is JSON data passed as the second argument to fetch.
 	Context any
+	// ContextIsPublic explicitly classifies application Context for a Public render.
+	// A cache partition alone makes no assertion about Context.
+	ContextIsPublic bool
 	// RequestHeaders are exposed on the JavaScript Request. Incoming headers are opt-in.
 	RequestHeaders http.Header
 	// SubrequestHeaders are forwarded to the in-process handler.
@@ -28,15 +43,14 @@ type FetchOptions struct {
 	// Handler optionally overrides Config.Handler for this fetch call.
 	Handler http.Handler
 	// FreshVM bypasses the VM pool for this request, running in a new VM that is
-	// discarded on completion instead of being returned to the pool.
+	// discarded on completion instead of being returned to the pool. It also
+	// bypasses the shared response cache so the render runs.
 	FreshVM bool
 	// BypassCache skips ResponseCache lookup, storage, and request coalescing,
 	// even when the cache uses a custom KeyFunc.
 	BypassCache bool
-	// CachePartition explicitly permits caching Context-bearing requests under
-	// a caller-defined partition. All requests in a partition must share public
-	// render inputs; include tenant, locale, or build identifiers when relevant.
-	// It never overrides credential, header, Handler, FreshVM, or BypassCache checks.
+	// CachePartition names the cache variant for a public render. Public renders
+	// with application Context need a partition for shared cache eligibility.
 	CachePartition string
 }
 
@@ -105,6 +119,10 @@ func (r *Renderer) prepareFetch(req *http.Request, options FetchOptions) (*url.U
 // Fetch calls the bundle's fetch(Request, context) entry and returns a buffered
 // HTTP response. The caller owns its response body.
 func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Response, error) {
+	return r.fetch(req, options, EvaluateRequestPrivacy(req, options))
+}
+
+func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
 	location, reqBody, err := r.prepareFetch(req, options)
 	if err != nil {
 		return nil, err
@@ -121,7 +139,7 @@ func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Respons
 	})
 
 	var out *http.Response
-	err = r.rt.Run(runCtx, runtime.RunOptions{FreshVM: options.FreshVM}, func(_ context.Context, v *runtime.VM) error {
+	err = r.rt.Run(runCtx, runtime.RunOptions{FreshVM: decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
 		resp, err := fetchFromVM(v, location, req, options, reqBody, r.cfg.MaxResponseBodyBytes)
 		if err != nil {
 			return err
@@ -132,6 +150,7 @@ func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Respons
 	if err != nil {
 		return nil, err
 	}
+	decision.ApplyResponseHeaders(out.Header)
 	return out, nil
 }
 
@@ -141,6 +160,11 @@ func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options 
 	if w == nil {
 		return errors.New("pbssr: ServeFetch requires a non-nil ResponseWriter")
 	}
+	return r.serveFetch(w, req, options, evaluateRequestPrivacy(req, options, w.Header()))
+}
+
+func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options FetchOptions, decision RequestPrivacyDecision) error {
+	decision.ApplyResponseHeaders(w.Header())
 	location, reqBody, err := r.prepareFetch(req, options)
 	if err != nil {
 		return err
@@ -156,7 +180,7 @@ func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options 
 		Handler:           handler,
 	})
 
-	return r.rt.Run(runCtx, runtime.RunOptions{FreshVM: options.FreshVM}, func(_ context.Context, v *runtime.VM) error {
+	return r.rt.Run(runCtx, runtime.RunOptions{FreshVM: decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
 		return serveFetchFromVM(v, location, w, req, options, reqBody, r.cfg.MaxResponseBodyBytes)
 	})
 }

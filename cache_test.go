@@ -67,7 +67,7 @@ func TestResponseCacheBypassesRequestState(t *testing.T) {
 	for _, fresh := range []bool{false, true} {
 		for _, user := range []string{"alice", "bob"} {
 			res, status, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/", nil), FetchOptions{
-				Context: map[string]string{"user": user}, FreshVM: fresh,
+				Visibility: Public, Context: map[string]string{"user": user}, FreshVM: fresh,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -111,7 +111,7 @@ func TestResponseCacheSingleflightCoalescing(t *testing.T) {
 			defer wg.Done()
 			<-start
 			req := httptest.NewRequest(http.MethodGet, "https://example.com/popular", nil)
-			res, st, err := cache.FetchWithStatus(req, FetchOptions{Origin: "https://example.com"})
+			res, st, err := cache.FetchWithStatus(req, FetchOptions{Visibility: Public, Origin: "https://example.com"})
 			if err != nil {
 				results[idx] = result{err: err}
 				return
@@ -191,7 +191,7 @@ func TestResponseCacheFreshHitAndExpiry(t *testing.T) {
 	req := func() *http.Request {
 		return httptest.NewRequest(http.MethodGet, "https://example.com/page", nil)
 	}
-	opts := FetchOptions{Origin: "https://example.com"}
+	opts := FetchOptions{Visibility: Public, Origin: "https://example.com"}
 
 	res1, st1, err := cache.FetchWithStatus(req(), opts)
 	if err != nil {
@@ -263,7 +263,7 @@ func TestResponseCacheStaleWhileRevalidate(t *testing.T) {
 	req := func() *http.Request {
 		return httptest.NewRequest(http.MethodGet, "https://example.com/swr", nil)
 	}
-	opts := FetchOptions{Origin: "https://example.com"}
+	opts := FetchOptions{Visibility: Public, Origin: "https://example.com"}
 
 	// Initial miss populates v1.
 	res1, st1, err := cache.FetchWithStatus(req(), opts)
@@ -342,7 +342,7 @@ func TestResponseCacheBypassesPrivateAndMutating(t *testing.T) {
 
 	cache := NewResponseCache(r, CacheConfig{TTL: 30 * time.Second})
 	defer cache.Close()
-	opts := FetchOptions{Origin: "https://example.com"}
+	opts := FetchOptions{Visibility: Public, Origin: "https://example.com"}
 
 	// 1. Mutating method POST -> BYPASS every time.
 	for i := 0; i < 2; i++ {
@@ -377,7 +377,7 @@ func TestResponseCacheBypassesPrivateAndMutating(t *testing.T) {
 	// 3. Request with RequestHeaders or SubrequestHeaders -> BYPASS.
 	res, st, err := cache.FetchWithStatus(
 		httptest.NewRequest(http.MethodGet, "https://example.com/hdr", nil),
-		FetchOptions{Origin: "https://example.com", RequestHeaders: http.Header{"X-Test": {"1"}}},
+		FetchOptions{Visibility: Public, Origin: "https://example.com", RequestHeaders: http.Header{"X-Test": {"1"}}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +446,7 @@ func TestResponseCacheLRUEvictionByEntriesAndBytes(t *testing.T) {
 		MaxBytes:   1024,
 	})
 	defer cache1.Close()
-	opts := FetchOptions{Origin: "https://example.com"}
+	opts := FetchOptions{Visibility: Public, Origin: "https://example.com"}
 
 	mustFetch := func(c *ResponseCache, path string, wantStatus CacheStatus) string {
 		t.Helper()
@@ -513,7 +513,7 @@ func TestResponseCacheInvalidatePrefixPurgeAndClose(t *testing.T) {
 	}))
 
 	cache := NewResponseCache(r, CacheConfig{TTL: 30 * time.Second})
-	opts := FetchOptions{Origin: "https://example.com"}
+	opts := FetchOptions{Visibility: Public, Origin: "https://example.com"}
 
 	fetch := func(path string) CacheStatus {
 		t.Helper()
@@ -586,7 +586,7 @@ func TestResponseCachePartitionsAndExplicitBypass(t *testing.T) {
 	defer cache.Close()
 	for _, user := range []string{"alice", "bob"} {
 		for _, want := range []CacheStatus{CacheMiss, CacheHit} {
-			res, status, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/", nil), FetchOptions{Context: map[string]string{"user": user}, CachePartition: user})
+			res, status, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/", nil), FetchOptions{Visibility: Public, ContextIsPublic: true, Context: map[string]string{"user": user}, CachePartition: user})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -597,7 +597,7 @@ func TestResponseCachePartitionsAndExplicitBypass(t *testing.T) {
 	}
 	custom := NewResponseCache(r, CacheConfig{KeyFunc: func(*http.Request, FetchOptions) (string, bool) { return "shared", true }})
 	defer custom.Close()
-	for _, opts := range []FetchOptions{{BypassCache: true}, {FreshVM: true}} {
+	for _, opts := range []FetchOptions{{Visibility: Public, BypassCache: true}, {Visibility: Public, FreshVM: true}} {
 		opts.Context = map[string]string{"user": "private"}
 		res, status, err := custom.FetchWithStatus(httptest.NewRequest("GET", "/", nil), opts)
 		if err != nil {
@@ -609,7 +609,7 @@ func TestResponseCachePartitionsAndExplicitBypass(t *testing.T) {
 		}
 	}
 	req := httptest.NewRequest("GET", "/", nil)
-	if _, ok := DefaultCacheKey(req, FetchOptions{Handler: http.NotFoundHandler()}); ok {
+	if _, ok := DefaultCacheKey(req, FetchOptions{Visibility: Public, Handler: http.NotFoundHandler()}); ok {
 		t.Fatal("handler overrides must bypass caching")
 	}
 }
@@ -641,7 +641,7 @@ func TestResponseCacheInvalidationDuringRender(t *testing.T) {
 				cache := NewResponseCache(r, CacheConfig{TTL: time.Second, StaleWhileRevalidate: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 				defer cache.Close()
 				fetch := func() string {
-					res, err := cache.Fetch(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+					res, err := cache.Fetch(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -659,7 +659,7 @@ func TestResponseCacheInvalidationDuringRender(t *testing.T) {
 					close(oldDone)
 				} else {
 					go func() {
-						res, err := cache.Fetch(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+						res, err := cache.Fetch(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
 						if err == nil {
 							res.Body.Close()
 						}
@@ -673,7 +673,7 @@ func TestResponseCacheInvalidationDuringRender(t *testing.T) {
 				}
 				switch operation {
 				case "key":
-					key, _ := DefaultCacheKey(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+					key, _ := DefaultCacheKey(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
 					cache.Invalidate(key)
 				case "prefix":
 					cache.InvalidatePrefix("GET||/pa")
@@ -683,7 +683,7 @@ func TestResponseCacheInvalidationDuringRender(t *testing.T) {
 				// New callers must not join work from before invalidation.
 				next := make(chan string, 1)
 				go func() {
-					res, _, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
+					res, _, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
 					if err != nil {
 						next <- err.Error()
 						return
@@ -725,7 +725,7 @@ func TestResponseCacheDropsStaleWhenRefreshBecomesPrivate(t *testing.T) {
 	cache := NewResponseCache(r, CacheConfig{TTL: time.Second, StaleWhileRevalidate: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 	defer cache.Close()
 	for i := 0; i < 2; i++ {
-		res, err := cache.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
+		res, err := cache.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Visibility: Public})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -747,7 +747,7 @@ func TestDefaultCachePolicyRejectsRevalidationAndWildcardVary(t *testing.T) {
 	for _, directive := range []string{"no-cache", "no-store"} {
 		req := httptest.NewRequest("GET", "/", nil)
 		req.Header.Set("Cache-Control", directive)
-		if _, ok := DefaultCacheKey(req, FetchOptions{}); ok {
+		if _, ok := DefaultCacheKey(req, FetchOptions{Visibility: Public}); ok {
 			t.Fatalf("request %s ignored", directive)
 		}
 	}

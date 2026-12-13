@@ -73,7 +73,9 @@ func TestHandlerUsesResponseCache(t *testing.T) {
 	defer r.Close()
 	cache := NewResponseCache(r, CacheConfig{})
 	defer cache.Close()
-	handler := Handler(nil, HandlerOptions{Cache: cache})
+	handler := Handler(nil, HandlerOptions{Cache: cache, Options: func(*http.Request) (FetchOptions, error) {
+		return FetchOptions{Visibility: Public}, nil
+	}})
 	for i := 0; i < 2; i++ {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))

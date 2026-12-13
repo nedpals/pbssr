@@ -12,11 +12,11 @@ Go code has to honor cancellation. PBSSR can't impose a hard heap or CPU limit o
 
 ## What PBSSR does today
 
-The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with Fetch behavior updated for [#126](https://github.com/nedpals/playground/issues/126).
+The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with updates for [#126](https://github.com/nedpals/playground/issues/126) and HTTP request privacy under [#124](https://github.com/nedpals/playground/issues/124).
 
-- The [renderer](../renderer.go) installs Fetch. [Buffered and streaming calls](../http.go) pass `FreshVM` to the [runtime](../runtime/runtime.go). Both HTTP and direct runtime calls normally reuse VMs. [Reset](../runtime/vm.go) clears some state between calls. [Email](../email/email.go) also reuses VMs and leaves Fetch out by default.
-- Passing credentials to the renderer alone doesn't force a fresh VM or private response headers. [Managed PocketBase pages](../pocketbase/site.go) use [FreshOnAuth](../pocketbase/adapter.go) for authenticated records unless you supply custom options. [Site](../site.go) can add the page template and a cache partition, and can serve a shell on error. The plain [Handler](../handler.go) returns a generic error by default.
-- The optional [ResponseCache](../cache.go) considers only GET and HEAD by default. It skips requests with Cookie, Authorization or context without a partition. Custom functions replace the default checks. FreshVM and BypassCache skip both lookup and sharing a render with other callers. Streaming skips the cache. When several callers wait for one render, they can all receive the result even if the cache declines to store it.
+- [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Direct runtime calls and email still reuse VMs by default. Email leaves Fetch out by default.
+- Incoming credentials, credentials selected by the host for JS or subrequests, unclassified application context, PocketBase authentication, and restrictive host response headers force private rendering. Private responses use `Cache-Control: private, no-store`. `ContextIsPublic` classifies application context independently of `CachePartition`. Site can classify its own template metadata.
+- The optional [ResponseCache](../cache.go) applies request privacy before its key callback. FreshVM and BypassCache skip lookup, sharing, storage and revalidation. Streaming skips the cache. Public requests waiting for the same render can still receive responses that the cache declines to store.
 - [Fetch](../fetch/transport.go) requires an explicit method and route grant plus a handler for in-process dispatch. The host selects which headers the handler receives and runs its normal authorization middleware. The internal marker lets adapters stop recursive renders. JS-supplied Cookie and Authorization are rejected by default on in-process calls.
 - Outbound Fetch requires an explicit destination grant and is subject to `DisableOutboundFetch`. PBSSR rechecks each followed redirect and discards selected headers and context values on origin changes. The [built-in transport](../fetch/outbound.go) ignores ambient proxies and transport hooks and connects only to eligible resolved addresses. A custom transport is trusted and owns the connection-level checks.
 - PBSSR checks the [manifest](../manifest.go) version and path syntax. Site can limit the files it serves with `fs.Sub`. Page responses preserve the host's Cache-Control header when copying headers. The plain buffered Handler uses different rules. The [document helpers](../js/server.ts) escape IDs and serialize bootstrap JSON separately from raw HTML.
@@ -51,7 +51,7 @@ Operators must also limit how much work the process accepts and how often client
 
 ### When to reuse a VM or a response
 
-The following defaults are up for review in [#124](https://github.com/nedpals/playground/issues/124) and [#129](https://github.com/nedpals/playground/issues/129) before the API is finalized.
+The HTTP request policy implements the first slice of [#124](https://github.com/nedpals/playground/issues/124). Email fresh defaults, canonical origin and trusted-proxy configuration, and explicit fallback opt-in remain #124 substeps. Raw runtime reuse and config consolidation remain separate work.
 
 Treat a request as private if any of these apply, even when the host chose Public or supplied a cache partition.
 
@@ -60,7 +60,7 @@ Treat a request as private if any of these apply, even when the host chose Publi
 - The application hasn't classified its context, or the path, query, body or loader result may contain private data.
 - The host restricts caching, including with no-store, or its cache rules are unclear.
 
-The most restrictive rule wins. A Public label, partition or template never authorizes access. Bypassing the cache means skipping lookup, sharing work in progress, storage and revalidation.
+The most restrictive rule wins. The host still authorizes access before asserting Public. Application context needs a separate `ContextIsPublic` assertion even when a partition is set. Bypassing the cache means skipping lookup, sharing work in progress, storage and revalidation.
 
 | Call or option | VM choice | Shared response cache |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ Only the goroutine that owns a VM may access it. Work from a previous call or bu
 
 ### Request privacy (#124, #129, #138, #139)
 
-Test every row of the VM and cache table, including the reasons for each decision. Cover host headers, sensitive URLs, custom authentication and application context before PBSSR adds a template. In [security tests](../security_test.go) and the Place App and WebDavao middleware, send concurrent requests from two users and an anonymous visitor. Check that direct, Site, streaming and PocketBase calls make the same choices. Publish the defaults in the [usage docs](../DOCS.md).
+The [privacy tests](../privacy_test.go) check the HTTP VM and cache decisions, including why they were made, and exercise the same policy in the renderer and Site. Cover host headers, sensitive URLs, custom authentication and application context before PBSSR adds a template. In [security tests](../security_test.go) and the Place App and WebDavao middleware, send concurrent requests from two users and an anonymous visitor. Check that direct, Site, streaming and PocketBase calls make the same choices. Publish the defaults in the [usage docs](../DOCS.md).
 
 ### Cache sharing (#124, #125, #138, #139)
 

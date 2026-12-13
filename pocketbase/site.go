@@ -45,7 +45,7 @@ type SiteConfig struct {
 	// Precedence: SiteConfig.Origin > SiteConfig.Handler.Origin > app.Settings().Meta.AppURL.
 	Origin string
 	// Handler configures the default page handler. When Handler.Options is nil,
-	// FreshVM defaults to FreshOnAuth(re).
+	// PocketBase authentication remains private even when Options returns Public.
 	// Precedence & policy:
 	//   - Renderer.Handler (if non-nil) takes precedence over the default NewRouterHandler(app, e).
 	//   - When Handler.Stream is true, streaming bypasses Cache and FallbackOn5xx cannot
@@ -93,7 +93,9 @@ func (s *Site) ServeShell(re *core.RequestEvent, status int) error {
 	if err != nil {
 		return err
 	}
-	re.Response.Header().Set("Cache-Control", "no-store")
+	if re.Response.Header().Get("Cache-Control") != "private, no-store" {
+		re.Response.Header().Set("Cache-Control", "no-store")
+	}
 	if re.Request != nil && re.Request.Method == http.MethodHead {
 		re.Response.Header().Set("Content-Type", "text/html; charset=utf-8")
 		return re.NoContent(status)
@@ -129,7 +131,7 @@ func (s *Site) Handle(handle func(*core.RequestEvent, RenderPage) error) func(*c
 
 // ServePage renders an SSR page request, injecting the HTML template into opts.Context,
 // forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
-// Callers retain full control over opts.FreshVM.
+// PocketBase authentication is a mandatory private signal.
 func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	if pbssr.IsSubrequest(re.Request) {
 		return router.NewNotFoundError("", nil)
@@ -142,6 +144,7 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 		}
 	}
 
+	opts.Sensitive = opts.Sensitive || re.Auth != nil
 	res, committed, err := s.core.RenderPageResponse(re.Response, re.Request, opts)
 	if err != nil {
 		if !committed {
@@ -394,14 +397,13 @@ func bindSiteCatchAll(routes *router.RouterGroup[*core.RequestEvent], site *Site
 
 func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.RequestEvent) error {
 	return func(re *core.RequestEvent) error {
-		fetchOpts := pbssr.FetchOptions{
-			Origin:  site.origin,
-			FreshVM: FreshOnAuth(re),
-		}
+		fetchOpts := pbssr.FetchOptions{Origin: site.origin}
 		if opts.Options != nil {
 			var err error
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
+				input := eventFetchOptions(re, fetchOpts)
+				pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
 				return site.handlePageError(re, err)
 			}
 			if fetchOpts.Origin == "" {

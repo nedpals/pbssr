@@ -157,7 +157,7 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 	for _, path := range []string{"/err500", "/json200"} {
 		w := httptest.NewRecorder()
 		site.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "SHELL") || w.Header().Get("Cache-Control") != "no-store" {
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "SHELL") || w.Header().Get("Cache-Control") != "private, no-store" {
 			t.Fatalf("fallback %s = %d %q cc=%q", path, w.Code, w.Body.String(), w.Header().Get("Cache-Control"))
 		}
 	}
@@ -209,8 +209,8 @@ func TestSitePublicFSNeverSetsBuildDirAndPreservesHeaders(t *testing.T) {
 	if w.Body.String() != "<html>application/x-www-form-urlencoded</html>" {
 		t.Fatalf("body = %q", w.Body.String())
 	}
-	if gotCC := w.Header().Get("Cache-Control"); gotCC != "private, no-cache" {
-		t.Fatalf("Cache-Control = %q, want private, no-cache", gotCC)
+	if gotCC := w.Header().Get("Cache-Control"); gotCC != "private, no-store" {
+		t.Fatalf("Cache-Control = %q, want private, no-store", gotCC)
 	}
 	if vary := strings.Join(w.Header().Values("Vary"), ","); !strings.Contains(vary, "Origin") || !strings.Contains(vary, "Accept-Encoding") {
 		t.Fatalf("Vary = %q, want both Origin and Accept-Encoding", vary)
@@ -746,17 +746,17 @@ func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
 		code                int
 		body, cache, target string
 	}{
-		{http.MethodGet, "/login", 200, "<html>main-shell</html>|/login|login|shared|404", "no-store", ""},
-		{http.MethodGet, "/console/login?q=1", 200, "<html>console-shell</html>|/console/login?q=1|login|shared|404", "no-store", ""},
-		{http.MethodHead, "/console/login", 200, "", "no-store", ""},
+		{http.MethodGet, "/login", 200, "<html>main-shell</html>|/login|login|shared|404", "private, no-store", ""},
+		{http.MethodGet, "/console/login?q=1", 200, "<html>console-shell</html>|/console/login?q=1|login|shared|404", "private, no-store", ""},
+		{http.MethodHead, "/console/login", 200, "", "private, no-store", ""},
 		{http.MethodGet, "/console/login?redirect=1", 302, "", "", "/console/"},
-		{http.MethodGet, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "public, max-age=60", ""},
-		{http.MethodPost, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "public, max-age=60", ""},
+		{http.MethodGet, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "private, no-store", ""},
+		{http.MethodPost, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "private, no-store", ""},
 		{http.MethodPost, "/console/assets/app.js", 405, "", "", ""},
 		{http.MethodGet, "/assets/app.js", 200, "main-asset", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/assets/app.js", 200, "console-asset", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/index.html", 200, "<html>console-shell</html>", "no-cache", ""},
-		{http.MethodGet, "/console/fallback", 200, "<html>console-shell</html>", "no-store", ""},
+		{http.MethodGet, "/console/fallback", 200, "<html>console-shell</html>", "private, no-store", ""},
 		{http.MethodGet, "/console/server/entry-server.cjs", 404, "", "", ""},
 	} {
 		t.Run(tt.method+tt.path, func(t *testing.T) {

@@ -540,7 +540,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Warmup(0): stats = %+v", st)
 	}
 
-	status, body, err := fetchText(r, "/hello", FetchOptions{})
+	status, body, err := fetchText(r, "/hello", FetchOptions{Visibility: Public, AllowPooledVM: true})
 	if err != nil || status != 200 || body != "/hello" {
 		t.Fatalf("Fetch: got %d, %q, %v", status, body, err)
 	}
@@ -560,7 +560,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Close: IdleVMs = %d, want 0", st.IdleVMs)
 	}
 
-	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{}); !errors.Is(err, ErrClosed) {
+	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{Visibility: Public, AllowPooledVM: true}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Fetch after Close: got %v, want ErrClosed", err)
 	}
 	if err := r.Warmup(t.Context(), 1); !errors.Is(err, ErrClosed) {
@@ -585,7 +585,7 @@ globalThis.__PB_SSR__ = {
 
 	var outputs []string
 	for i := 0; i < 5; i++ {
-		_, body, err := fetchText(r, "/", FetchOptions{})
+		_, body, err := fetchText(r, "/", FetchOptions{Visibility: Public, AllowPooledVM: true})
 		if err != nil {
 			t.Fatalf("Fetch %d: %v", i, err)
 		}
@@ -977,10 +977,10 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rClean.Close()
 
-	if _, body, err := fetchText(rClean, "/set", FetchOptions{}); err != nil || body != "set:alice" {
+	if _, body, err := fetchText(rClean, "/set", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "set:alice" {
 		t.Fatalf("set fetch = %q, %v", body, err)
 	}
-	if _, body, err := fetchText(rClean, "/check", FetchOptions{}); err != nil || body != "undefined:undefined" {
+	if _, body, err := fetchText(rClean, "/check", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "undefined:undefined" {
 		t.Fatalf("check fetch = %q, %v (expected clean global)", body, err)
 	}
 
@@ -991,10 +991,10 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rDirty.Close()
 
-	if _, body, err := fetchText(rDirty, "/set", FetchOptions{}); err != nil || body != "set:alice" {
+	if _, body, err := fetchText(rDirty, "/set", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "set:alice" {
 		t.Fatalf("dirty set fetch = %q, %v", body, err)
 	}
-	if _, body, err := fetchText(rDirty, "/check", FetchOptions{}); err != nil || body != "string:alice" {
+	if _, body, err := fetchText(rDirty, "/check", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "string:alice" {
 		t.Fatalf("dirty check fetch = %q, %v (expected preserved global)", body, err)
 	}
 }
@@ -1048,7 +1048,7 @@ globalThis.__PB_SSR__ = {
 
 	time.Sleep(35 * time.Millisecond)
 
-	_, body, err := fetchText(r, "/", FetchOptions{})
+	_, body, err := fetchText(r, "/", FetchOptions{Visibility: Public, AllowPooledVM: true})
 	if err != nil || body != "ok" {
 		t.Fatalf("Fetch after idle = %q, %v", body, err)
 	}

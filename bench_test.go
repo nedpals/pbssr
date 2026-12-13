@@ -31,7 +31,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/bench", nil)
-		res, err := r.Fetch(req, FetchOptions{})
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -74,7 +74,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/items/42", nil)
-		res, err := r.Fetch(req, FetchOptions{})
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -169,7 +169,7 @@ globalThis.__PB_SSR__ = {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			req := httptest.NewRequest(http.MethodGet, "/parallel", nil)
-			res, err := r.Fetch(req, FetchOptions{})
+			res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
 			if err != nil {
 				b.Fatal(err)
 			}

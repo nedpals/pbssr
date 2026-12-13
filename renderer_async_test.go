@@ -72,7 +72,7 @@ func TestFetchExpiredAbortListener(t *testing.T) {
 	})
 	defer r.Close()
 	for range 2 {
-		if _, body, err := fetchText(r, "/", FetchOptions{}); err != nil || body != "false" {
+		if _, body, err := fetchText(r, "/", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "false" {
 			t.Fatalf("body=%q err=%v", body, err)
 		}
 	}

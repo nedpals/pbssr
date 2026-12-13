@@ -66,26 +66,14 @@ type CacheStats struct {
 	Evictions int64
 }
 
-// DefaultCacheKey caches only GET and HEAD requests without per-request headers,
-// subrequest headers, Cookie, Authorization, Handler overrides, or isolated VMs.
-// Context-bearing requests require an explicit CachePartition.
+// DefaultCacheKey keys eligible public GET and HEAD requests by method, origin,
+// URL, and partition. It excludes explicit per-request headers because the key
+// does not vary on them.
 func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
-	if req == nil || req.URL == nil {
-		return "", false
-	}
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		return "", false
-	}
-	if opts.BypassCache || opts.FreshVM || opts.Handler != nil || (opts.Context != nil && opts.CachePartition == "") {
+	if !EvaluateRequestPrivacy(req, opts).SharedCacheEligible {
 		return "", false
 	}
 	if len(opts.RequestHeaders) > 0 || len(opts.SubrequestHeaders) > 0 {
-		return "", false
-	}
-	if req.Header.Get("Cookie") != "" || req.Header.Get("Authorization") != "" {
-		return "", false
-	}
-	if hasCacheDirective(req.Header, "no-cache", "no-store") {
 		return "", false
 	}
 	key := req.Method + "|" + opts.Origin + "|" + req.URL.RequestURI()
@@ -133,7 +121,16 @@ func DefaultCacheableResponse(res *http.Response) bool {
 }
 
 func hasCacheDirective(header http.Header, names ...string) bool {
-	for _, value := range header.Values("Cache-Control") {
+	for key, values := range header {
+		if strings.EqualFold(key, "Cache-Control") && containsCacheDirective(values, names) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsCacheDirective(values, names []string) bool {
+	for _, value := range values {
 		for _, part := range strings.Split(value, ",") {
 			token, _, _ := strings.Cut(part, "=")
 			for _, name := range names {
@@ -273,25 +270,31 @@ func (c *ResponseCache) Fetch(req *http.Request, opts FetchOptions) (*http.Respo
 
 // FetchWithStatus behaves like Fetch and also returns the CacheStatus for the request.
 func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*http.Response, CacheStatus, error) {
+	return c.fetchWithStatus(req, opts, EvaluateRequestPrivacy(req, opts))
+}
+
+func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
 	if c.closed.Load() {
 		return nil, "", ErrClosed
 	}
 	if c.renderer == nil {
 		return nil, "", errors.New("pbssr: response cache has nil renderer")
 	}
-	if req == nil || req.URL == nil || opts.BypassCache || opts.FreshVM {
+	if !decision.SharedCacheEligible {
 		c.bypasses.Add(1)
-		res, err := c.renderer.Fetch(req, opts)
+		res, err := c.renderer.fetch(req, opts, decision)
 		return res, CacheBypass, err
 	}
 
 	key, cacheable := c.cfg.KeyFunc(req, opts)
 	if !cacheable || key == "" {
 		c.bypasses.Add(1)
-		res, err := c.renderer.Fetch(req, opts)
+		res, err := c.renderer.fetch(req, opts, decision)
 		return res, CacheBypass, err
 	}
 
+	// Host writer headers are only needed for synchronous policy and key selection.
+	opts.HostResponseHeaders = nil
 	c.mu.Lock()
 	if c.closed.Load() {
 		c.mu.Unlock()
@@ -318,7 +321,7 @@ func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*
 					c.revalidating[key] = refresh
 					c.bgWg.Add(1)
 					bgReq := req.Clone(c.bgCtx)
-					go c.revalidate(key, refresh, bgReq, opts)
+					go c.revalidate(key, refresh, bgReq, opts, decision)
 				}
 			}
 			c.mu.Unlock()
@@ -355,7 +358,7 @@ func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*
 
 	go func() {
 		defer c.bgWg.Done()
-		c.executeAndFinish(key, call, bgReq, opts)
+		c.executeAndFinish(key, call, bgReq, opts, decision)
 	}()
 
 	select {
@@ -381,7 +384,7 @@ func readAndCloseBody(res *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-func (c *ResponseCache) executeAndFinish(key string, call *inflightCall, bgReq *http.Request, opts FetchOptions) {
+func (c *ResponseCache) executeAndFinish(key string, call *inflightCall, bgReq *http.Request, opts FetchOptions, decision RequestPrivacyDecision) {
 	completed := false
 	defer func() {
 		if !completed {
@@ -397,7 +400,7 @@ func (c *ResponseCache) executeAndFinish(key string, call *inflightCall, bgReq *
 		}
 	}()
 
-	res, err := c.renderer.Fetch(bgReq, opts)
+	res, err := c.renderer.fetch(bgReq, opts, decision)
 	if err != nil {
 		call.err = err
 		return
@@ -426,7 +429,7 @@ func (c *ResponseCache) executeAndFinish(key string, call *inflightCall, bgReq *
 	close(call.done)
 }
 
-func (c *ResponseCache) revalidate(key string, call *inflightCall, bgReq *http.Request, opts FetchOptions) {
+func (c *ResponseCache) revalidate(key string, call *inflightCall, bgReq *http.Request, opts FetchOptions, decision RequestPrivacyDecision) {
 	defer c.bgWg.Done()
 	defer func() {
 		c.mu.Lock()
@@ -436,7 +439,7 @@ func (c *ResponseCache) revalidate(key string, call *inflightCall, bgReq *http.R
 		c.mu.Unlock()
 	}()
 
-	res, err := c.renderer.Fetch(bgReq, opts)
+	res, err := c.renderer.fetch(bgReq, opts, decision)
 	if err != nil {
 		return
 	}

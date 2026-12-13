@@ -62,7 +62,11 @@ func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
 		return e.Next()
 	})
 	dir := writeSite(t)
-	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")}, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}})
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")}, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}, Handler: pbadapter.HandlerOptions{
+		Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
+			return pbssr.FetchOptions{Visibility: pbssr.Public}, nil
+		},
+	}})
 	mux := buildTestMux(t, app)
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -372,6 +376,7 @@ globalThis.__PB_SSR__ = {
 `)},
 	}
 
+	var siteRef *pbadapter.Site
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: files,
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
@@ -379,6 +384,7 @@ globalThis.__PB_SSR__ = {
 			PoolSize: 1,
 		},
 		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
+			siteRef = site
 			switch re.Request.URL.Path {
 			case "/nil-ctx":
 				return site.ServePage(re, pbssr.FetchOptions{})
@@ -393,11 +399,10 @@ globalThis.__PB_SSR__ = {
 			case "/preserve-headers":
 				re.Response.Header().Set("Cache-Control", "no-store")
 				re.Response.Header().Add("Vary", "Cookie")
-				return site.ServePage(re, pbssr.FetchOptions{})
+				return site.ServePage(re, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
 			case "/embed-authed":
 				re.Auth = authRecord
-				// Explicit FreshVM: false must be respected even when re.Auth != nil.
-				return site.ServePage(re, pbssr.FetchOptions{FreshVM: false})
+				return site.ServePage(re, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
 			default:
 				return site.ServePage(re, pbssr.FetchOptions{})
 			}
@@ -435,35 +440,35 @@ globalThis.__PB_SSR__ = {
 		if w.Code != 200 || w.Body.String() != "<html><body>shell</body></html>" {
 			t.Fatalf("fallback %s: %d %s", p, w.Code, w.Body.String())
 		}
-		if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
-			t.Fatalf("fallback %s Cache-Control = %q, want no-store", p, cc)
+		if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
+			t.Fatalf("fallback %s Cache-Control = %q, want private, no-store", p, cc)
 		}
 	}
 
-	// 5. Pre-set Cache-Control and Vary headers are preserved.
+	// 5. Host privacy headers override Public while both Vary values survive.
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest("GET", "/preserve-headers", nil))
 	if w.Code != 200 {
 		t.Fatalf("/preserve-headers: %d", w.Code)
 	}
-	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
-		t.Fatalf("Cache-Control clobbered: %q, want no-store", cc)
+	if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("Cache-Control clobbered: %q, want private, no-store", cc)
 	}
 	if vary := strings.Join(w.Header().Values("Vary"), ", "); !strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Accept-Encoding") {
 		t.Fatalf("Vary = %q, want Cookie and Accept-Encoding", vary)
 	}
 
-	// 6. Explicit FreshVM: false is respected even when re.Auth != nil (reuses pooled VM and cache).
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/embed-authed", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "|vm=") || strings.HasSuffix(w.Body.String(), "|vm=1") {
-		t.Fatalf("/embed-authed #1 (expected pooled VM reuse): %d %s", w.Code, w.Body.String())
+	// 6. PocketBase auth overrides the host's requested public pooling and caching.
+	before := siteRef.Renderer().Stats().TotalRenders
+	for i := 0; i < 2; i++ {
+		w = httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/embed-authed", nil))
+		if w.Code != 200 || !strings.HasSuffix(w.Body.String(), "|vm=1") || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("/embed-authed #%d: %d %s %v", i, w.Code, w.Body.String(), w.Header())
+		}
 	}
-	firstEmbedBody := w.Body.String()
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/embed-authed", nil))
-	if w.Code != 200 || w.Body.String() != firstEmbedBody {
-		t.Fatalf("/embed-authed #2 (expected cached response %q): %d %s", firstEmbedBody, w.Code, w.Body.String())
+	if got := siteRef.Renderer().Stats().TotalRenders - before; got != 2 {
+		t.Fatalf("authenticated render count = %d, want 2", got)
 	}
 }
 
@@ -493,7 +498,7 @@ globalThis.__PB_SSR__ = {
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 			siteRef = site
-			return site.ServePage(re, pbssr.FetchOptions{})
+			return site.ServePage(re, pbssr.FetchOptions{Visibility: pbssr.Public})
 		},
 	})
 

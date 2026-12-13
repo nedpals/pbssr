@@ -86,9 +86,26 @@ type HandlerOptions struct {
 }
 
 // FreshOnAuth returns true when the PocketBase request has an authenticated
-// record (re != nil && re.Auth != nil), isolating authenticated renders in a fresh VM.
+// record (re != nil && re.Auth != nil).
+// Deprecated: PocketBase route adapters enforce request privacy automatically.
 func FreshOnAuth(re *core.RequestEvent) bool {
 	return re != nil && re.Auth != nil
+}
+
+// eventFetchOptions carries PocketBase authentication and the host's response
+// headers into buffered rendering. Authentication grants no forwarding rights.
+func eventFetchOptions(re *core.RequestEvent, opts pbssr.FetchOptions) pbssr.FetchOptions {
+	opts.Sensitive = opts.Sensitive || re.Auth != nil
+	if len(opts.HostResponseHeaders) == 0 {
+		opts.HostResponseHeaders = re.Response.Header()
+	} else {
+		headers := opts.HostResponseHeaders.Clone()
+		for key, values := range re.Response.Header() {
+			headers[key] = append(headers[key], values...)
+		}
+		opts.HostResponseHeaders = headers
+	}
+	return opts
 }
 
 // Handler returns a PocketBase route handler that renders requests via renderer.Fetch
@@ -117,6 +134,8 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			var err error
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
+				input := eventFetchOptions(re, fetchOpts)
+				pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
 				return fail(err, false)
 			}
 			if fetchOpts.Origin == "" {
@@ -124,6 +143,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			}
 		}
 
+		fetchOpts = eventFetchOptions(re, fetchOpts)
 		if opts.Stream {
 			tw := &trackingResponseWriter{w: re.Response}
 			if err := renderer.ServeFetch(tw, re.Request, fetchOpts); err != nil {
@@ -135,6 +155,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			return nil
 		}
 
+		decision := pbssr.EvaluateRequestPrivacy(re.Request, fetchOpts)
 		var (
 			res *http.Response
 			err error
@@ -144,6 +165,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 		} else {
 			res, err = renderer.Fetch(re.Request, fetchOpts)
 		}
+		decision.ApplyResponseHeaders(re.Response.Header())
 		if err != nil {
 			return fail(err, false)
 		}

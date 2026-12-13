@@ -10,7 +10,7 @@ Render React, Preact, Vue, or plain JavaScript right inside your Go binary using
 
 Hosting a Vite app from Go or PocketBase usually forces an awkward choice. You either serve an empty `<div id="root"></div>` (bad for search crawlers, link previews, and slow connections), maintain a duplicate HTML/metadata renderer in Go, or deploy a separate Node.js container just to render pages.
 
-`pbssr` keeps the single-binary setup you picked Go for. Your trusted Vite server bundle runs in a bounded pool of Goja VMs inside the Go process. The host explicitly grants which routes SSR can call through an in-process `http.Handler` and which destinations it can call over the network. The built-in outbound transport checks IP addresses when it connects.
+`pbssr` keeps the single-binary setup you picked Go for. Your trusted Vite server bundle runs inside the Go process in a fresh Goja VM per HTTP render by default. The host can opt audited public workloads into a bounded VM pool. The host explicitly grants which routes SSR can call through an in-process `http.Handler` and which destinations it can call over the network. The built-in outbound transport checks IP addresses when it connects.
 
 See the [security model](docs/security-model.md) for current limits and proposed defaults, and [SECURITY.md](SECURITY.md) for reporting status.
 

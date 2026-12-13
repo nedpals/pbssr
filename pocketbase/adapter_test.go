@@ -734,6 +734,9 @@ globalThis.__PB_SSR__ = {
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		e.Router.GET("/cached", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Cache: cache,
+			Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
+				return pbssr.FetchOptions{Visibility: pbssr.Public}, nil
+			},
 		}))
 		return e.Next()
 	})
@@ -783,7 +786,7 @@ globalThis.__PB_SSR__ = {
 	}
 }
 
-func TestPocketBaseFreshVMOnAuth(t *testing.T) {
+func TestPocketBaseHandlerAuthOverridesPublicPooling(t *testing.T) {
 	app, err := tests.NewTestApp()
 	if err != nil {
 		t.Fatalf("NewTestApp: %v", err)
@@ -822,8 +825,8 @@ globalThis.__PB_SSR__ = {
 
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		e.Router.GET("/state", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
-			Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
-				return pbssr.FetchOptions{FreshVM: pbadapter.FreshOnAuth(re)}, nil
+			Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
+				return pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}, nil
 			},
 		})).BindFunc(func(re *core.RequestEvent) error {
 			if re.Request.Header.Get("X-Test-Auth") == "1" {
@@ -846,6 +849,9 @@ globalThis.__PB_SSR__ = {
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /state (authed=%v) status = %d, want 200", authed, rec.Code)
+		}
+		if got := rec.Header().Get("Cache-Control"); authed && got != "private, no-store" {
+			t.Fatalf("authenticated Cache-Control = %q", got)
 		}
 		return rec.Body.String()
 	}

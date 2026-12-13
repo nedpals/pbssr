@@ -25,7 +25,12 @@ import (
 
 func fetchBody(t *testing.T, r *pbssr.Renderer, target string) string {
 	t.Helper()
-	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, target, nil), pbssr.FetchOptions{})
+	return fetchBodyWithOptions(t, r, target, pbssr.FetchOptions{})
+}
+
+func fetchBodyWithOptions(t *testing.T, r *pbssr.Renderer, target string, opts pbssr.FetchOptions) string {
+	t.Helper()
+	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, target, nil), opts)
 	if err != nil {
 		t.Fatalf("Fetch(%q) failed: %v", target, err)
 	}
@@ -110,7 +115,7 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 	defer r.Close()
 
 	for i := 0; i < 4; i++ {
-		body := fetchBody(t, r, fmt.Sprintf("/p%d", i))
+		body := fetchBodyWithOptions(t, r, fmt.Sprintf("/p%d", i), pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
 		wantPrefix := fmt.Sprintf("hello-/p%d|", i)
 		if !strings.HasPrefix(body, wantPrefix) {
 			t.Fatalf("fetch %d body = %q, want prefix %q", i, body, wantPrefix)

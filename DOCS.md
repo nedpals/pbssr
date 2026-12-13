@@ -44,9 +44,9 @@ When a request hits `pbssr.Site` or `pocketbase.RegisterSite`:
 
 1. Static files are served from `fs.Sub(rootFS, "client")`, so `dist/server/` is physically outside the static filesystem and cannot be served publicly.
 2. Page requests (default `GET` and `HEAD` for `/` or unmatched non-file paths) enter the SSR renderer.
-3. The renderer checks out an initialized Goja VM from its bounded channel pool (or creates a single-use VM when `FreshVM` is true) and calls your bundle's Fetch entry: `fetch(request, context) -> Response`.
+3. PBSSR resolves [request privacy](#request-privacy) before adding the page template, checking the shared cache, or running the bundle. It renders in a single-use Goja VM by default.
 4. Any `fetch()` calls made during rendering run concurrently on Go goroutines while Goja stays single-threaded on the render goroutine.
-5. On completion, the VM's timers, storage maps, and stray `globalThis` additions are cleared before the VM returns to the pool. If rendering fails or returns a 5xx response, the site serves `client/index.html` with `Cache-Control: no-store`.
+5. PBSSR discards single-use VMs after each render and cleans up eligible VMs before returning them to the pool. On the default site fallback path, the shell is served with `no-store` and retains `private, no-store` for classified private renders.
 
 Legacy flat builds without `clientDir` remain supported, with `/server`, `/.vite`, and configured bundle/sourcemap paths blocked from static serving.
 
@@ -64,10 +64,6 @@ renderer := pbssr.New(pbssr.Config{
 	},
 })
 defer renderer.Close()
-
-if err := renderer.Warmup(ctx, 2); err != nil {
-	return err
-}
 ```
 
 ### Renderer defaults
@@ -102,7 +98,6 @@ res, err := renderer.Fetch(req, pbssr.FetchOptions{
 	Context:           map[string]any{"template": htmlTemplate},
 	RequestHeaders:    selectedClientHeaders,
 	SubrequestHeaders: forwardAuthHeaders,
-	FreshVM:           isAuthenticated,
 })
 if err != nil {
 	return err
@@ -115,6 +110,42 @@ err = renderer.ServeFetch(w, req, pbssr.FetchOptions{
 	Context: map[string]any{"template": htmlTemplate},
 })
 ```
+
+### Request privacy
+
+| Host options and request signals | VM on execution | Shared response cache |
+| --- | --- | --- |
+| `Auto` (zero value), `Private`, or a mandatory privacy signal | Fresh | Bypass and send `Cache-Control: private, no-store` |
+| `Public` | Fresh | Eligible for buffered GET/HEAD, subject to cache policy |
+| `Public` with `AllowPooledVM: true` | Reuse permitted | Same eligibility as Public |
+| `FreshVM: true` | Fresh | Bypass and execute a render |
+| `BypassCache: true` | Use the otherwise applicable VM choice | Bypass |
+
+The host authorizes access before rendering. Public asserts that the URL,
+body, loader results, and rendered output are public. Set `Sensitive: true`
+when custom authentication identifies a user or when a route handles private
+data such as an invitation URL. PocketBase route adapters also treat a
+resolved `RequestEvent.Auth` as private. Incoming credentials, credentials
+explicitly exposed to JS or selected for subrequests, and restrictive or
+unrecognized host cache directives override Public. Writer-based paths check
+the host's response headers. For buffered calls without a writer, pass them in
+`HostResponseHeaders`. Header checks classify requests. Credential forwarding
+still requires the host's explicit header selection and Fetch permission.
+
+Application `Context` needs `ContextIsPublic: true` with `Visibility: Public`.
+Use `CachePartition` separately to key shared responses by public context
+variants such as locale. Site classifies and partitions its own template when
+it supplies the entire context. The template never classifies application data.
+
+Call `pbssr.EvaluateRequestPrivacy(req, opts)` to inspect effective visibility,
+VM isolation, cache eligibility, and reason codes without running the bundle.
+For writer-based paths, include the host's headers in `opts.HostResponseHeaders`
+when inspecting the decision. A cache hit skips VM execution.
+
+Only set `AllowPooledVM` after auditing the bundle, its dependencies and native
+extensions for retained inputs, URLs and API results. A pooled VM can retain
+module state and mutations even after cleanup. A fresh VM gives the render its
+own JavaScript heap. Go memory, resources and services remain shared.
 
 ### Error sentinels and stats
 
@@ -302,15 +333,15 @@ cache := pbssr.NewResponseCache(renderer, pbssr.CacheConfig{
 })
 defer cache.Close()
 
+opts := pbssr.FetchOptions{Visibility: pbssr.Public} // Only for a host-classified public route.
 res, status, err := cache.FetchWithStatus(req, opts) // HIT, STALE, MISS, COALESCED, BYPASS
 ```
 
 Default cache rules:
 
-- Considers only `GET` and `HEAD` requests without `Cookie`, `Authorization`, `RequestHeaders`, or `SubrequestHeaders`.
+- The request privacy check runs before any key callback. The default key also excludes explicitly selected `RequestHeaders` and `SubrequestHeaders`.
 - Skips storing responses with `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary` headers outside the permitted set (`Accept-Encoding`, `Cookie`, `Authorization`). Callers already waiting on the same render can still receive the response.
-- `FreshVM` and `BypassCache` bypass caching and coalescing. The default key also excludes per-request `Handler` overrides.
-- Requests with non-nil `Context` bypass the cache unless `CachePartition` explicitly names a shared public cache partition (for example `"site-template"` or `"tenant-a:en"`).
+- Both `FreshVM` and `BypassCache` skip lookup, coalescing, storage, and revalidation. Per-request `Handler` overrides bypass the shared cache.
 - `cache.Purge()` invalidates entries and prevents older in-flight renders from writing stale results back.
 
 ## PocketBase integration
@@ -322,7 +353,6 @@ The `pbssr/pocketbase` sub-module integrates `pbssr` without adding PocketBase t
 ```go
 pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 	PublicDir:             "./web/dist", // or PublicFS: embeddedDist
-	Warmup:                2,
 	Cache:                 &pbssr.CacheConfig{TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
 	InvalidateCollections: []string{"routes", "media"},
 	OnReady: func(site *pbadapter.Site) {
@@ -366,11 +396,7 @@ import (
 
 func registerLogin(routes *router.RouterGroup[*core.RequestEvent], site *pbadapter.Site) {
 	routes.GET("/login", site.Handle(func(re *core.RequestEvent, render pbadapter.RenderPage) error {
-		re.Response.Header().Set("Cache-Control", "no-store")
-		return render(pbssr.FetchOptions{
-			BypassCache: true,
-			FreshVM:     pbadapter.FreshOnAuth(re),
-		})
+		return render(pbssr.FetchOptions{Visibility: pbssr.Private})
 	}))
 }
 ```
@@ -379,9 +405,8 @@ func registerLogin(routes *router.RouterGroup[*core.RequestEvent], site *pbadapt
 calling your callback. `render(opts)` uses the same `ServePage` path as the
 catch-all. The site supplies `context.template` and forwards the incoming
 `Content-Type` for body-bearing methods. Set `FreshVM: true` to render in a
-single-use VM. If you add custom `Context` to a public page, set a
-`CachePartition` when the context is shared and the response can be cached
-under the default cache policy.
+single-use VM even when a public response is already cached. Use
+`Handler.Options` to set `Visibility: pbssr.Public` on eligible catch-all pages.
 
 Use `SiteConfig.Page` for policy shared by the site's catch-all pages. For
 policy that should run on both explicit routes and the catch-all, bind
@@ -549,8 +574,8 @@ export default createRequestHandler(async () => ({
 
 Applications often mix rendering modes across routes while sharing one build and service worker:
 
-- **Public SSR:** anonymous `GET`/`HEAD` routes render full HTML and use `ResponseCache` with `CachePartition` when `Context` is shared.
-- **Authenticated SSR:** routes with a user session set `FreshVM: true` and `BypassCache: true` (for example via `pocketbase.FreshOnAuth(re)`) to run each request in a fresh VM and skip PBSSR ResponseCache.
+- **Public SSR** can use `ResponseCache` for host-classified public `GET` and `HEAD` routes.
+- **Authenticated SSR** uses private rendering. Set `Sensitive: true` for application sessions PBSSR cannot identify from the request or PocketBase auth.
 - **Metadata-only (`headOnly`) rendering:** private or interactive routes can pass a flag in `Context` (or handle the route in `entry-server.tsx`) to emit `<title>` and `<meta>` tags with an empty root shell, letting the client mount the full UI.
 - **Client-only SPA shells:** `site.ServeShell` (or `SiteConfig.IsPage` / `SiteConfig.Fallback`) serves `client/index.html` with `Cache-Control: no-store` when SSR is skipped or fails.
 - **Native HTML form actions:** add `"POST"` to `AllowMethods` so non-JS form submissions reach `entry-server.tsx` and return redirects or validation HTML.

@@ -103,14 +103,15 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
 
 ## Pooling, caching, and resource limits
 
-- A pooled VM retains module closures and mutations to existing objects. Cleanup
-  clears storage and timers, requests cancellation of pending work and tries
-  to remove new enumerable globals. It cannot restore the original VM state. Create request state per invocation. `FreshVM`
-  runs a single-use VM and always bypasses ResponseCache and coalescing.
-- Context-bearing requests bypass the default cache unless `CachePartition`
-  explicitly classifies shared inputs. Include tenant, locale, and build variants
-  where relevant. `BypassCache` also overrides a custom cache key. Custom `KeyFunc`
-  implementations otherwise own their request-eligibility and key policy.
+- HTTP renders use fresh VMs by default. `Visibility: Public` can permit a
+  cache hit. Adding `AllowPooledVM: true` permits VM reuse for audited public
+  workloads. A pooled VM retains module closures and mutations to existing
+  objects despite cleanup of new globals, storage, timers, and pending work.
+- Application context needs a separate `ContextIsPublic` assertion and a
+  `CachePartition` to enter the shared cache. Credentials, private host
+  classification, and restrictive host headers take precedence over Public
+  and custom cache keys. `FreshVM` bypasses the cache and forces a fresh render.
+  `BypassCache` keeps the otherwise applicable VM choice.
 - ResponseCache is an application TTL cache, not a full HTTP caching proxy. The
   default rejects cookies, `private`/`no-store`/`no-cache` responses, and any
   `Vary` header outside `Accept-Encoding`, `Cookie`, and `Authorization` (such as

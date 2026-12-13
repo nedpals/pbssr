@@ -348,7 +348,7 @@ func (s *Site) ServeShell(w http.ResponseWriter, status int) error {
 		return err
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	setShellCacheControl(w.Header())
 	w.WriteHeader(status)
 	if status != http.StatusNoContent && status != http.StatusNotModified {
 		_, err := io.WriteString(w, shell)
@@ -357,13 +357,19 @@ func (s *Site) ServeShell(w http.ResponseWriter, status int) error {
 	return nil
 }
 
+func setShellCacheControl(headers http.Header) {
+	if headers.Get("Cache-Control") != privateCacheControl {
+		headers.Set("Cache-Control", "no-store")
+	}
+}
+
 func (s *Site) serveShellForRequest(w http.ResponseWriter, req *http.Request, status int) error {
 	shell, err := s.Shell()
 	if err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	setShellCacheControl(w.Header())
 	w.WriteHeader(status)
 	if (req == nil || req.Method != http.MethodHead) && status != http.StatusNoContent && status != http.StatusNotModified {
 		_, err := io.WriteString(w, shell)
@@ -374,10 +380,15 @@ func (s *Site) serveShellForRequest(w http.ResponseWriter, req *http.Request, st
 
 // Fetch executes an SSR fetch through the site's cache (if enabled) or renderer directly.
 func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, error) {
+	return s.fetch(req, opts, EvaluateRequestPrivacy(req, opts))
+}
+
+func (s *Site) fetch(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
 	if s.cache != nil {
-		return s.cache.Fetch(req, opts)
+		res, _, err := s.cache.fetchWithStatus(req, opts, decision)
+		return res, err
 	}
-	return s.renderer.Fetch(req, opts)
+	return s.renderer.fetch(req, opts, decision)
 }
 
 func (s *Site) isMethodAllowed(method string) bool {
@@ -562,11 +573,13 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 	switch ctx := opts.Context.(type) {
 	case nil:
 		opts.Context = map[string]any{"template": tpl}
+		opts.ContextIsPublic = true
 		if s.cache != nil && opts.CachePartition == "" {
 			opts.CachePartition = "site-template"
 		}
 	case map[string]any:
-		cloned := maps.Clone(ctx)
+		cloned := make(map[string]any, len(ctx)+1)
+		maps.Copy(cloned, ctx)
 		if _, exists := cloned["template"]; !exists {
 			cloned["template"] = tpl
 		}
@@ -631,6 +644,15 @@ func (s *Site) Handle(handle func(w http.ResponseWriter, req *http.Request, rend
 // Streaming writes directly to w. committed reports whether the stream started,
 // so the caller can choose a fallback only while it can still write a response.
 func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts FetchOptions) (res *http.Response, committed bool, err error) {
+	if w == nil && s.cfg.Stream {
+		return nil, false, errors.New("pbssr: streaming requires a non-nil ResponseWriter")
+	}
+	var hostHeaders http.Header
+	if w != nil {
+		hostHeaders = w.Header()
+	}
+	decision := evaluateRequestPrivacy(req, opts, hostHeaders)
+	decision.ApplyResponseHeaders(hostHeaders)
 	opts, err = s.PreparePageOptions(req, opts)
 	if err != nil {
 		return nil, false, err
@@ -638,11 +660,11 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 
 	if s.cfg.Stream {
 		tracked := &responseTracker{ResponseWriter: w}
-		err := s.renderer.ServeFetch(tracked, req, opts)
+		err := s.renderer.serveFetch(tracked, req, opts, decision)
 		return nil, tracked.committed, err
 	}
 
-	res, err = s.Fetch(req, opts)
+	res, err = s.fetch(req, opts, decision)
 	if err != nil {
 		return nil, false, err
 	}
@@ -703,6 +725,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		opts, err = s.cfg.Options(r)
 		if err != nil {
+			evaluateRequestPrivacy(r, opts, w.Header()).ApplyResponseHeaders(w.Header())
 			s.handleError(w, r, err)
 			return
 		}

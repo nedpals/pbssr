@@ -789,7 +789,7 @@ func TestReact19ResponseCacheSingleflight(t *testing.T) {
 			defer wg.Done()
 			<-start
 			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/?topic=singleflight", nil)
-			resp, err := cache.Fetch(req, pbssr.FetchOptions{})
+			resp, err := cache.Fetch(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 			if err != nil {
 				errs <- fmt.Errorf("caller %d fetch: %w", id, err)
 				return
@@ -852,7 +852,7 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 		go func(id int) {
 			defer warmWg.Done()
 			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1/?topic=warm-%d", id), nil)
-			resp, err := r.Fetch(req, pbssr.FetchOptions{Handler: warmHandler})
+			resp, err := r.Fetch(req, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true, Handler: warmHandler})
 			if err != nil {
 				t.Errorf("warm %d failed: %v", id, err)
 				return
@@ -888,7 +888,7 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 			defer wg.Done()
 			for i := range perWorker {
 				req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1/?topic=load-%d-%d", workerID, i), nil)
-				resp, err := r.Fetch(req, pbssr.FetchOptions{})
+				resp, err := r.Fetch(req, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
 				if err != nil {
 					errs <- fmt.Errorf("worker %d iter %d: %w", workerID, i, err)
 					return
@@ -974,7 +974,7 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 	defer cache.Close()
 
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/?topic=bench-cache", nil)
-	resp, err := cache.Fetch(req, pbssr.FetchOptions{})
+	resp, err := cache.Fetch(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 	if err != nil {
 		b.Fatalf("warmup failed: %v", err)
 	}
@@ -983,7 +983,7 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		res, err := cache.Fetch(req, pbssr.FetchOptions{})
+		res, err := cache.Fetch(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 		if err != nil {
 			b.Fatalf("Fetch failed: %v", err)
 		}
@@ -1001,7 +1001,7 @@ func TestVueSSRInPooledVM(t *testing.T) {
 	})})
 	defer renderer.Close()
 	for i := 1; i <= 2; i++ {
-		response, err := renderer.Fetch(httptest.NewRequest("GET", fmt.Sprintf("/vue/%d", i), nil), pbssr.FetchOptions{})
+		response, err := renderer.Fetch(httptest.NewRequest("GET", fmt.Sprintf("/vue/%d", i), nil), pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
 		if err != nil {
 			t.Fatal(err)
 		}

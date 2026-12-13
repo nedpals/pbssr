@@ -70,6 +70,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			var err error
 			input, err = opts.Options(req)
 			if err != nil {
+				evaluateRequestPrivacy(req, input, w.Header()).ApplyResponseHeaders(w.Header())
 				fail(err, false)
 				return
 			}
@@ -77,9 +78,11 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				input.Origin = opts.Origin
 			}
 		}
+		decision := evaluateRequestPrivacy(req, input, w.Header())
+		decision.ApplyResponseHeaders(w.Header())
 		if opts.Stream {
 			tracked := &responseTracker{ResponseWriter: w}
-			if err := renderer.ServeFetch(tracked, req, input); err != nil {
+			if err := renderer.serveFetch(tracked, req, input, decision); err != nil {
 				fail(err, tracked.committed)
 			}
 			return
@@ -87,9 +90,9 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 		var res *http.Response
 		var err error
 		if opts.Cache != nil {
-			res, err = opts.Cache.Fetch(req, input)
+			res, _, err = opts.Cache.fetchWithStatus(req, input, decision)
 		} else {
-			res, err = renderer.Fetch(req, input)
+			res, err = renderer.fetch(req, input, decision)
 		}
 		if err != nil {
 			fail(err, false)
@@ -100,7 +103,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false)
 			return
 		}
-		copyResponseHeaders(w.Header(), res.Header, false)
+		CopyPageHeaders(w.Header(), res.Header)
 		w.WriteHeader(res.StatusCode)
 		if req.Method != http.MethodHead {
 			if _, err := io.Copy(w, res.Body); err != nil {
@@ -113,11 +116,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 // CopyPageHeaders copies an SSR response's headers before committing the page.
 // It preserves Go's Cache-Control and appends Set-Cookie and Vary values.
 func CopyPageHeaders(dst, src http.Header) {
-	copyResponseHeaders(dst, src, true)
-}
-
-func copyResponseHeaders(dst, src http.Header, preserveCacheControl bool) {
-	preserveCacheControl = preserveCacheControl && dst.Get("Cache-Control") != ""
+	preserveCacheControl := dst.Get("Cache-Control") != ""
 	for key, values := range src {
 		if preserveCacheControl && strings.EqualFold(key, "Cache-Control") {
 			continue

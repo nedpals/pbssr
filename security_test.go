@@ -91,13 +91,13 @@ globalThis.__PB_SSR__ = {
 	}
 
 	// Pooled VM (PoolSize=1) must clear globalThis additions, timers, and Web Storage between requests.
-	res, err = r.Fetch(httptest.NewRequest(http.MethodGet, "https://example.com/mutate?secret=pooled-1", nil), pbssr.FetchOptions{})
+	res, err = r.Fetch(httptest.NewRequest(http.MethodGet, "https://example.com/mutate?secret=pooled-1", nil), pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
 	if err != nil {
 		t.Fatalf("pooled mutate failed: %v", err)
 	}
 	_ = readRespBody(t, res)
 
-	res, err = r.Fetch(httptest.NewRequest(http.MethodGet, "https://example.com/inspect", nil), pbssr.FetchOptions{})
+	res, err = r.Fetch(httptest.NewRequest(http.MethodGet, "https://example.com/inspect", nil), pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
 	if err != nil {
 		t.Fatalf("pooled inspect failed: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
 	for _, mode := range []string{"set-cookie", "private", "no-store", "no-cache", "vary-star", "vary-lang"} {
 		t.Run("uncacheable_"+mode, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "https://example.com/?mode="+mode, nil)
-			res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{})
+			res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 			if err != nil {
 				t.Fatalf("first fetch failed: %v", err)
 			}
@@ -143,7 +143,7 @@ func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
 				t.Fatalf("first status = %s, want MISS", status)
 			}
 
-			res, status, err = cache.FetchWithStatus(req, pbssr.FetchOptions{})
+			res, status, err = cache.FetchWithStatus(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 			if err != nil {
 				t.Fatalf("second fetch failed: %v", err)
 			}
@@ -156,7 +156,7 @@ func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
 
 	// Populate shared cache with an anonymous public response.
 	anonReq := httptest.NewRequest(http.MethodGet, "https://example.com/?mode=public", nil)
-	res, status, err := cache.FetchWithStatus(anonReq, pbssr.FetchOptions{})
+	res, status, err := cache.FetchWithStatus(anonReq, pbssr.FetchOptions{Visibility: pbssr.Public})
 	if err != nil || status != pbssr.CacheMiss {
 		t.Fatalf("anon seed: status=%s err=%v", status, err)
 	}
@@ -171,6 +171,7 @@ func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
 		authReq := httptest.NewRequest(http.MethodGet, "https://example.com/?mode=public", nil)
 		authReq.Header.Set(hdr.name, hdr.val)
 		res, status, err := cache.FetchWithStatus(authReq, pbssr.FetchOptions{
+			Visibility:     pbssr.Public,
 			RequestHeaders: http.Header{"X-User": []string{"authed"}},
 		})
 		if err != nil {
@@ -186,7 +187,7 @@ func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
 	}
 
 	// Anonymous request still hits the cached anonymous entry.
-	res, status, err = cache.FetchWithStatus(anonReq, pbssr.FetchOptions{})
+	res, status, err = cache.FetchWithStatus(anonReq, pbssr.FetchOptions{Visibility: pbssr.Public})
 	if err != nil || status != pbssr.CacheHit {
 		t.Fatalf("anon hit: status=%s err=%v", status, err)
 	}
@@ -215,7 +216,8 @@ func TestSecurityCachePartitionSeparation(t *testing.T) {
 
 	// Context without CachePartition must bypass the cache.
 	res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{
-		Context: map[string]string{"tenant": "unpartitioned"},
+		Visibility: pbssr.Public,
+		Context:    map[string]string{"tenant": "unpartitioned"},
 	})
 	if err != nil || status != pbssr.CacheBypass {
 		t.Fatalf("unpartitioned context: status=%s err=%v", status, err)
@@ -225,8 +227,10 @@ func TestSecurityCachePartitionSeparation(t *testing.T) {
 	// Distinct CachePartition values must remain isolated.
 	for _, tenant := range []string{"alpha", "beta"} {
 		opts := pbssr.FetchOptions{
-			Context:        map[string]string{"tenant": tenant},
-			CachePartition: "tenant:" + tenant,
+			Visibility:      pbssr.Public,
+			ContextIsPublic: true,
+			Context:         map[string]string{"tenant": tenant},
+			CachePartition:  "tenant:" + tenant,
 		}
 		res, status, err := cache.FetchWithStatus(req, opts)
 		if err != nil || status != pbssr.CacheMiss {
@@ -276,7 +280,7 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 	defer cache.Close()
 
 	req := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
-	key, ok := pbssr.DefaultCacheKey(req, pbssr.FetchOptions{})
+	key, ok := pbssr.DefaultCacheKey(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 	if !ok {
 		t.Fatal("expected request to be cacheable")
 	}
@@ -288,7 +292,7 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 	}
 	done := make(chan fetchResult, 1)
 	go func() {
-		res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{})
+		res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 		done <- fetchResult{body: readRespBody(t, res), status: status, err: err}
 	}()
 
@@ -304,7 +308,7 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 		t.Fatalf("expected 0 cached entries after in-flight invalidation, got %d", entries)
 	}
 
-	res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{})
+	res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{Visibility: pbssr.Public})
 	if err != nil || status != pbssr.CacheMiss {
 		t.Fatalf("post-invalidation fetch: status=%s err=%v", status, err)
 	}
@@ -735,8 +739,8 @@ func TestSecurityProgressiveEnhancementAndPWAShellSafety(t *testing.T) {
 	if wFallback.Code != http.StatusOK {
 		t.Fatalf("/boom fallback status = %d, want 200", wFallback.Code)
 	}
-	if cc := wFallback.Header().Get("Cache-Control"); cc != "no-store" {
-		t.Fatalf("/boom fallback Cache-Control = %q, want no-store", cc)
+	if cc := wFallback.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("/boom fallback Cache-Control = %q, want private, no-store", cc)
 	}
 }
 
