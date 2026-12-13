@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 const defaultMaxTimerTicks = 4096
 
 type timerEntry struct {
+	id   int64
 	fn   goja.Callable
 	args []goja.Value
 }
@@ -30,22 +32,23 @@ type VM struct {
 	subCtx               context.Context
 	cancelSubs           context.CancelFunc
 	maxTimerTicks        int
+	maxPendingTimers     int
 	exposeWindow         bool
 	disableGlobalCleanup bool
 	logger               func(level string, args ...any)
 
 	activity         *sync.WaitGroup
-	asyncDone        chan func()
-	pendingAsync     int
-	asyncCleanups    []func()
+	workers          chan struct{}
+	maxPendingAsync  int
+	asyncDone        *asyncRun
 	startCallbacks   []func(context.Context) error
 	endCallbacks     []func()
 	resetCallbacks   []func()
 	disposeCallbacks []func()
 	disposed         bool
 	nextTimerID      int64
-	zeroTimers       []int64
-	timers           map[int64]timerEntry
+	zeroTimers       list.List
+	timers           map[int64]*list.Element
 	localStorage     map[string]string
 	sessionStorage   map[string]string
 	baselineGlobals  map[string]struct{}
@@ -63,12 +66,15 @@ func (r *Runtime) newVMState() *VM {
 	return &VM{
 		vm:                   goja.New(),
 		activity:             &r.activity,
+		workers:              r.workers,
+		maxPendingAsync:      cfg.MaxPendingAsync,
 		start:                time.Now(),
 		maxTimerTicks:        maxTicks,
+		maxPendingTimers:     cfg.MaxPendingTimers,
 		exposeWindow:         cfg.ExposeWindow,
 		disableGlobalCleanup: cfg.DisableGlobalCleanup,
 		logger:               cfg.Logger,
-		timers:               make(map[int64]timerEntry),
+		timers:               make(map[int64]*list.Element),
 		localStorage:         make(map[string]string),
 		sessionStorage:       make(map[string]string),
 	}
@@ -160,6 +166,7 @@ func (v *VM) dispose() error {
 		return nil
 	}
 	v.disposed = true
+	v.clearTimers()
 	hooks := v.disposeCallbacks
 	v.startCallbacks, v.endCallbacks, v.resetCallbacks, v.disposeCallbacks = nil, nil, nil, nil
 	return cleanupHooks("dispose", hooks)
@@ -189,33 +196,15 @@ func (v *VM) cleanGlobals() {
 }
 
 func (v *VM) beginRun(ctx context.Context) {
-	if v.cancelSubs != nil {
-		v.cancelSubs()
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	v.activeCtx = ctx
 	v.subCtx, v.cancelSubs = context.WithCancel(ctx)
-	v.pendingAsync = 0
-	v.asyncCleanups = nil
-	v.asyncDone = make(chan func(), 16)
+	v.asyncDone = &asyncRun{pending: make(map[*asyncTask]struct{}), wake: make(chan struct{}, 1)}
 }
 
-// cancelPendingAsync cancels all active async work dispatched during the
-// current run. It is called on error, timeout, or normal exit before reset().
 func (v *VM) cancelPendingAsync() {
-	for _, cleanup := range v.asyncCleanups {
-		cleanup()
-	}
-	v.asyncCleanups = nil
-	if v.cancelSubs != nil {
-		v.cancelSubs()
-		v.cancelSubs = nil
-	}
-	v.subCtx = nil
-	v.pendingAsync = 0
-	v.asyncDone = nil
+	v.cancelSubs()
+	v.asyncDone.close()
+	v.asyncDone, v.subCtx, v.cancelSubs = nil, nil, nil
 }
 
 func (v *VM) run(ctx context.Context, fn func(context.Context, *VM) error) (err error) {
@@ -225,6 +214,7 @@ func (v *VM) run(ctx context.Context, fn func(context.Context, *VM) error) (err 
 			err = fmt.Errorf("pbssr: panic during render: %v", rec)
 		}
 		v.cancelPendingAsync()
+		v.clearTimers()
 		if cleanupErr := cleanupHooks("run end", v.endCallbacks); cleanupErr != nil {
 			err = errors.Join(err, cleanupErr)
 		}
@@ -247,8 +237,6 @@ func (v *VM) reset() error {
 	if err := cleanupHooks("reset", v.resetCallbacks); err != nil {
 		return err
 	}
-	v.zeroTimers = nil
-	clear(v.timers)
 	clear(v.localStorage)
 	clear(v.sessionStorage)
 	v.cleanGlobals()
@@ -257,72 +245,12 @@ func (v *VM) reset() error {
 
 // InRun reports whether the VM is currently inside an active Runtime.Run invocation.
 func (v *VM) InRun() bool {
-	return v.subCtx != nil && v.asyncDone != nil
+	return v.asyncDone != nil
 }
 
-// DispatchAsync runs fn(ctx) on a background goroutine, tracks pendingAsync,
-// registers cancellation cleanup for run exit, and schedules the returned
-// complete callback on asyncDone so Goja is only touched on the VM goroutine.
-// The returned cancel function must be called on the VM goroutine; once called,
-// it immediately cancels the task context, decrements pendingAsync, and suppresses
-// any later completion callback. Panics inside fn are captured and re-thrown on
-// the VM goroutine unless the task was already canceled.
-func (v *VM) DispatchAsync(fn func(ctx context.Context) func()) (cancel func()) {
-	if !v.InRun() {
-		panic("pbssr: DispatchAsync called outside active run")
-	}
-	v.pendingAsync++
-	runCtx := v.subCtx
-	taskCtx, taskCancel := context.WithCancel(runCtx)
-	settled := false
-	finish := func() bool {
-		if settled {
-			return false
-		}
-		settled = true
-		if v.pendingAsync > 0 {
-			v.pendingAsync--
-		}
-		taskCancel()
-		return true
-	}
-	cancel = func() {
-		finish()
-	}
-	v.asyncCleanups = append(v.asyncCleanups, cancel)
-
-	doneCh := v.asyncDone
-	runDone := runCtx.Done()
-
-	v.activity.Go(func() {
-		var complete func()
-		var panicked any
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					panicked = r
-				}
-			}()
-			complete = fn(taskCtx)
-		}()
-		wrapped := func() {
-			if !finish() {
-				return
-			}
-			if panicked != nil {
-				panic(panicked)
-			}
-			if complete != nil {
-				complete()
-			}
-		}
-		select {
-		case doneCh <- wrapped:
-		case <-runDone:
-		}
-	})
-
-	return cancel
+func (v *VM) clearTimers() {
+	v.zeroTimers.Init()
+	clear(v.timers)
 }
 
 // DrainZeroTimers drains queued zero-delay timers (setTimeout(..., 0),
@@ -333,7 +261,7 @@ func (v *VM) DrainZeroTimers(settled func() bool) error {
 	if limit <= 0 {
 		limit = defaultMaxTimerTicks
 	}
-	for runs := 0; len(v.zeroTimers) > 0 && runs < limit; runs++ {
+	for runs := 0; v.zeroTimers.Len() > 0 && runs < limit; runs++ {
 		if settled != nil && settled() {
 			return nil
 		}
@@ -342,13 +270,8 @@ func (v *VM) DrainZeroTimers(settled func() bool) error {
 				return err
 			}
 		}
-		id := v.zeroTimers[0]
-		v.zeroTimers = v.zeroTimers[1:]
-		entry, ok := v.timers[id]
-		if !ok {
-			continue
-		}
-		delete(v.timers, id)
+		entry := v.zeroTimers.Remove(v.zeroTimers.Front()).(timerEntry)
+		delete(v.timers, entry.id)
 		if _, err := entry.fn(goja.Undefined(), entry.args...); err != nil {
 			return err
 		}
@@ -394,7 +317,7 @@ func (v *VM) Await(val goja.Value) (goja.Value, error) {
 					return nil, err
 				}
 			}
-			if len(v.zeroTimers) > 0 {
+			if v.zeroTimers.Len() > 0 {
 				if err := v.DrainZeroTimers(func() bool {
 					return promise.State() != goja.PromiseStatePending
 				}); err != nil {
@@ -404,16 +327,9 @@ func (v *VM) Await(val goja.Value) (goja.Value, error) {
 					break
 				}
 			}
-			if v.pendingAsync > 0 && v.asyncDone != nil {
-				var done <-chan struct{}
-				if v.activeCtx != nil {
-					done = v.activeCtx.Done()
-				}
-				select {
-				case complete := <-v.asyncDone:
-					complete()
-				case <-done:
-					return nil, v.activeCtx.Err()
+			if v.asyncDone != nil && len(v.asyncDone.pending) > 0 {
+				if err := v.asyncDone.completeNext(v.activeCtx); err != nil {
+					return nil, err
 				}
 				continue
 			}

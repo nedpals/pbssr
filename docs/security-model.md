@@ -96,6 +96,8 @@ The linked tests are starting points. Before release, test each policy on its ow
 
 Only the goroutine that owns a VM may access it. Work from a previous call or bundle revision must never run in a later call or after shutdown. Check partial initialization, cancellation, retirement and close. Use barriers and the race detector in [runtime tests](../runtime/runtime_test.go) to cover callbacks that arrive late, including during reload and shutdown. Describe reuse and cancellation in [architecture](../ARCHITECTURE.md).
 
+[Async admission](../ARCHITECTURE.md#async-extensions) bounds unsettled tasks per run and workers per runtime. Workers retain capacity until exit, including after cancellation or reload. Only the current owner can take a completion from its run queue. Run exit cancels tasks and drops callbacks before cleanup hooks. See the [worker tests](../runtime/async_test.go), [timer tests](../runtime/timers_test.go), [Fetch integration tests](../renderer_test.go) and [configured limits](../COMPATIBILITY.md#pooling-caching-and-resource-limits). Aggregate I/O budgets remain separate work under #127.
+
 ### Request privacy (#124, #129, #138, #139)
 
 Test every row of the VM and cache table, including the reasons for each decision. Cover host headers, sensitive URLs, custom authentication and application context before PBSSR adds a template. In [security tests](../security_test.go) and the Place App and WebDavao middleware, send concurrent requests from two users and an anonymous visitor. Check that direct, Site, streaming and PocketBase calls make the same choices. Publish the defaults in the [usage docs](../DOCS.md).

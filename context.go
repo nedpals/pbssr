@@ -95,6 +95,13 @@ type Config struct {
 	// MaxResponseBodyBytes limits response body bytes returned from Fetch()/ServeFetch().
 	// Zero defaults to 8 MiB; negative is unlimited.
 	MaxResponseBodyBytes int64
+	// MaxPendingAsync bounds unsettled tasks per run. Nonpositive defaults to 32.
+	MaxPendingAsync int
+	// MaxAsyncWorkers bounds workers across this runtime, including canceled
+	// work until it exits. Nonpositive defaults to 256.
+	MaxAsyncWorkers int
+	// MaxPendingTimers bounds queued zero-delay timers. Nonpositive defaults to 4096.
+	MaxPendingTimers int
 	// MaxTimerTicks limits zero-delay timer ticks drained while awaiting a render promise.
 	// Zero defaults to 4096.
 	MaxTimerTicks int

@@ -124,6 +124,18 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   the configured grace window; a non-cacheable refresh removes the old entry.
 - `PoolSize` bounds idle retention. Set `MaxConcurrent` to bound active VM creation.
   `MaxIdleTime` evicts on later acquisition, not through a background reaper.
+- On both `runtime.Config` and renderer `Config`, nonpositive values select
+  the defaults for these three limits. They apply to Fetch and extensions.
+  - `MaxPendingAsync` defaults to 32 unsettled tasks per run, including queued
+    completions. Canceling a task frees its pending slot immediately.
+  - `MaxAsyncWorkers` defaults to 256 workers per runtime. Canceled workers
+    occupy slots until they return. [Dispatch](ARCHITECTURE.md#async-extensions)
+    refuses excess work immediately. Fetch rejects its promise.
+  - `MaxPendingTimers` defaults to 4096 queued zero-delay timers per VM.
+    Overflow throws a JS TypeError. Clearing a timer frees its slot. Bundle
+    initialization timers can run during the first request. Run exit drops
+    remaining callbacks before cleanup hooks. `MaxTimerTicks` still controls
+    how many callbacks one drain can execute.
 - `RenderTimeout` sets a deadline. Native code must honor cancellation. HTTP request-body reads
   happen before that timer; configure HTTP server read deadlines too. Buffered
   response size checks happen after JS body collection, so they are not heap quotas.

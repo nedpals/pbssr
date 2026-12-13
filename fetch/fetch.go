@@ -230,7 +230,7 @@ func (m *Module) dispatchFetchSubrequest(
 	// Abort listeners and promise settlement only touch Goja on the VM goroutine.
 	settled := false
 	detach := func() {}
-	cancel := v.DispatchAsync(func(subCtx context.Context) func() {
+	cancel, err := v.TryDispatchAsync(func(subCtx context.Context) func() {
 		res := executeSubrequest(subCtx, params)
 		return func() {
 			if settled {
@@ -241,12 +241,22 @@ func (m *Module) dispatchFetchSubrequest(
 			settleFetchPromise(vm, sigObj, res, resolve, reject)
 		}
 	})
+	if err != nil {
+		return "fetch: " + err.Error()
+	}
 
 	if sigObj != nil {
+		// A custom signal may retain its listener across pooled runs.
+		runDone := v.SubContext().Done()
 		detached := false
 		listener := vm.ToValue(func(goja.FunctionCall) goja.Value {
 			if settled {
 				return goja.Undefined()
+			}
+			select {
+			case <-runDone:
+				return goja.Undefined()
+			default:
 			}
 			settled = true
 			cancel()

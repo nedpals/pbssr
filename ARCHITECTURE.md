@@ -39,11 +39,42 @@ A VM has one owner at a time. Register hooks in `Module.InitVM` and keep state s
 
 1. PBSSR installs core APIs, runs modules in order, calls `OnInitVM`, evaluates the bundle, snapshots globals and resolves the entry. Register `OnDispose` as soon as you acquire each resource. Even a failure partway through a module runs the disposers registered so far. Warmup stops after initialization and attempts to pool the VM.
 2. Each run installs its context and task queue, then calls `OnRunStart(ctx)` hooks in registration order. The first error or panic skips the remaining starts and the run callback.
-3. Once the run context is installed, every exit cancels pending tasks and the subcontext, then calls **all** `OnRunEnd` hooks in reverse registration order. End hooks must tolerate a skipped or incomplete start. The run context remains available through end and reset. Async dispatch is closed during cleanup.
-4. On successful pooled runs still eligible for reuse, `OnReset` hooks run in reverse registration order before PBSSR clears timers, storage and stray globals. A full pool, reload or close can still prevent return after reset.
+3. Once the run context is installed, every exit cancels pending tasks and the subcontext, drops queued results and timers, then calls **all** `OnRunEnd` hooks in reverse registration order. End hooks must tolerate a skipped or incomplete start. The run context remains available through end and reset. Async dispatch is closed during cleanup.
+4. On successful pooled runs still eligible for reuse, `OnReset` hooks run in reverse registration order before PBSSR clears storage and stray globals. A full pool, reload or close can still prevent return after reset.
 5. Discarding a VM runs `OnDispose` hooks once in reverse registration order. This includes failed initialization, fresh runs, errors, timeouts, recycling, idle eviction and retirement. A successful reload detaches the old idle pool. Active owners finish on their original bundle and dispose their VMs on return. A compile failure leaves the previous pool in place.
 
 PBSSR converts initialization, run and hook panics to errors. After a cleanup panic PBSSR runs the remaining hooks in that phase and discards the VM. The owning operation reports errors, including disposal failures. Cancellation takes precedence over execution errors. `Shutdown` reports panics from idle disposal initiated by `Close`.
+
+### Async extensions
+
+Use `VM.TryDispatchAsync` on the VM owner. Copy input into Go values first, including any slices backed by JS buffers. The worker must honor its context, close resources such as response bodies itself and leave all VM access to the returned completion. A worker can outlive both the request and the VM. A completion can be discarded, so cleanup that must happen belongs in the worker.
+
+```go
+promise, resolve, reject := v.Goja().NewPromise()
+cancel, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+    value, err := store.Get(ctx, key)
+    return func() {
+        if err != nil {
+            _ = reject(v.Goja().NewGoError(err))
+            return
+        }
+        _ = resolve(value)
+    }
+})
+if err != nil {
+    _ = reject(v.Goja().NewGoError(err))
+} else {
+    // Optional. Register only with a signal delivered on the owner.
+    registerCancel(cancel)
+}
+return v.Goja().ToValue(promise)
+```
+
+Admission never waits. Refusal returns a nil cancel function and `ErrNoActiveRun`, the run context error, `ErrPendingAsyncLimit` or `ErrAsyncWorkerLimit`. The original `DispatchAsync` panics on refusal, which normally fails the run. Fetch uses `TryDispatchAsync` and rejects the promise so callers can handle saturation.
+
+Each run owns a distinct queue. Its identity tags workers and cancel handles with their generation. Only the owner settles tasks, either by canceling or by taking a result in `Await`. Settlement releases the pending slot before invoking any completion. A live worker panic reaches the owner through the same queue. Calling cancel twice is safe. Cancel suppresses a queued completion but leaves promise rejection to the binding. Detach signal listeners at run end and ignore retained listeners once the captured `SubContext().Done()` closes.
+
+The [limits](COMPATIBILITY.md#pooling-caching-and-resource-limits) count a worker until it exits, even across cancellation, VM disposal or bundle reload. [Async tests](runtime/async_test.go) hold workers across those boundaries and exercise concurrent admission.
 
 ### Closing a runtime
 

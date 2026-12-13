@@ -80,6 +80,13 @@ type Config struct {
 	// MaxIdleTime discards idle pooled VMs that have sat unused longer than this duration.
 	// Zero defaults to 5m; negative disables idle eviction.
 	MaxIdleTime time.Duration
+	// MaxPendingAsync bounds unsettled tasks per run. Nonpositive defaults to 32.
+	MaxPendingAsync int
+	// MaxAsyncWorkers bounds workers across this runtime, including canceled
+	// work until it exits. Nonpositive defaults to 256.
+	MaxAsyncWorkers int
+	// MaxPendingTimers bounds queued zero-delay timers. Nonpositive defaults to 4096.
+	MaxPendingTimers int
 	// MaxTimerTicks limits zero-delay timer ticks drained while awaiting a promise.
 	// Zero defaults to 4096.
 	MaxTimerTicks int
@@ -131,8 +138,9 @@ type bundleState struct {
 // Runtime compiles a JS bundle once and pools initialized Goja VMs across runs.
 // It automatically reloads the bundle if the file's modification time or size changes.
 type Runtime struct {
-	cfg   Config
-	slots chan struct{}
+	cfg     Config
+	slots   chan struct{}
+	workers chan struct{}
 
 	closing      chan struct{}
 	drained      chan struct{}
@@ -182,6 +190,15 @@ func New(cfg Config) *Runtime {
 			cfg.PoolSize = max(2, goruntime.GOMAXPROCS(0))
 		}
 	}
+	if cfg.MaxPendingAsync <= 0 {
+		cfg.MaxPendingAsync = 32
+	}
+	if cfg.MaxAsyncWorkers <= 0 {
+		cfg.MaxAsyncWorkers = 256
+	}
+	if cfg.MaxPendingTimers <= 0 {
+		cfg.MaxPendingTimers = 4096
+	}
 	if cfg.MaxRendersPerVM == 0 {
 		cfg.MaxRendersPerVM = defaultMaxRendersPerVM
 	}
@@ -195,6 +212,7 @@ func New(cfg Config) *Runtime {
 	r := &Runtime{
 		cfg: cfg, closing: make(chan struct{}), drained: make(chan struct{}),
 		abort: abort, cancelActive: cancel,
+		workers: make(chan struct{}, cfg.MaxAsyncWorkers),
 	}
 	if cfg.MaxConcurrent > 0 {
 		r.slots = make(chan struct{}, cfg.MaxConcurrent)
