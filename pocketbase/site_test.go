@@ -62,7 +62,7 @@ func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
 		return e.Next()
 	})
 	dir := writeSite(t)
-	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}})
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")}, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}})
 	mux := buildTestMux(t, app)
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -159,7 +159,7 @@ func TestSiteDevelopmentReloadsTemplateAndBundleWithoutCaching(t *testing.T) {
 	defer app.Cleanup()
 	seedPostsCollection(t, app)
 	dir := writeSite(t)
-	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Cache: &pbssr.CacheConfig{}})
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")}, Cache: &pbssr.CacheConfig{}})
 	mux := buildTestMux(t, app)
 	fetch := func() string {
 		w := httptest.NewRecorder()
@@ -583,7 +583,7 @@ func TestSiteAllowMethods(t *testing.T) {
 		defer app.Cleanup()
 
 		pbadapter.RegisterSite(app, pbadapter.SiteConfig{
-			PublicDir:    writeSite(t),
+			PublicDir: writeSite(t), Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")},
 			AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
 		})
 		mux := buildTestMux(t, app)
@@ -706,11 +706,11 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 	defer app.Cleanup()
 
 	files := fstest.MapFS{
-		"client/index.html":          {Data: []byte("<html><body>SPLIT_SHELL<!--ssr--></body></html>")},
-		"client/assets/app.js":       {Data: []byte("console.log('split-pb')")},
-		"server/secret.txt":          {Data: []byte("secret")},
-		"server/entry-server.cjs":    {Data: []byte(`globalThis.__SPLIT_PB__={fetch(req,ctx){return new Response(ctx.template.replace('<!--ssr-->','SSR:'+new URL(req.url).pathname),{headers:{'content-type':'text/html'}})}};`)},
-		pbssr.BuildManifestPath:      {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
+		"client/index.html":       {Data: []byte("<html><body>SPLIT_SHELL<!--ssr--></body></html>")},
+		"client/assets/app.js":    {Data: []byte("console.log('split-pb')")},
+		"server/secret.txt":       {Data: []byte("secret")},
+		"server/entry-server.cjs": {Data: []byte(`globalThis.__SPLIT_PB__={fetch(req,ctx){return new Response(ctx.template.replace('<!--ssr-->','SSR:'+new URL(req.url).pathname),{headers:{'content-type':'text/html'}})}};`)},
+		pbssr.BuildManifestPath:   {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
 	}
 
 	var readySite *pbadapter.Site
@@ -738,11 +738,11 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 		body string
 		cc   string
 	}{
-		"/":                   {200, "SPLIT_SHELLSSR:/", ""},
-		"/index.html":         {200, "SPLIT_SHELL", "no-cache"},
-		"/assets/app.js":      {200, "console.log('split-pb')", "public, max-age=31536000, immutable"},
-		"/server/secret.txt":  {404, "", ""},
-		"/client/index.html":  {404, "", ""},
+		"/":                        {200, "SPLIT_SHELLSSR:/", ""},
+		"/index.html":              {200, "SPLIT_SHELL", "no-cache"},
+		"/assets/app.js":           {200, "console.log('split-pb')", "public, max-age=31536000, immutable"},
+		"/server/secret.txt":       {404, "", ""},
+		"/client/index.html":       {404, "", ""},
 		"/server/entry-server.cjs": {404, "", ""},
 	} {
 		w := httptest.NewRecorder()
@@ -852,7 +852,8 @@ func TestSiteStreamingAndPrecedence(t *testing.T) {
 		PublicFS: files,
 		Origin:   "https://site-origin.example",
 		Renderer: pbssr.Config{
-			Handler: customHandler,
+			AllowFetch: allowFixtureRoutes("GET /api/custom"),
+			Handler:    customHandler,
 		},
 		Handler: pbadapter.HandlerOptions{
 			Origin: "https://handler-origin.example",

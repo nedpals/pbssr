@@ -33,6 +33,7 @@ func TestMountedSitesOwnTheirRoutesAndBuilds(t *testing.T) {
 	register := func(name, mount string) {
 		pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 			MountPath: mount,
+			Renderer:  pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/shared-test", "GET /console/login")},
 			PublicFS: fstest.MapFS{
 				"index.html":    {Data: []byte("<html>" + name + "-shell</html>")},
 				"assets/app.js": {Data: []byte(name + "-asset")},

@@ -58,7 +58,10 @@ Create a reusable renderer with `pbssr.New(pbssr.Config{...})`:
 renderer := pbssr.New(pbssr.Config{
 	BuildDir:    "dist",        // or BundlePath, BundleFS, or BundleBytes
 	FixedBundle: true,          // false in dev to reload when mtime/size changes
-	Handler:     apiMux,        // same-origin in-process fetch() target
+	Handler:     apiMux,
+	AllowFetch: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && r.URL.Path == "/api/posts"
+	},
 })
 defer renderer.Close()
 
@@ -82,7 +85,9 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | `MaxFetchResponseBytes` | `8 MiB` | Max buffered bytes per subrequest response |
 | `MaxRequestBodyBytes` | `1 MiB` | Max buffered incoming HTTP body for `Fetch`/`ServeFetch` |
 | `MaxResponseBodyBytes` | `8 MiB` | Max SSR response body size |
-| `AllowJSCredentials` | `false` | Rejects JS-supplied `Cookie` and `Authorization` on same-origin subrequests |
+| `AllowFetch` | `nil` | Denies in-process subrequests until the host grants specific routes and methods |
+| `AllowOutboundFetch` | `nil` | Denies outbound subrequests until the host grants specific destinations |
+| `AllowJSCredentials` | `false` | Rejects JS-supplied `Cookie`, `Cookie2`, and `Authorization` on in-process subrequests |
 | `ExposeWindow` | `false` | Keeps `typeof window === 'undefined'` so libraries detect SSR properly |
 
 ### Executing renders
@@ -123,48 +128,31 @@ Call `renderer.Stats()` to inspect `ActiveRenders`, `IdleVMs`, `TotalRenders`, `
 
 ## fetch() routing, outbound transport, and security
 
-`pbssr` automatically decides how to execute each `fetch()` call made inside JavaScript:
+Both in-process and outbound Fetch start denied. Set `AllowFetch` to grant specific routes and methods on the configured origin. PBSSR also recognizes the in-memory `http://127.0.0.1` origin used when a bundle initializes before a request. Both origins require a route grant and a handler. `Config.Handler` or the per-render `FetchOptions.Handler` should run the usual authentication, authorization, tenant and CSRF middleware. PBSSR's route adapters use `pbssr.IsSubrequest(r)` to stop recursive SSR. Custom page handlers that call the renderer directly should check this marker before rendering and make authentication decisions through their usual middleware.
 
-1. Same-origin and relative URLs (`/api/posts` or `https://example.com/api/posts`) dispatch in-process to `Config.Handler` (or `FetchOptions.Handler`). `pbssr.IsSubrequest(r)` returns `true` on these requests so route adapters block recursive SSR loops.
-2. Cross-origin `http://` and `https://` URLs (`https://api.stripe.com/...`) dispatch through `Config.Transport` (`http.RoundTripper`).
-
-### Default outbound address filtering
-
-When `Config.Transport` is `nil`, `pbssr` uses a shared default `*http.Transport` (cloned from `http.DefaultTransport`) whose `net.Dialer.Control` hook checks the direct dial address and rejects:
-
-- loopback (`127.0.0.0/8`, `::1`)
-- private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`)
-- link-local and cloud metadata (`169.254.0.0/16`, `fe80::/10`)
-- multicast, interface-local, unspecified, and IPv4-mapped IPv6 equivalents
-
-Outbound Fetch is on by default. If Go uses a proxy, the address check may apply only to the proxy. If you supply a custom transport, you control which addresses it checks. Restrict where the host can connect.
-
-### Customizing or disabling outbound fetch
+Use `AllowOutboundFetch` to grant specific HTTP(S) destinations. `DisableOutboundFetch` takes precedence over the callback. The built-in transport resolves addresses when opening a connection, rejects special-use addresses including IPv4-mapped equivalents, and connects only to checked IPs. It rejects a DNS result set containing both eligible and blocked addresses. It connects directly, ignores environment proxies and mutable Go default transport hooks, and uses standard TLS certificate verification for the URL hostname. PBSSR rejects URL user information and adds no credentials or cookie jar to network requests.
 
 ```go
 renderer := pbssr.New(pbssr.Config{
 	Handler: apiMux,
-
-	// Option A: lock down to same-origin only
-	DisableOutboundFetch: true,
-
-	// Option B: allowlist specific external hosts
-	AllowOutboundFetch: func(r *http.Request) bool {
-		return r.URL.Scheme == "https" && r.URL.Host == "api.cms.example"
+	AllowFetch: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && r.URL.Path == "/api/posts"
 	},
-
-	// Option C: supply a custom http.RoundTripper (e.g. otelhttp, custom TLS, or tests)
-	Transport: customRoundTripper,
+	AllowOutboundFetch: func(r *http.Request) bool {
+		return r.Method == http.MethodGet &&
+			r.URL.Scheme == "https" && r.URL.Host == "api.cms.example" && r.URL.Path == "/posts"
+	},
 })
 ```
 
-### Current Fetch behavior
+Treat `Config.Transport` as trusted Go code. PBSSR still checks permission before calling its `RoundTrip`. A custom transport controls network resolution, proxy behavior, TLS and credentials, so the host is responsible for equivalent connection-level protections and for keeping each `RoundTrip` to one hop.
 
-- Use `FetchOptions.RequestHeaders` to select headers for JS. Site also supplies Content-Type for body-bearing methods.
-- PBSSR adds `FetchOptions.SubrequestHeaders` (such as an auth cookie) only to in-process `Handler` calls.
-- `AllowFetch` applies to same-origin requests; `AllowOutboundFetch` applies to cross-origin requests.
-- `pbssr` follows up to 5 redirects, honoring `redirect: 'follow' | 'manual' | 'error'`. It checks each destination and removes JS-supplied `Authorization` and `Cookie` headers when the origin changes. The host chooses headers for in-process calls separately.
+- The policies see the resolved HTTP(S) URL with a lowercase hostname, default ports removed, and fragments removed. Use ASCII DNS names (including Punycode for international names) or IP literals. A trailing DNS dot is significant for origin matching. PBSSR rejects ambiguous authorities, escaped path separators, and ambiguous path segments before dispatch.
+- Use `FetchOptions.RequestHeaders` to select the headers visible to JS. PBSSR supplies `SubrequestHeaders` only to in-process handlers and gives those host-selected values precedence over JS headers. `AllowJSCredentials` is a separate, trusted option for bundles intentionally allowed to supply in-process credentials.
+- PBSSR checks the method and destination on each followed redirect, up to five redirects. Changing origin discards host-selected headers, context values, and JS headers other than metadata needed to describe a retained body. A redirect back cannot restore them. Cancellation and deadlines continue to apply. Check where redirects may send request bodies in your destination and route policies.
 - `MaxFetchResponseBytes`, `MaxFetchCount`, `RenderTimeout`, and JS `AbortSignal` apply to both same-origin and outbound requests.
+
+Permissions and redirect behavior are exercised through Goja with fake handlers and transports. The transport tests use simulated DNS answers and verify direct dialing, special-use filtering, and isolation from ambient proxy, dial and TLS settings. Renderer and PocketBase tests cover recursion and the configured origin.
 
 ## Web Platform, Streams, and optional Node APIs
 
@@ -195,7 +183,9 @@ renderer := pbssr.New(pbssr.Config{
 })
 ```
 
-`nodejs.Init` shares one mutex-safe `require.Registry` across pooled VMs, enables global `Buffer` plus `require("buffer")`, `require("util")`, and `require("url")` (including `node:` prefixes), and by default blocks file loading and limits which environment values JS can read. Supply only registries, loaders and filesystems you trust.
+`nodejs.Init` shares a `require.Registry` across pooled VMs. The registry PBSSR constructs blocks file loading by default and binds `require("process")` and `require("node:process")` to the renderer's limited environment. A supplied `Options.Registry` controls its own modules and loaders, bypassing those PBSSR defaults. For example, a plain Goja Node registry can load disk modules, and a registered Node process module can expose host environment variables. `Options.Env` adds values to the renderer's global `process.env`. It does not restrict what a supplied registry exposes.
+
+Treat custom registries, source loaders, native modules, and `fs.FS` implementations as trusted capabilities. Provide only the files intended for module loading. With `os.DirFS`, the host must also control symlinks because the filesystem follows them.
 
 ## Hosting sites with net/http
 
@@ -207,7 +197,10 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 	Dev:          devMode,
 	Origin:       "https://example.com",
 	Warmup:       2,
-	Handler:      apiMux, // same-origin fetch() target when Renderer.Handler is nil
+	Handler:      apiMux,
+	Renderer: pbssr.Config{AllowFetch: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && r.URL.Path == "/api/posts"
+	}},
 	Stream:       false,  // set true to stream ReadableStream chunks (bypasses Cache)
 	Cache:        &pbssr.CacheConfig{TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
 	AllowMethods: []string{"GET", "HEAD"}, // add "POST" for native HTML form actions
@@ -220,7 +213,7 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
-`SiteConfig.Handler` sets the in-process `fetch()` target; if `Renderer.Handler` is also set, `Renderer.Handler` takes precedence. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. If a streamed render fails before headers are sent, `Site` runs `Fallback` (or `ServeShell`); once the stream commits, `Site` reports the error through `OnError` because the partial response cannot be replaced. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
+`SiteConfig.Handler` sets the in-process `fetch()` target and `Renderer.Handler` takes precedence when supplied. Grant routes through `Renderer.AllowFetch`. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. If a streamed render fails before headers are sent, `Site` runs `Fallback` (or `ServeShell`); once the stream commits, `Site` reports the error through `OnError` because the partial response cannot be replaced. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
 
 `Site` exposes `ServeHTTP`, `Handle`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
 
@@ -336,7 +329,7 @@ The catch-all handles `GET` and `HEAD` pages by default. Set `AllowMethods` to a
 another method to the catch-all. Explicit routes use the method you register
 with PocketBase. The default page handler takes its origin from PocketBase's
 Application URL unless you supply one, and uses a fresh VM for authenticated
-requests. JS warnings and errors go to `app.Logger()`.
+requests. JS warnings and errors go to `app.Logger()`. Grant explicit API routes through `SiteConfig.Renderer.AllowFetch` for in-process requests through the PocketBase router.
 
 Register API routes before `RegisterSite`. If an existing route already owns
 the root `GET` or methodless catch-all, PBSSR logs a warning and skips the root
@@ -504,7 +497,7 @@ Because `vite dev` runs your server entry in Node while production runs the comp
 | Node built-ins | Full Node standard library | Disabled by default; `Buffer`, `util`, and `url` require `pbssr/nodejs` |
 | Timers | Real wall-clock `setTimeout` and `setInterval` | Microtasks and `delay <= 0` drain; `delay > 0` timers are ignored |
 | `Intl` / CLDR | Full ICU data from Node | Go-backed `Intl` with common locales and English month/weekday fallback |
-| `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | In-process `http.Handler` for same-origin; the default transport checks IP addresses when it connects |
+| `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | Explicit route and handler for in-process Fetch. Outbound Fetch requires a destination grant and the built-in transport checks IP addresses when it connects |
 | Error behavior | Logs error and falls back to the SPA shell | `Fallback` / `ServeShell` (with `X-PBSSR-Fallback: 1` when `Dev: true`), plus `OnError` hook |
 
 Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020 bundle in real Goja rather than relying on `vite dev` alone. See [Checking bundles and deploying](#checking-bundles-and-deploying).
@@ -593,7 +586,7 @@ go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health 
 - Render duration and response byte count on success (`PASS: Goja rendered HTTP 200 (... bytes, ...ms)`).
 - Stage-labeled failures (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) so CI logs pinpoint where a check failed.
 - Console `error` and `warn` messages forwarded to stderr as `[console.error]` and `[console.warn]`.
-- Optional `-fixture <path>` JSON mapping of URL paths (exact request URI or path) to `{ "status", "headers", "body" }` responses for in-process `fetch()` subrequests, with outbound fetch disabled when a fixture file is active.
+- Optional `-fixture <path>` JSON mapping of URL paths (exact request URI or path) to `{ "status", "headers", "body" }` responses for permitted in-process `GET` and `HEAD` subrequests. The CLI denies outbound Fetch.
 
 To ship a single static binary with zero runtime files on disk, embed `dist/` in Go:
 

@@ -62,7 +62,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`),
-		Handler:  mux,
+		AllowFetch: allowFixtureRoutes("GET /api/item"), Handler: mux,
 		PoolSize: 4,
 	})
 	defer r.Close()
@@ -207,7 +207,7 @@ globalThis.__PB_SSR__ = {
     return new Response(items.map(i => i.v).join(','), { status: 200 });
   }
 };`),
-		Handler:  mux,
+		AllowFetch: allowFixtureRoutes("GET /api/a", "GET /api/b", "GET /api/c"), Handler: mux,
 		PoolSize: 4,
 	})
 	defer r.Close()

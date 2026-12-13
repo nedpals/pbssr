@@ -86,7 +86,7 @@ func TestSameOriginFetchAndRequestScope(t *testing.T) {
 				};
 			}
 		};
-	`, fetch.Config{Handler: defaultHandler})
+	`, fetch.Config{AllowFetch: allowFixtureRoutes("GET /api/hello"), Handler: defaultHandler})
 
 	// 1. Default location (no RequestScope)
 	type result struct {
@@ -201,7 +201,7 @@ func TestAllowFetchAndCredentialsAndLimits(t *testing.T) {
 	})
 
 	t.Run("AllowJSCredentials false vs true", func(t *testing.T) {
-		rtBlocked := newTestRuntime(t, js, fetch.Config{Handler: handler})
+		rtBlocked := newTestRuntime(t, js, fetch.Config{Handler: handler, AllowFetch: allowFixtureRoutes("GET /ok")})
 		if _, err := runtime.Call[string](rtBlocked, context.Background(), "fetchURL", "/ok", map[string]any{
 			"headers": map[string]string{"Cookie": "a=1"},
 		}); err == nil || !strings.Contains(err.Error(), "credentials") {
@@ -214,7 +214,7 @@ func TestAllowFetchAndCredentialsAndLimits(t *testing.T) {
 		}
 
 		rtAllowed := newTestRuntime(t, js, fetch.Config{
-			Handler:            handler,
+			Handler: handler, AllowFetch: allowFixtureRoutes("GET /ok"),
 			AllowJSCredentials: true,
 		})
 		got, err := runtime.Call[string](rtAllowed, context.Background(), "fetchURL", "/ok", map[string]any{
@@ -227,7 +227,7 @@ func TestAllowFetchAndCredentialsAndLimits(t *testing.T) {
 
 	t.Run("MaxFetchCount resets across pooled VM reuse", func(t *testing.T) {
 		rt := newTestRuntime(t, js, fetch.Config{
-			Handler:       handler,
+			Handler: handler, AllowFetch: allowFixtureRoutes("GET /ok"),
 			MaxFetchCount: 2,
 		}, runtime.Config{
 			PoolSize:      1,
@@ -254,7 +254,7 @@ func TestAllowFetchAndCredentialsAndLimits(t *testing.T) {
 			_, _ = w.Write([]byte("1234567890"))
 		})
 		rt := newTestRuntime(t, js, fetch.Config{
-			Handler:               bigHandler,
+			Handler: bigHandler, AllowFetch: allowFixtureRoutes("GET /big"),
 			MaxFetchResponseBytes: 5,
 		})
 		if _, err := runtime.Call[string](rt, context.Background(), "fetchURL", "/big"); err == nil || !strings.Contains(err.Error(), "buffer limit") {
@@ -307,7 +307,7 @@ func TestOutboundFetchSSRFAndRedirects(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		rt := newTestRuntime(t, js, fetch.Config{})
+		rt := newTestRuntime(t, js, fetch.Config{AllowOutboundFetch: func(r *http.Request) bool { return r.URL.String() == srv.URL+"/" }})
 		// Because Location is https://app.example.com, srv.URL (http://127.0.0.1:PORT) is cross-origin!
 		// Wait: note in executeSubrequest: inMemoryOrigin := resolved.Scheme == "http" && resolved.Host == "127.0.0.1"
 		// httptest.NewServer includes a port (127.0.0.1:xxxxx), so inMemoryOrigin is false -> outbound -> SSRF blocks!
@@ -332,7 +332,9 @@ func TestOutboundFetchSSRFAndRedirects(t *testing.T) {
 			}
 		})
 
-		rt := newTestRuntime(t, js, fetch.Config{Transport: tr})
+		rt := newTestRuntime(t, js, fetch.Config{Transport: tr, AllowOutboundFetch: func(r *http.Request) bool {
+			return r.URL.Host == "a.example.com" && r.URL.Path == "/start" || r.URL.Host == "b.example.com" && r.URL.Path == "/final"
+		}})
 
 		// Follow: 302 POST -> GET, strips Authorization on cross-origin hop.
 		type resp struct {
@@ -408,7 +410,7 @@ func TestConcurrentPromiseAllFetch(t *testing.T) {
 				return [await a.text(), await b.text()];
 			}
 		};
-	`, fetch.Config{Handler: handler})
+	`, fetch.Config{AllowFetch: allowFixtureRoutes("GET /one", "GET /two"), Handler: handler})
 
 	out, err := runtime.Call[[]string](rt, context.Background(), "run")
 	if err != nil {
@@ -456,7 +458,7 @@ func TestAbortControllerCancelsBlockedFetch(t *testing.T) {
 				}
 			}
 		};
-	`, fetch.Config{Handler: handler})
+	`, fetch.Config{AllowFetch: allowFixtureRoutes("GET /slow"), Handler: handler})
 
 	out, err := runtime.Call[string](rt, context.Background(), "alreadyAborted")
 	if err != nil || out != "caught:pre-aborted" {
@@ -548,7 +550,7 @@ func TestHeadersFormDataRequestResponseBodies(t *testing.T) {
 			}
 		};
 	`, fetch.Config{
-		Handler:             handler,
+		AllowFetch: allowFixtureRoutes("POST /upload", "POST /echo"), Handler: handler,
 		MaxRequestBodyBytes: 32,
 	})
 
@@ -656,5 +658,17 @@ func TestHelpersAndOutsideRunGuard(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
+	}
+}
+
+// allowFixtureRoutes grants only the methods and paths exercised by a test bundle.
+func allowFixtureRoutes(routes ...string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		for _, route := range routes {
+			if route == r.Method+" "+r.URL.Path {
+				return true
+			}
+		}
+		return false
 	}
 }

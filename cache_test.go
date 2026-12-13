@@ -49,6 +49,9 @@ func newTestCacheRenderer(t *testing.T, handler http.Handler) *Renderer {
 	r := New(Config{
 		BundleBytes: []byte(js),
 		Handler:     handler,
+		AllowFetch: func(r *http.Request) bool {
+			return strings.HasPrefix(r.URL.Path, "/backend/")
+		},
 	})
 	t.Cleanup(func() { _ = r.Close() })
 	return r

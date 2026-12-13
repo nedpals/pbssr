@@ -12,13 +12,13 @@ Go code has to honor cancellation. PBSSR can't impose a hard heap or CPU limit o
 
 ## What PBSSR does today
 
-These observations apply to `c9960b4e42759c921a0f2797d4d6b585b08046f9`.
+The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with Fetch behavior updated for [#126](https://github.com/nedpals/playground/issues/126).
 
 - The [renderer](../renderer.go) installs Fetch. [Buffered and streaming calls](../http.go) pass `FreshVM` to the [runtime](../runtime/runtime.go). Both HTTP and direct runtime calls normally reuse VMs. [Reset](../runtime/vm.go) clears some state between calls. [Email](../email/email.go) also reuses VMs and leaves Fetch out by default.
 - Passing credentials to the renderer alone doesn't force a fresh VM or private response headers. [Managed PocketBase pages](../pocketbase/site.go) use [FreshOnAuth](../pocketbase/adapter.go) for authenticated records unless you supply custom options. [Site](../site.go) can add the page template and a cache partition, and can serve a shell on error. The plain [Handler](../handler.go) returns a generic error by default.
 - The optional [ResponseCache](../cache.go) considers only GET and HEAD by default. It skips requests with Cookie, Authorization or context without a partition. Custom functions replace the default checks. FreshVM and BypassCache skip both lookup and sharing a render with other callers. Streaming skips the cache. When several callers wait for one render, they can all receive the result even if the cache declines to store it.
-- [Fetch](../fetch/transport.go) routes requests for the configured and in-memory origins to the handler. Configuring a handler is enough to allow calls unless you add an allow callback. The handler receives the host's selected headers. By default PBSSR rejects Cookie and Authorization supplied by JS on these calls.
-- Outbound HTTP(S) is on by default. The built-in transport filters some IP ranges when it connects and can inherit proxy settings from Go's default transport. Supplying your own transport replaces those checks.
+- [Fetch](../fetch/transport.go) requires an explicit method and route grant plus a handler for in-process dispatch. The host selects which headers the handler receives and runs its normal authorization middleware. The internal marker lets adapters stop recursive renders. JS-supplied Cookie and Authorization are rejected by default on in-process calls.
+- Outbound Fetch requires an explicit destination grant and is subject to `DisableOutboundFetch`. PBSSR rechecks each followed redirect and discards selected headers and context values on origin changes. The [built-in transport](../fetch/outbound.go) ignores ambient proxies and transport hooks and connects only to eligible resolved addresses. A custom transport is trusted and owns the connection-level checks.
 - PBSSR checks the [manifest](../manifest.go) version and path syntax. Site can limit the files it serves with `fs.Sub`. Page responses preserve the host's Cache-Control header when copying headers. The plain buffered Handler uses different rules. The [document helpers](../js/server.ts) escape IDs and serialize bootstrap JSON separately from raw HTML.
 - [Renderer options](../context.go) set deadlines and limit concurrent renders, Fetch calls and individual body sizes. You can disable some limits. The default [Node registry](../nodejs/nodejs.go) blocks file loading. If you supply a registry, you control its loaders. Native hooks and log callbacks run as trusted Go code.
 
@@ -108,7 +108,9 @@ Keep coalescing off until [cache tests](../cache_test.go) show that only the ori
 
 ### Fetch and redirects (#124, #126, #135)
 
-Check how PBSSR determines the canonical origin, trusts proxies, normalizes URLs and applies route, redirect and IP address rules. Use a controlled resolver, handler and transport in [Fetch tests](../fetch/fetch_test.go). Verify that untrusted Host and forwarded headers can't change the renderer's permissions. Check that the built-in transport ignores proxy settings and checks addresses when connecting. Cover recursion, internal markers and credentials on redirects. Record coverage in the [usage docs](../DOCS.md).
+[#126](https://github.com/nedpals/playground/issues/126) tests normalized targets and methods, default denial, redirect authorization and credential scoping, and address checks with a controlled resolver and dialer. The renderer verifies that its explicit origin takes precedence over client Host and forwarded headers, and the route adapters verify recursion guards. See the [Fetch tests](../fetch/authorization_test.go), [transport tests](../fetch/outbound_test.go), [renderer security tests](../security_test.go), and [usage docs](../DOCS.md#fetch-routing-outbound-transport-and-security).
+
+Trusted-proxy configuration and application request classification remain under [#124](https://github.com/nedpals/playground/issues/124). The reusable method and path matcher remains under [#135](https://github.com/nedpals/playground/issues/135).
 
 ### Resource limits (#123, #127)
 

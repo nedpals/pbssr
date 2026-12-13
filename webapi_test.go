@@ -359,7 +359,7 @@ func TestFetchCustomURLSearchParamsBodyContentType(t *testing.T) {
 			`)
 			return err
 		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch: allowFixtureRoutes("POST /submit"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			gotCT = req.Header.Get("Content-Type")
 			b, _ := io.ReadAll(req.Body)
 			gotBody = string(b)
@@ -585,7 +585,7 @@ func TestFetchRequestRedirectManualAndReadableStreamBody(t *testing.T) {
 				}
 			};
 		`),
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch: allowFixtureRoutes("GET /redir", "POST /echo"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			switch req.URL.Path {
 			case "/redir":
 				http.Redirect(w, req, "/target", http.StatusFound)

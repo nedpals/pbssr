@@ -37,16 +37,19 @@ var defaultLocationURL = &url.URL{
 type Config struct {
 	// Handler handles in-process same-origin subrequests.
 	Handler http.Handler
-	// AllowFetch optionally filters same-origin subrequests before Handler is invoked.
+	// AllowFetch grants access to specific in-process routes and methods. The
+	// callback should treat the request as read-only. A nil policy denies dispatch.
 	AllowFetch func(*http.Request) bool
-	// AllowJSCredentials allows JS fetch() calls to send Cookie or Authorization headers on same-origin subrequests.
+	// AllowJSCredentials allows JS to supply Cookie, Cookie2 and Authorization on in-process requests.
 	AllowJSCredentials bool
-	// Transport executes outbound (cross-origin) requests. Defaults to an SSRF-safe transport
-	// blocking loopback, private, link-local, multicast, and unspecified IPs at dial time.
+	// Transport is a trusted RoundTripper for permitted outbound requests. A custom
+	// transport owns connection, proxy, TLS and credential handling. The default
+	// transport connects directly and blocks special-use addresses at dial time.
 	Transport http.RoundTripper
 	// DisableOutboundFetch rejects all cross-origin fetch() calls.
 	DisableOutboundFetch bool
-	// AllowOutboundFetch optionally filters outbound requests before Transport is invoked.
+	// AllowOutboundFetch grants access to specific outbound destinations on each hop.
+	// The callback should treat the request as read-only. A nil policy denies outbound requests.
 	AllowOutboundFetch func(*http.Request) bool
 	// MaxFetchCount limits fetch() calls per run. Zero defaults to 32; negative is unlimited.
 	MaxFetchCount int
@@ -98,7 +101,7 @@ func ParseOrigin(origin string) (*url.URL, error) {
 		origin = "http://127.0.0.1"
 	}
 	base, err := url.Parse(origin)
-	if err != nil || base.Host == "" || base.User != nil || (base.Scheme != "http" && base.Scheme != "https") ||
+	if err != nil || normalizeAuthority(base) != nil ||
 		(base.Path != "" && base.Path != "/") || base.ForceQuery || base.RawQuery != "" || strings.Contains(origin, "#") {
 		return nil, fmt.Errorf("pbssr: origin must be an absolute HTTP or HTTPS origin")
 	}

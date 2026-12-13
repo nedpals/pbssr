@@ -57,7 +57,7 @@ func TestFetchDocument(t *testing.T) {
 	}
 	r := New(Config{
 		BundlePath: bundle,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch: allowFixtureRoutes("GET /data"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Path != "/data" || req.Header.Get("Cookie") != "safe=1" ||
 				req.Header.Get("X-Request") != "" || req.Header.Get("X-Original") != "" ||
 				req.Header.Get("X-Override") != "new" || !IsSubrequest(req) {
@@ -232,7 +232,7 @@ globalThis.__PB_SSR__ = {
   }
 };`),
 		MaxResponseBodyBytes: 16,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch:           allowFixtureRoutes("GET /sub"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			_, _ = io.WriteString(w, "default")
 		}),
 	})
@@ -370,7 +370,7 @@ globalThis.__PB_SSR__ = {
   }
 };`),
 		RenderTimeout: 2 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch:    allowFixtureRoutes("GET /gate"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Path == "/gate" {
 				close(gateEntered)
 				select {
@@ -500,7 +500,7 @@ func TestFetchAbortCancelsActiveHandler(t *testing.T) {
  controller.abort(new Error('stop now'));
  const message=await pending.then(()=> 'not aborted',e=>e.message);
  return new Response(message);
-}};`), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+}};`), AllowFetch: allowFixtureRoutes("GET /slow", "GET /started"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/started" {
 			select {
 			case <-started:
@@ -533,7 +533,7 @@ func TestFetchAbortDoesNotWaitForUncooperativeHandler(t *testing.T) {
 	r := New(Config{RenderTimeout: 2 * time.Second, BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(){
  const c=new AbortController();const pending=fetch('/slow',{signal:c.signal});
  c.abort();await pending.catch(()=>{});return new Response('done');
-}};`), Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release })})
+}};`), AllowFetch: allowFixtureRoutes("GET /slow"), Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release })})
 	defer r.Close()
 	result := make(chan error, 1)
 	go func() {
@@ -571,16 +571,19 @@ func TestFetchAcceptsPortableFunctionEntries(t *testing.T) {
 }
 
 func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
-	// 1. Default Transport blocks loopback (httptest.NewServer) and link-local (169.254.169.254) SSRF at dial time
+	// 1. Default Transport blocks permitted loopback and link-local destinations at dial time
 	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write([]byte("external-ok"))
 	}))
 	defer extSrv.Close()
 
 	rDefaultSSRF := New(Config{
+		AllowOutboundFetch: func(r *http.Request) bool {
+			return r.URL.String() == extSrv.URL+"/" || r.URL.String() == "http://169.254.10.20/fixture"
+		},
 		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
 			const results = [];
-			for (const target of [%q, 'http://169.254.169.254/latest/meta-data/']) {
+			for (const target of [%q, 'http://169.254.10.20/fixture']) {
 				try {
 					await fetch(target);
 					results.push('unexpected-success');
@@ -604,6 +607,7 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 	dialed := false
 	rDisabled := New(Config{
 		DisableOutboundFetch: true,
+		AllowOutboundFetch:   func(r *http.Request) bool { return r.URL.Host == "example.com" },
 		Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			dialed = true
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("nope"))}, nil
@@ -626,7 +630,7 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 		t.Fatalf("DisableOutboundFetch got %q (dialed=%v), want disabled (dialed=false)", got, dialed)
 	}
 
-	// 3. Passing Transport allows hitting httptest.NewServer without Config.Handler;
+	// 3. Explicit permission and a custom transport reach the test server without Config.Handler;
 	//    does not leak host SubrequestHeaders; allows JS Authorization header on outbound request.
 	var seenHostSecret, seenCookie, seenAuth string
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -638,7 +642,8 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 	defer apiSrv.Close()
 
 	rOutboundOnly := New(Config{
-		Transport: apiSrv.Client().Transport,
+		Transport:          apiSrv.Client().Transport,
+		AllowOutboundFetch: func(r *http.Request) bool { return r.URL.String() == apiSrv.URL+"/" },
 		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
 			const res = await fetch(%q, { headers: { Authorization: 'Bearer api-token' } });
 			return new Response(await res.text());
@@ -668,7 +673,7 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 	rAllowlist := New(Config{
 		Transport: extSrv.Client().Transport,
 		AllowOutboundFetch: func(req *http.Request) bool {
-			return req.URL.Path == "/allowed"
+			return req.URL.String() == extSrv.URL+"/allowed"
 		},
 		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
 			const okRes = await fetch(%q);
@@ -702,6 +707,9 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 
 	rRedirectStrip := New(Config{
 		Transport: hop1Srv.Client().Transport,
+		AllowOutboundFetch: func(r *http.Request) bool {
+			return r.URL.String() == hop1Srv.URL+"/start" || r.URL.String() == hop2Srv.URL+"/final"
+		},
 		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
 			const res = await fetch(%q, { headers: { Authorization: 'Bearer s3cr3t', Cookie: 'a=1' } });
 			return new Response(await res.text());
@@ -721,6 +729,7 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 
 	// 6. Same-origin -> blocked external host redirect is rejected
 	rSameToExt := New(Config{
+		AllowFetch:         allowFixtureRoutes("GET /go-external"),
 		AllowOutboundFetch: func(req *http.Request) bool { return false },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			http.Redirect(w, req, extSrv.URL+"/blocked", http.StatusFound)
@@ -750,7 +759,8 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 	defer extToSameSrv.Close()
 
 	rExtToSame := New(Config{
-		Transport: extToSameSrv.Client().Transport,
+		Transport:          extToSameSrv.Client().Transport,
+		AllowOutboundFetch: func(r *http.Request) bool { return r.URL.String() == extToSameSrv.URL+"/" },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			_, _ = w.Write([]byte("internal"))
 		}),
@@ -783,6 +793,7 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 
 	rMaxBytes := New(Config{
 		Transport:             bigSrv.Client().Transport,
+		AllowOutboundFetch:    func(r *http.Request) bool { return r.URL.String() == bigSrv.URL+"/" },
 		MaxFetchResponseBytes: 16,
 		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
 			try {
@@ -821,8 +832,9 @@ func TestOutboundFetchSecurityAndFeatures(t *testing.T) {
 	defer slowSrv.Close()
 
 	rTimeout := New(Config{
-		Transport:     slowSrv.Client().Transport,
-		RenderTimeout: 150 * time.Millisecond,
+		Transport:          slowSrv.Client().Transport,
+		AllowOutboundFetch: func(r *http.Request) bool { return r.URL.String() == slowSrv.URL+"/" },
+		RenderTimeout:      150 * time.Millisecond,
 		BundleBytes: []byte(fmt.Sprintf(`globalThis.__PB_SSR__={async fetch(){
 			await fetch(%q);
 			return new Response('ok');

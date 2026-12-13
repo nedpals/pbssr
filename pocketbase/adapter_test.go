@@ -115,6 +115,7 @@ globalThis.__PB_SSR__ = {
 	var renderer *pbssr.Renderer
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		renderer = pbssr.New(pbssr.Config{
+			AllowFetch:  allowFixtureRoutes("GET /api/collections/posts/records", "GET /ssr"),
 			BundleBytes: []byte(bundle),
 			Handler:     pbadapter.NewRouterHandler(app, e),
 		})
@@ -219,6 +220,7 @@ globalThis.__PB_SSR__ = {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	blockingRenderer := pbssr.New(pbssr.Config{
+		AllowFetch: allowFixtureRoutes("GET /block"),
 		BundleBytes: []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
@@ -316,6 +318,7 @@ globalThis.__PB_SSR__ = {
 	var renderer *pbssr.Renderer
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		renderer = pbssr.New(pbssr.Config{
+			AllowFetch:  allowFixtureRoutes("GET /api/health"),
 			BundleBytes: []byte(bundle),
 			Handler:     pbadapter.NewRouterHandler(app, e),
 			OnInitVM:    pbadapter.BindJSVM(app),
@@ -405,6 +408,7 @@ globalThis.__PB_SSR__ = {
 	})
 
 	renderer = pbssr.New(pbssr.Config{
+		AllowFetch:  allowFixtureRoutes("GET /api/collections/posts/records"),
 		BundleBytes: []byte(ssrBundle),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if routerHandler == nil {
@@ -619,6 +623,7 @@ globalThis.__PB_SSR__ = {
 
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		renderer = pbssr.New(pbssr.Config{
+			AllowFetch:    allowFixtureRoutes("GET /api/slow"),
 			BundleBytes:   []byte(bundle),
 			RenderTimeout: 2 * time.Second,
 			Handler:       pbadapter.NewRouterHandler(app, e),
@@ -864,5 +869,17 @@ globalThis.__PB_SSR__ = {
 	// Subsequent anonymous request still reuses the warm pool VM.
 	if got := doReq(false); got != "3" {
 		t.Fatalf("anon #3 = %q, want 3", got)
+	}
+}
+
+// allowFixtureRoutes grants only the methods and paths exercised by a test bundle.
+func allowFixtureRoutes(routes ...string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		for _, route := range routes {
+			if route == r.Method+" "+r.URL.Path {
+				return true
+			}
+		}
+		return false
 	}
 }

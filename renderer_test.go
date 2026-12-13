@@ -79,7 +79,7 @@ func TestCancelFetchReleasesRenderSlot(t *testing.T) {
 	r := New(Config{
 		BundlePath:    bundle,
 		MaxConcurrent: 1,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch:    allowFixtureRoutes("GET /api/wait"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			close(started)
 			<-req.Context().Done()
 		}),
@@ -181,13 +181,13 @@ func TestAllowJSCredentials(t *testing.T) {
 		_, _ = io.WriteString(w, req.Header.Get("Cookie")+"|"+req.Header.Get("Authorization"))
 	})
 
-	rDefault := New(Config{BundleBytes: js, Handler: h})
+	rDefault := New(Config{BundleBytes: js, AllowFetch: allowFixtureRoutes("GET /me"), Handler: h})
 	defer rDefault.Close()
 	if _, _, err := fetchText(rDefault, "/", FetchOptions{}); err == nil {
 		t.Fatal("expected error when AllowJSCredentials is false (default)")
 	}
 
-	rAllowed := New(Config{BundleBytes: js, Handler: h, AllowJSCredentials: true})
+	rAllowed := New(Config{BundleBytes: js, AllowFetch: allowFixtureRoutes("GET /me"), Handler: h, AllowJSCredentials: true})
 	defer rAllowed.Close()
 	status, body, err := fetchText(rAllowed, "/", FetchOptions{})
 	if err != nil || status != 200 || body != "js=1|Bearer tok" {
@@ -278,8 +278,8 @@ globalThis.__PB_SSR__ = {
 	})
 
 	r := New(Config{
-		BundlePath:    bundle,
-		Handler:       mux,
+		BundlePath: bundle,
+		AllowFetch: allowFixtureRoutes("GET /api/hello", "GET /api/text"), Handler: mux,
 		MaxConcurrent: 8,
 	})
 	defer r.Close()
@@ -440,7 +440,7 @@ globalThis.__PB_SSR__ = {
 		_, _ = w.Write([]byte("boot-ok"))
 	})
 
-	r := New(Config{BundlePath: bundle, Handler: mux})
+	r := New(Config{BundlePath: bundle, AllowFetch: allowFixtureRoutes("GET /api/boot"), Handler: mux})
 	defer r.Close()
 	status, body, err := fetchText(r, "/", FetchOptions{Origin: "https://example.com"})
 	if err != nil {
@@ -506,7 +506,7 @@ globalThis.__PB_SSR__ = {
 		_, _ = w.Write([]byte("<!doctype html><html></html>"))
 	})
 
-	r := New(Config{BundlePath: bundle, Handler: mux})
+	r := New(Config{BundlePath: bundle, AllowFetch: allowFixtureRoutes("POST /graphql", "GET /trpc/hello", "GET /some-spa-route"), Handler: mux})
 	defer r.Close()
 	status, body, err := fetchText(r, "/", FetchOptions{Origin: "https://example.com"})
 	if err != nil {
@@ -679,7 +679,7 @@ globalThis.__PB_SSR__ = {
 };`),
 		MaxConcurrent:  1,
 		AcquireTimeout: 120 * time.Millisecond,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch:     allowFixtureRoutes("GET /hold"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			close(started)
 			<-release
 			_, _ = io.WriteString(w, "ok")
@@ -750,7 +750,7 @@ globalThis.__PB_SSR__ = {
   }
 };`),
 		MaxFetchCount: 2,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch:    allowFixtureRoutes("GET /ping"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			_, _ = io.WriteString(w, "pong")
 		}),
 	})
@@ -852,7 +852,7 @@ globalThis.__PB_SSR__ = {
     ].join('|'), { status: 200 });
   }
 };`),
-		Handler: mux,
+		AllowFetch: allowFixtureRoutes("POST /bin", "POST /form-url", "POST /multipart", "POST /req-body", "POST /redir-start", "GET /redir-start", "GET /redir-final", "GET /redir-ssrf", "GET /redir-loop"), Handler: mux,
 	})
 	defer r.Close()
 
@@ -893,7 +893,7 @@ globalThis.__PB_SSR__ = {
   }
 };`),
 		RenderTimeout: 2 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch:    allowFixtureRoutes("GET /slow"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			id := req.URL.Query().Get("id")
 			entered <- id
 			select {
@@ -929,7 +929,7 @@ globalThis.__PB_SSR__ = {
   }
 };`),
 		RenderTimeout: 2 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch:    allowFixtureRoutes("GET /hang", "GET /sync"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Path == "/hang" {
 				close(started)
 				<-req.Context().Done()
@@ -1105,7 +1105,7 @@ globalThis.__PB_SSR__ = {
     return new Response('ok', { status: 200 });
   }
 };`),
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		AllowFetch: allowFixtureRoutes("GET /ping"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			_, _ = io.WriteString(w, "pong")
 		}),
 		RenderTimeout:         -1,
@@ -1126,5 +1126,17 @@ globalThis.__PB_SSR__ = {
 	}
 	if status, body, err := fetchText(rUnlimited, "/", FetchOptions{}); err != nil || status != 200 || body != "ok" {
 		t.Fatalf("unlimited fetch: got %d, %q, %v", status, body, err)
+	}
+}
+
+// allowFixtureRoutes grants only the methods and paths exercised by a test bundle.
+func allowFixtureRoutes(routes ...string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		for _, route := range routes {
+			if route == r.Method+" "+r.URL.Path {
+				return true
+			}
+		}
+		return false
 	}
 }

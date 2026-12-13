@@ -12,7 +12,7 @@ import (
 
 func TestHandlerRoutesDocumentsActionsAndSubrequests(t *testing.T) {
 	mux := http.NewServeMux()
-	r := New(Config{Handler: mux, BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(req,ctx){
+	r := New(Config{AllowFetch: allowFixtureRoutes("GET /loop", "GET /api/message"), Handler: mux, BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(req,ctx){
   if(new URL(req.url).pathname==='/loop') return fetch('/loop');
   if(req.method==='POST') return new Response(null,{status:303,headers:{location:'/done','set-cookie':'saved=1'}});
   return new Response(ctx.title+':'+await(await fetch('/api/message')).text(),{headers:{'content-type':'text/html','set-cookie':'rendered=1'}});

@@ -65,13 +65,20 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, call goja.Functi
 	if base == nil {
 		base = defaultLocationURL
 	}
+	canonicalBase := *base
+	if err := normalizeAuthority(&canonicalBase); err != nil {
+		return rejectTypeErr("fetch: invalid request origin: " + err.Error())
+	}
 	ref, err := url.Parse(req.rawURL)
 	if err != nil {
 		return rejectTypeErr("fetch: invalid URL: " + req.rawURL)
 	}
-	resolved := base.ResolveReference(ref)
+	resolved := canonicalBase.ResolveReference(ref)
+	if err := normalizeFetchURL(resolved); err != nil {
+		return rejectTypeErr("fetch: unsupported or invalid URL: " + err.Error())
+	}
 
-	if errMsg := m.dispatchFetchSubrequest(v, state, scope, req, sigObj, base, resolved, resolve, reject); errMsg != "" {
+	if errMsg := m.dispatchFetchSubrequest(v, state, scope, req, sigObj, &canonicalBase, resolved, resolve, reject); errMsg != "" {
 		return rejectTypeErr(errMsg)
 	}
 

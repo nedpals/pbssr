@@ -223,6 +223,11 @@ func TestCheckFixtures(t *testing.T) {
 			if (postsRes.status !== 201 || !ct.includes('application/json')) {
 				return new Response('bad posts response', { status: 500 });
 			}
+			for (const denied of [fetch('/api/unlisted'), fetch('/api/posts', { method: 'POST' })]) {
+				if (!await denied.then(() => false, e => e instanceof TypeError)) {
+					return new Response('fixture permission was too broad', { status: 500 });
+				}
+			}
 			let outboundBlocked = false;
 			try {
 				await fetch('https://example.com/external');

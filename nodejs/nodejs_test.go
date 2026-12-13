@@ -97,6 +97,9 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 			};
 		`),
 		OnInitVM: nodejs.Init(nodejs.Options{}),
+		AllowFetch: func(req *http.Request) bool {
+			return req.Method == http.MethodPost && req.URL.Path == "/echo"
+		},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			b, _ := io.ReadAll(req.Body)
 			gotBody = string(b)
@@ -183,6 +186,9 @@ func TestUtilAndURLModules(t *testing.T) {
 				};
 			`),
 			OnInitVM: nodejs.Init(nodejs.Options{EnableGlobalURL: true}),
+			AllowFetch: func(req *http.Request) bool {
+				return req.Method == http.MethodPost && req.URL.Path == "/submit"
+			},
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				gotCT = req.Header.Get("Content-Type")
 				b, _ := io.ReadAll(req.Body)

@@ -82,8 +82,8 @@ func TestTanStackRouterInGoja(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath:    bundlePath,
-		Handler:       apiHandler,
+		BundlePath: bundlePath,
+		AllowFetch: allowFixtureRoutes("GET /api/hello"), Handler: apiHandler,
 		MaxConcurrent: 4,
 	})
 	defer r.Close()

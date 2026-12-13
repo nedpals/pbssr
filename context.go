@@ -53,18 +53,20 @@ type Config struct {
 	GlobalName string
 	// Handler handles same-origin HTTP requests issued via fetch() during SSR.
 	Handler http.Handler
-	// AllowFetch optionally restricts in-process subrequests before they reach the handler.
+	// AllowFetch grants access to specific in-process routes and methods. The
+	// callback should treat the request as read-only. A nil policy denies dispatch.
 	AllowFetch func(*http.Request) bool
-	// AllowJSCredentials allows Cookie and Authorization headers supplied by JavaScript in fetch().
+	// AllowJSCredentials allows JS to supply Cookie, Cookie2 and Authorization on in-process requests.
 	// False by default so SSR credentials come only from the host request.
 	AllowJSCredentials bool
-	// Transport is used for cross-origin http/https fetch() requests.
-	// When nil, pbssr uses a shared default http.Transport whose dialer rejects non-public IPs
-	// (loopback, private RFC1918/ULA, link-local, multicast, unspecified) to prevent SSRF.
+	// Transport is a trusted RoundTripper for permitted outbound requests. A custom
+	// transport owns connection, proxy, TLS and credential handling. The default
+	// transport connects directly and blocks special-use addresses at dial time.
 	Transport http.RoundTripper
 	// DisableOutboundFetch disables all cross-origin fetch() requests when true.
 	DisableOutboundFetch bool
-	// AllowOutboundFetch optionally restricts cross-origin outbound fetch() requests.
+	// AllowOutboundFetch grants access to specific outbound destinations on each hop.
+	// The callback should treat the request as read-only. A nil policy denies outbound requests.
 	AllowOutboundFetch func(*http.Request) bool
 	// RenderTimeout adds a deadline to each render. Zero defaults to 3s; negative disables the extra timeout.
 	RenderTimeout time.Duration

@@ -88,14 +88,14 @@ type fixtureEntry struct {
 	Body    json.RawMessage   `json:"body"`
 }
 
-func loadFixtureHandler(path string) (http.Handler, error) {
+func loadFixtureHandler(path string) (http.Handler, func(*http.Request) bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("fixture: read %q: %w", path, err)
+		return nil, nil, fmt.Errorf("fixture: read %q: %w", path, err)
 	}
 	var raw map[string]fixtureEntry
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("fixture: decode %q: %w", path, err)
+		return nil, nil, fmt.Errorf("fixture: decode %q: %w", path, err)
 	}
 
 	type compiledFixture struct {
@@ -120,7 +120,7 @@ func loadFixtureHandler(path string) (http.Handler, error) {
 			if trimmed[0] == '"' {
 				var str string
 				if err := json.Unmarshal(trimmed, &str); err != nil {
-					return nil, fmt.Errorf("fixture: decode string body for %q: %w", route, err)
+					return nil, nil, fmt.Errorf("fixture: decode string body for %q: %w", route, err)
 				}
 				bodyBytes = []byte(str)
 			} else {
@@ -138,11 +138,19 @@ func loadFixtureHandler(path string) (http.Handler, error) {
 		}
 	}
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	lookup := func(r *http.Request) (compiledFixture, bool) {
 		f, ok := compiled[r.URL.RequestURI()]
 		if !ok {
 			f, ok = compiled[r.URL.Path]
 		}
+		return f, ok
+	}
+	allow := func(r *http.Request) bool {
+		_, ok := lookup(r)
+		return ok && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, ok := lookup(r)
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -156,7 +164,7 @@ func loadFixtureHandler(path string) (http.Handler, error) {
 		if r.Method != http.MethodHead && len(f.body) > 0 {
 			_, _ = w.Write(f.body)
 		}
-	}), nil
+	}), allow, nil
 }
 
 func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, ctxData map[string]any, err error) {
@@ -267,8 +275,9 @@ func check(ctx context.Context, opts checkOptions) error {
 	}
 
 	var fixtureHandler http.Handler
+	var allowFixture func(*http.Request) bool
 	if opts.fixture != "" {
-		fixtureHandler, err = loadFixtureHandler(opts.fixture)
+		fixtureHandler, allowFixture, err = loadFixtureHandler(opts.fixture)
 		if err != nil {
 			return err
 		}
@@ -283,6 +292,7 @@ func check(ctx context.Context, opts checkOptions) error {
 		MaxResponseBodyBytes: 1 << 20,
 		MaxFetchCount:        4,
 		Handler:              fixtureHandler,
+		AllowFetch:           allowFixture,
 		DisableOutboundFetch: fixtureHandler != nil,
 		Logger: func(level string, args ...any) {
 			if opts.errOutput == nil {

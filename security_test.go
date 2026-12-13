@@ -262,7 +262,7 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		Handler: mux,
+		Handler: mux, AllowFetch: allowFixtureRoutes("GET /api/data"),
 		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
   async fetch() {
     const res = await fetch("/api/data");
@@ -381,7 +381,7 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 	t.Run("handler", func(t *testing.T) {
 		mux := http.NewServeMux()
 		r := pbssr.New(pbssr.Config{
-			Handler: mux,
+			Handler: mux, AllowFetch: allowFixtureRoutes("GET /loop"),
 			BundleBytes: []byte(`globalThis.__PB_SSR__ = {
   async fetch(req) {
     if (new URL(req.url).pathname === "/loop") {
@@ -426,7 +426,7 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 		mux := http.NewServeMux()
 		site, err := pbssr.NewSite(pbssr.SiteConfig{
 			PublicDir: dir,
-			Renderer:  pbssr.Config{Handler: mux},
+			Renderer:  pbssr.Config{Handler: mux, AllowFetch: allowFixtureRoutes("GET /ssr-target")},
 		})
 		if err != nil {
 			t.Fatalf("NewSite failed: %v", err)
@@ -442,6 +442,60 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 			t.Fatalf("Site recursive subrequest status = %d, want 404", w.Code)
 		}
 	})
+}
+
+func TestSecuritySubrequestUsesConfiguredOrigin(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/items", func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "app.example" || r.URL.Scheme != "https" || !pbssr.IsSubrequest(r) {
+			t.Errorf("unexpected subrequest origin or marker: host=%q, url=%s", r.Host, r.URL)
+		}
+		// A client marker or renderer route permission does not authenticate a user.
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	r := pbssr.New(pbssr.Config{
+		Handler: mux,
+		AllowFetch: func(r *http.Request) bool {
+			return r.URL.Host == "app.example" && r.Method == http.MethodGet && r.URL.Path == "/api/items"
+		},
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+			async fetch(req) {
+				const local = await fetch('/api/items');
+				const forwarded = await fetch('https://forwarded.example/api/items').then(() => false, e => e instanceof TypeError);
+				return new Response(new URL(req.url).origin + '|' + local.status + '|' + forwarded);
+			}
+		};`),
+	})
+	defer r.Close()
+
+	for _, test := range []struct {
+		headers http.Header
+		want    string
+	}{
+		{nil, "https://app.example|401|true"},
+		{http.Header{"Authorization": {"Bearer fixture"}}, "https://app.example|204|true"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "https://incoming.example/page", nil)
+		req.Header.Set("Forwarded", "proto=https;host=forwarded.example")
+		req.Header.Set("X-Forwarded-Host", "forwarded.example")
+		req.Header.Set("X-Forwarded-Proto", "http")
+		req.Header.Set("X-PBSSR-Subrequest", "true")
+		req.Header.Set("Authorization", "Bearer unselected")
+		if pbssr.IsSubrequest(req) {
+			t.Fatal("incoming header set the in-process context marker")
+		}
+		res, err := r.Fetch(req, pbssr.FetchOptions{Origin: "https://APP.example:443", SubrequestHeaders: test.headers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readRespBody(t, res); got != test.want {
+			t.Fatalf("rendered %q, want %q", got, test.want)
+		}
+	}
 }
 
 func TestSecurityCredentialForwardingPolicy(t *testing.T) {
@@ -476,7 +530,7 @@ func TestSecurityCredentialForwardingPolicy(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		Handler:            mux,
+		Handler: mux, AllowFetch: allowFixtureRoutes("GET /api/whoami"),
 		AllowOutboundFetch: func(*http.Request) bool { return true },
 		Transport:          transport,
 		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
@@ -683,5 +737,17 @@ func TestSecurityProgressiveEnhancementAndPWAShellSafety(t *testing.T) {
 	}
 	if cc := wFallback.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("/boom fallback Cache-Control = %q, want no-store", cc)
+	}
+}
+
+// allowFixtureRoutes grants only the methods and paths exercised by a test bundle.
+func allowFixtureRoutes(routes ...string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		for _, route := range routes {
+			if route == r.Method+" "+r.URL.Path {
+				return true
+			}
+		}
+		return false
 	}
 }

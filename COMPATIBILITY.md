@@ -88,7 +88,7 @@ those Go bindings, and application authorization remains the host's responsibili
 
 | Surface | Contract |
 | --- | --- |
-| `fetch()` | PBSSR sends same-origin requests to `Config.Handler` in memory. Cross-origin `http`/`https` requests use `Config.Transport`. For direct connections the default transport filters loopback, private and link-local IPs. Set `DisableOutboundFetch: true` to turn off outbound requests or use `AllowOutboundFetch` to limit them to specific hosts. PBSSR attaches host `SubrequestHeaders` to in-process calls only and rechecks redirects it follows. |
+| `fetch()` | In-process dispatch requires `AllowFetch` and a handler. Outbound HTTP(S) requires `AllowOutboundFetch`, including with a custom transport. `DisableOutboundFetch` takes precedence. PBSSR checks each followed redirect and drops credentials when the origin changes. The built-in transport connects directly to checked IPs. |
 | Headers | Incoming headers are hidden by default. `RequestHeaders` exposes selected values to JS; `SubrequestHeaders` forwards selected values to backend calls. `RegisterSite` exposes Content-Type for native forms by default; lower-level callers select it explicitly. |
 | Context | JSON-serializable data copied into the VM per request; not arbitrary Go objects. Use `OnInitVM` for trusted host bindings. |
 | Forms | URL-encoded and multipart bodies; multipart file bytes are preserved. Invalid/unsupported content types reject. Request bodies are buffered, not streamed uploads. |

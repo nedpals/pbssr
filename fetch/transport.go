@@ -6,65 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
-	"strings"
-	"syscall"
-	"time"
 )
 
 const maxFetchRedirects = 5
 
-var defaultOutboundTransport = newSafeOutboundTransport()
-
-func newSafeOutboundTransport() *http.Transport {
-	var t *http.Transport
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		t = base.Clone()
-	} else {
-		t = &http.Transport{}
-	}
-	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control: func(network, address string, c syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			addr, err := netip.ParseAddr(host)
-			if err != nil {
-				return fmt.Errorf("pbssr: invalid dial address %q: %w", host, err)
-			}
-			addr = addr.Unmap()
-			if !isPublicAddr(addr) {
-				return fmt.Errorf("pbssr: SSRF protection blocked non-public address %s", addr)
-			}
-			return nil
-		},
-	}
-	t.DialContext = dialer.DialContext
-	return t
-}
-
-func isPublicAddr(addr netip.Addr) bool {
-	if !addr.IsValid() ||
-		addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsInterfaceLocalMulticast() ||
-		addr.IsUnspecified() {
-		return false
-	}
-	return true
-}
-
 type subrequestContextKey struct{}
+
+// contextWithoutValues preserves cancellation and deadlines across origins.
+type contextWithoutValues struct{ context.Context }
+
+func (contextWithoutValues) Value(any) any { return nil }
 
 // IsSubrequest reports whether r originated from an in-memory fetch() call during SSR.
 func IsSubrequest(r *http.Request) bool {
@@ -111,17 +65,16 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 	bodyBytes := p.bodyBytes
 	hasBody := p.hasBody
 	headers := p.fetchHeaders
+	headers.Del("Host")
+	headers.Del("Proxy-Authorization")
+	hostHeaders := p.reqHeaders
 
 	for {
 		if err := subCtx.Err(); err != nil {
 			return subrequestResult{ctxErr: err}
 		}
 
-		if (resolved.Scheme != "http" && resolved.Scheme != "https") || resolved.Host == "" || resolved.User != nil || resolved.Opaque != "" {
-			return subrequestResult{typeErr: "fetch: unsupported or invalid URL: " + resolved.String()}
-		}
-
-		sameOrigin := resolved.Scheme == p.baseURL.Scheme && strings.EqualFold(resolved.Host, p.baseURL.Host)
+		sameSiteOrigin := sameOrigin(resolved, p.baseURL)
 		// Modules initialized before a request can retain the Goja location's in-memory origin.
 		inMemoryOrigin := resolved.Scheme == "http" && resolved.Host == "127.0.0.1"
 
@@ -131,8 +84,8 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 		}
 
 		var res subrequestResult
-		if sameOrigin || inMemoryOrigin {
-			res = executeSameOriginSubrequest(subCtx, p, method, resolved, headers, bodyReader)
+		if sameSiteOrigin || inMemoryOrigin {
+			res = executeSameOriginSubrequest(subCtx, p, method, resolved, hostHeaders, headers, bodyReader)
 		} else {
 			res = executeOutboundSubrequest(subCtx, p, method, resolved, headers, bodyReader)
 		}
@@ -159,12 +112,19 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 					return subrequestResult{typeErr: "fetch: invalid redirect URL: " + loc}
 				}
 				redirects++
-				prevResolved := resolved
-				resolved = *resolved.ResolveReference(nextRef)
-				if resolved.Scheme != prevResolved.Scheme || !strings.EqualFold(resolved.Host, prevResolved.Host) {
-					headers.Del("Authorization")
-					headers.Del("Cookie")
+				next := resolved.ResolveReference(nextRef)
+				if err := normalizeFetchURL(next); err != nil {
+					return subrequestResult{typeErr: "fetch: invalid redirect URL: " + err.Error()}
 				}
+				if !sameOrigin(*next, resolved) {
+					// Application-defined headers can also carry credentials.
+					headers = redirectBodyHeaders(headers, hasBody)
+					hostHeaders = nil
+					if _, stripped := subCtx.(contextWithoutValues); !stripped {
+						subCtx = contextWithoutValues{subCtx}
+					}
+				}
+				resolved = *next
 				if res.status == http.StatusSeeOther ||
 					((res.status == http.StatusMovedPermanently || res.status == http.StatusFound) && method == http.MethodPost) {
 					method = http.MethodGet
@@ -187,19 +147,27 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 	}
 }
 
-func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, method string, resolved url.URL, headers http.Header, bodyReader io.Reader) subrequestResult {
+func redirectBodyHeaders(headers http.Header, hasBody bool) http.Header {
+	next := make(http.Header)
+	if hasBody {
+		for _, key := range []string{"Content-Type", "Content-Encoding", "Content-Language"} {
+			if values := headers.Values(key); len(values) > 0 {
+				next[key] = values
+			}
+		}
+	}
+	return next
+}
+
+func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, method string, resolved url.URL, hostHeaders, headers http.Header, bodyReader io.Reader) subrequestResult {
 	if p.handler == nil {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: no HTTP handler configured for SSR", method, resolved.String())}
 	}
-	if !p.allowJSCredentials && (headers["Cookie"] != nil || headers["Authorization"] != nil) {
+	if !p.allowJSCredentials && (headers["Cookie"] != nil || headers["Cookie2"] != nil || headers["Authorization"] != nil) {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: SSR credentials must come from the host request", method, resolved.String())}
 	}
 
-	target := resolved.RequestURI()
-	if target == "" {
-		target = "/"
-	}
-	req, err := newSubrequest(method, target, bodyReader)
+	req, err := newSubrequest(method, resolved.RequestURI(), bodyReader)
 	if err != nil {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: invalid subrequest", method, resolved.String())}
 	}
@@ -207,18 +175,14 @@ func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, met
 	req.Host = resolved.Host
 	req.URL.Scheme = resolved.Scheme
 	req.URL.Host = resolved.Host
-	for k, vals := range p.reqHeaders {
-		for _, v := range vals {
-			req.Header.Add(k, v)
-		}
-	}
-	for k, vals := range headers {
+	req.Header = headers.Clone()
+	for k, vals := range hostHeaders {
 		req.Header.Del(k)
 		for _, v := range vals {
 			req.Header.Add(k, v)
 		}
 	}
-	if p.allowFetch != nil && !p.allowFetch(req) {
+	if p.allowFetch == nil || !p.allowFetch(req) {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: subrequest is not allowed during SSR", method, resolved.String())}
 	}
 
@@ -251,7 +215,7 @@ func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, met
 }
 
 func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, method string, resolved url.URL, headers http.Header, bodyReader io.Reader) subrequestResult {
-	if p.disableOutboundFetch {
+	if p.disableOutboundFetch || p.allowOutboundFetch == nil {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: external network requests are disabled during SSR", method, resolved.String())}
 	}
 	req, err := http.NewRequestWithContext(subCtx, method, resolved.String(), bodyReader)
@@ -263,7 +227,7 @@ func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, metho
 			req.Header.Add(k, v)
 		}
 	}
-	if p.allowOutboundFetch != nil && !p.allowOutboundFetch(req) {
+	if !p.allowOutboundFetch(req) {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: outbound request is not allowed during SSR", method, resolved.String())}
 	}
 	transport := p.transport

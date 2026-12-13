@@ -10,7 +10,7 @@ Render React, Preact, Vue, or plain JavaScript right inside your Go binary using
 
 Hosting a Vite app from Go or PocketBase usually forces an awkward choice. You either serve an empty `<div id="root"></div>` (bad for search crawlers, link previews, and slow connections), maintain a duplicate HTML/metadata renderer in Go, or deploy a separate Node.js container just to render pages.
 
-`pbssr` keeps the single-binary setup you picked Go for. Your trusted Vite server bundle runs in a bounded pool of Goja VMs inside the Go process. Same-origin `fetch('/api/...')` calls go straight to your Go `http.Handler` without opening a TCP connection. Cross-origin `fetch()` calls use a Go `http.RoundTripper`. The default transport checks IP addresses when it connects.
+`pbssr` keeps the single-binary setup you picked Go for. Your trusted Vite server bundle runs in a bounded pool of Goja VMs inside the Go process. The host explicitly grants which routes SSR can call through an in-process `http.Handler` and which destinations it can call over the network. The built-in outbound transport checks IP addresses when it connects.
 
 See the [security model](docs/security-model.md) for current limits and proposed defaults, and [SECURITY.md](SECURITY.md) for reporting status.
 
@@ -74,6 +74,9 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 	Origin:    "https://example.com",
 	Warmup:    2,
 	Handler:   apiMux,
+	Renderer: pbssr.Config{AllowFetch: func(r *http.Request) bool {
+		return r.Method == http.MethodGet && r.URL.Path == "/api/posts"
+	}},
 })
 if err != nil {
 	log.Fatal(err)
@@ -116,7 +119,7 @@ func main() {
 ```
 
 `RegisterSite` serves assets from `dist/client/` and loads the server bundle
-from `dist/server/`. By default it uses PocketBase's Application URL for SSR,
+from `dist/server/`. To use the React example above with PocketBase, grant its specific API route via `SiteConfig.Renderer.AllowFetch` and register the API handler. By default it uses PocketBase's Application URL for SSR,
 logs JavaScript warnings and errors through PocketBase, and renders authenticated
 requests in a fresh VM. In development it reloads builds from disk. If a render
 fails, the default fallback serves the built `index.html`.
@@ -129,7 +132,7 @@ and [multi-frontend hosting](DOCS.md#mount-more-than-one-frontend).
 ## What is included
 
 - Bounded VM pool with production defaults out of the box: `3s` render timeout, concurrency and memory caps, VM recycling after 500 renders, idle eviction, and `CGO_ENABLED=0` static compilation.
-- Parallel `fetch()` on Go goroutines: same-origin requests run in-process against your Go `http.Handler`, while cross-origin requests run through a standard Go `http.RoundTripper` that blocks loopback, private, and cloud-metadata IPs at dial time.
+- Parallel `fetch()` on Go goroutines with explicit route and destination grants. The built-in outbound transport checks each connection and blocks special-use IPs.
 - Web Platform APIs in Goja: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`/`URL.canParse`, `ReadableStream`/`WritableStream`/`TransformStream`, `TextEncoderStream`/`TextDecoderStream`, `crypto.subtle`, and Go-backed `Intl` with IANA timezones.
 - Streaming SSR: incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` to stream React 19 `<Suspense>` directly into Vite's `index.html`.
 - In-memory `ResponseCache` with singleflight coalescing, stale-while-revalidate, cookie/private-response safety, and PocketBase collection invalidation hooks.

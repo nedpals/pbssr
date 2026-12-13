@@ -107,7 +107,7 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 	}
 	subProbe := New(Config{
 		BundleBytes: []byte(`globalThis.__PB_SSR__ = { async fetch() { const r = await globalThis.fetch('/'); return new Response(String(r.status), { status: 200 }); } };`),
-		Handler:     site,
+		Handler:     site, AllowFetch: allowFixtureRoutes("GET /"),
 	})
 	defer subProbe.Close()
 	subRes, err := subProbe.Fetch(httptest.NewRequest(http.MethodGet, "/probe", nil), FetchOptions{})
@@ -384,6 +384,7 @@ func TestSiteHandlerPrecedence(t *testing.T) {
 		PublicFS: files,
 		Origin:   "https://example.test",
 		Handler:  siteHandler,
+		Renderer: Config{AllowFetch: allowFixtureRoutes("GET /api/ping")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -401,7 +402,7 @@ func TestSiteHandlerPrecedence(t *testing.T) {
 		PublicFS: files,
 		Origin:   "https://example.test",
 		Handler:  siteHandler,
-		Renderer: Config{Handler: rendererHandler},
+		Renderer: Config{Handler: rendererHandler, AllowFetch: allowFixtureRoutes("GET /api/ping")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -696,6 +697,7 @@ func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
 			MountPath:    mount,
 			Origin:       "https://example.test",
 			Handler:      mux,
+			Renderer:     Config{AllowFetch: allowFixtureRoutes("GET /api/ping", "GET /console/login")},
 			AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
 			PublicFS: fstest.MapFS{
 				"index.html":    {Data: []byte("<html>" + name + "-shell</html>")},

@@ -146,10 +146,11 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 		defer close(release)
 
 		r := New(Config{
-			BundleBytes: []byte(`globalThis.__PB_SSR__ = { async fetch() { await fetch('/hold'); return new Response('ok'); } };`),
-			FixedBundle: true,
+			BundleBytes:   []byte(`globalThis.__PB_SSR__ = { async fetch() { await fetch('/hold'); return new Response('ok'); } };`),
+			FixedBundle:   true,
 			MaxConcurrent: 1,
 			PoolSize:      1,
+			AllowFetch:    allowFixtureRoutes("GET /hold"),
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				close(started)
 				<-release

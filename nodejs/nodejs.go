@@ -31,18 +31,19 @@ import (
 
 // Options configures the goja_nodejs modules installed by Init.
 type Options struct {
-	// Registry optionally supplies a preconfigured goja_nodejs require.Registry.
-	// When nil, Init creates a shared sandboxed registry configured from FS,
-	// SourceLoader, and NativeModules.
+	// Registry optionally supplies a trusted goja_nodejs require.Registry.
+	// A supplied registry controls its own loaders and process modules. PBSSR's
+	// default file-loading restriction and process module bindings only apply
+	// when Init constructs the registry.
 	Registry *require.Registry
 
 	// FS optionally allows require() to load relative/absolute module files from
-	// a sandboxed fs.FS (such as embed.FS or os.DirFS). Ignored when Registry or
-	// SourceLoader is set. When Registry, SourceLoader, and FS are all nil,
+	// a trusted fs.FS (such as embed.FS). The host is responsible for file access
+	// and symlinks. Ignored when Registry or SourceLoader is set. When Registry, SourceLoader, and FS are all nil,
 	// filesystem require() is disabled so SSR JS can only load core and native modules.
 	FS fs.FS
 
-	// SourceLoader optionally overrides how require() loads module source files.
+	// SourceLoader optionally supplies a trusted module source loader.
 	// Ignored when Registry is set.
 	SourceLoader require.SourceLoader
 
