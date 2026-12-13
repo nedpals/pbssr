@@ -262,3 +262,30 @@ func TestValidateCancellationPreservesRevision(t *testing.T) {
 	files["entry"] = &fstest.MapFile{Data: []byte(bundleV1)}
 	assertBundleVersion(t, r, 1)
 }
+
+func TestCheckedRevision(t *testing.T) {
+	files := fstest.MapFS{}
+	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload()})
+	defer r.Close()
+	for _, tc := range []struct {
+		src                   string
+		want, active, created int64
+	}{
+		{"var other = {}", 0, 0, 0},
+		{bundleV1, 1, 1, 1},
+		{bundleV1, 1, 1, 1},
+		{"throw Error('broken')", 0, 1, 1},
+		{bundleV1, 1, 1, 1},
+		{bundleV2, 2, 2, 2},
+	} {
+		files["entry"] = &fstest.MapFile{Data: []byte(tc.src)}
+		rev, err := r.CheckedRevision(t.Context())
+		if rev != tc.want || (err != nil) != (tc.want == 0) || r.Revision() != tc.active || r.Stats().VMCreations != tc.created {
+			t.Fatalf("check %q: revision=%d err=%v stats=%+v", tc.src, rev, err, r.Stats())
+		}
+	}
+	r.Close()
+	if rev, err := r.CheckedRevision(t.Context()); rev != 0 || !errors.Is(err, runtime.ErrClosed) {
+		t.Fatalf("closed: %d %v", rev, err)
+	}
+}

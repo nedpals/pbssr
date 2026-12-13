@@ -231,7 +231,6 @@ type inflightCall struct {
 	entry  *cacheEntry
 	err    error
 	shared bool // published only on completion, after all policy checks
-
 }
 
 // ResponseCache wraps a Renderer with bounded LRU/TTL caching, singleflight
@@ -253,6 +252,7 @@ type ResponseCache struct {
 	bgWg     sync.WaitGroup
 
 	mu           sync.Mutex
+	revision     int64 // namespace for entries, inflight and revalidating
 	active       int
 	lru          *list.List
 	entries      map[string]*list.Element
@@ -351,15 +351,24 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, de
 		}
 		opts.Context = json.RawMessage(raw)
 	}
+	// Source checks and validation may run host code. Never hold mu here.
+	revision, err := c.renderer.rt.CheckedRevision(req.Context())
+	if err != nil {
+		return nil, "", err
+	}
+	now := c.cfg.Now()
 	c.mu.Lock()
 	if c.closed.Load() {
 		c.mu.Unlock()
 		return nil, "", ErrClosed
 	}
+	if c.syncRevisionLocked() != revision {
+		c.mu.Unlock()
+		return c.renderIndependent(req, opts, decision)
+	}
 
 	if elem, ok := c.entries[key]; ok {
 		entry := elem.Value.(*cacheEntry)
-		now := c.cfg.Now()
 		if now.Before(entry.freshUntil) {
 			c.lru.MoveToFront(elem)
 			c.hits.Add(1)
@@ -387,7 +396,7 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, de
 			if err := req.Context().Err(); err != nil {
 				return nil, "", err
 			}
-			if !call.shared {
+			if !call.shared || c.closed.Load() || c.renderer.rt.Revision() != revision {
 				// Never join another flight or publish the independent response.
 				return c.renderIndependent(req, opts, decision)
 			}
@@ -498,6 +507,9 @@ func (c *ResponseCache) finish(key string, call *inflightCall, work map[string]*
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.active--
+	// A run may have loaded a different bundle, or a predicate may have
+	// blocked across a publication. Never relabel that result.
+	c.syncRevisionLocked()
 	if work[key] != call {
 		return // Detached by invalidation or a concurrent restriction.
 	}
@@ -587,7 +599,24 @@ func (c *ResponseCache) InvalidatePrefix(prefix string) {
 func (c *ResponseCache) Purge() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.invalidateWorkLocked(func(string) bool { return true })
+	c.purgeLocked()
+}
+
+// A publication number never repeats. Matching at admission and completion
+// proves the render ran on that revision. Detached calls retain their capacity
+// until finish, and identity checks protect replacement work under the same key.
+func (c *ResponseCache) syncRevisionLocked() int64 {
+	current := c.renderer.rt.Revision()
+	if current != c.revision {
+		c.purgeLocked()
+		c.revision = current
+	}
+	return current
+}
+
+func (c *ResponseCache) purgeLocked() {
+	clear(c.inflight)
+	clear(c.revalidating)
 	c.lru.Init()
 	clear(c.entries)
 	c.totalBytes = 0
@@ -596,6 +625,9 @@ func (c *ResponseCache) Purge() {
 // Stats returns a snapshot of the cache counters and occupancy.
 func (c *ResponseCache) Stats() CacheStats {
 	c.mu.Lock()
+	if c.renderer != nil {
+		c.syncRevisionLocked()
+	}
 	entries := c.lru.Len()
 	totalBytes := c.totalBytes
 	c.mu.Unlock()

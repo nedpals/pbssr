@@ -122,8 +122,12 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   waiter leaves the original render running. Close cancels cache-owned work.
 - Refresh errors retain stale data within the grace window. A rejected refresh
   evicts the entry and prevents overlapping work for that key from publishing.
-  Already served stale responses cannot be recalled. The cache does not track
-  validated bundle generations yet. Replace the cache on bundle changes.
+  Already served stale responses cannot be recalled.
+- Cache lookups check the runtime source. Cold starts and reloads can run
+  initialization hooks in a validation VM before rendering. A rejected build
+  returns an error even on a would-be hit. The renderer detects changes by
+  modification time or size. Set `FixedBundle` to skip checks after publication.
+  A new revision retires previous entries, misses and refreshes together.
 - `PoolSize` bounds idle retention. Set `MaxConcurrent` to bound active VM creation.
   `MaxIdleTime` evicts on later acquisition, not through a background reaper.
 - On both `runtime.Config` and renderer `Config`, nonpositive values select

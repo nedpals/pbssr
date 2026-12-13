@@ -108,7 +108,7 @@ Decide separately whether to look up a request, share its response and store it.
 
 [Cache privacy tests](../cache_privacy_test.go) cover concurrent waiters, status restrictions, callback vetoes, cancellation, close, public context snapshots and a private refresh overlapping an expired miss. [Cache tests](../cache_test.go) cover stale eviction and invalidation during rendering. Each Site owns a separate cache. See [compatibility](../COMPATIBILITY.md#pooling-caching-and-resource-limits) for the current limits.
 
-The [runtime revision](../DOCS.md#standalone-runtime-bundle-sources) identifies the current publication within one runtime. Cache work under #125 still needs to include the active generation in lookup and in-flight keys, retire old entries and work on a generation change, and test that a late miss or refresh cannot publish or share a retired result. A revision snapshot alone cannot detect unobserved source changes or pin an in-flight render.
+The cache checks the [runtime revision](../DOCS.md#standalone-runtime-bundle-sources) before lookup and scopes entries, misses and refreshes to one validated publication. On a revision change or runtime close it discards entries and detaches work. It rechecks the publication at completion and before a waiter uses the response. The [cache revision tests](../cache_revision_test.go) cover cold starts, rejected builds, reload during a miss or refresh, close and invalidation. See [cache behavior](../DOCS.md#caching-and-singleflight) for the renderer’s file metadata checks.
 
 ### Fetch and redirects (#124, #126, #135)
 

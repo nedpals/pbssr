@@ -1,0 +1,245 @@
+package pbssr
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/dop251/goja"
+)
+
+func writeCacheBundle(t *testing.T, path, version string) {
+	t.Helper()
+	// Different sizes make the legacy renderer's metadata check deterministic.
+	src := fmt.Sprintf(`globalThis.__PB_SSR__ = {fetch(){ return new Response(%q) }}`, version)
+	if version == "broken" {
+		src = `throw Error("bad candidate")`
+	}
+	if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkCachePage(t *testing.T, c *ResponseCache, status CacheStatus, body string) {
+	t.Helper()
+	res, got, err := c.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := readBodyString(t, res); got != status || b != body {
+		t.Fatalf("got %s %q, want %s %q", got, b, status, body)
+	}
+}
+
+func TestCacheRevisionLookup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bundle.js")
+	writeCacheBundle(t, path, "one")
+	r := New(Config{BundlePath: path})
+	defer r.Close()
+	c := NewResponseCache(r, CacheConfig{TTL: time.Hour, KeyFunc: func(*http.Request, FetchOptions) (string, bool) { return "constant", true }})
+	defer c.Close()
+	key, ok := c.Key(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
+	if !ok || r.Runtime().Revision() != 0 {
+		t.Fatal("key should work before publication")
+	}
+	checkCachePage(t, c, CacheMiss, "one")
+	before := r.Stats()
+	checkCachePage(t, c, CacheHit, "one")
+	if r.Stats().VMCreations != before.VMCreations {
+		t.Fatal("unchanged hit initialized a VM")
+	}
+	writeCacheBundle(t, path, "broken")
+	if got := <-startCacheFetch(c, t.Context(), "/page"); got.err == nil || !strings.Contains(got.err.Error(), "bad candidate") || got.res != nil || r.Runtime().Revision() != 1 || c.Stats().Entries != 1 {
+		t.Fatalf("rejected reload: %+v, %+v", got, c.Stats())
+	}
+	writeCacheBundle(t, path, "second")
+	checkCachePage(t, c, CacheMiss, "second")
+	checkCachePage(t, c, CacheHit, "second")
+	c.Invalidate(key)
+	checkCachePage(t, c, CacheMiss, "second")
+	writeCacheBundle(t, path, "one")
+	checkCachePage(t, c, CacheMiss, "one")
+	c.InvalidatePrefix("GET||/pa")
+	checkCachePage(t, c, CacheMiss, "one")
+	if r.Runtime().Revision() != 3 {
+		t.Fatal("rollback should publish a new revision")
+	}
+	r.Close()
+	if got := <-startCacheFetch(c, t.Context(), "/page"); !errors.Is(got.err, ErrClosed) || got.res != nil || c.Stats().Entries != 0 {
+		t.Fatalf("closed: %+v, %+v", got, c.Stats())
+	}
+}
+
+type countingBundleFS struct {
+	fs.FS
+	opens atomic.Int32
+}
+
+func (f *countingBundleFS) Open(name string) (fs.File, error) { f.opens.Add(1); return f.FS.Open(name) }
+
+func TestCacheRevisionFixedHit(t *testing.T) {
+	dir := t.TempDir()
+	writeCacheBundle(t, filepath.Join(dir, "entry"), "fixed")
+	files := &countingBundleFS{FS: os.DirFS(dir)}
+	r := New(Config{BundleFS: files, BundlePath: "entry", FixedBundle: true})
+	defer r.Close()
+	c := NewResponseCache(r, CacheConfig{})
+	defer c.Close()
+	checkCachePage(t, c, CacheMiss, "fixed")
+	opens, stats := files.opens.Load(), r.Stats()
+	checkCachePage(t, c, CacheHit, "fixed")
+	if files.opens.Load() != opens || r.Stats().VMCreations != stats.VMCreations {
+		t.Fatal("fixed hit touched the source or initialized a VM")
+	}
+}
+
+func TestCacheRevisionRetiresWork(t *testing.T) {
+	for _, phase := range []string{"render", "store", "refresh", "close"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "bundle.js")
+				writeCacheBundle(t, path, "old")
+				started, release := make(chan struct{}), make(chan struct{})
+				var blocked atomic.Bool
+				block := func() {
+					if blocked.CompareAndSwap(false, true) {
+						close(started)
+						<-release
+					}
+				}
+				r := New(Config{BundlePath: path, OnInitVM: func(vm *goja.Runtime) error {
+					if phase == "render" {
+						return vm.Set("pause", block)
+					}
+					return nil
+				}})
+				defer r.Close()
+				if phase == "render" {
+					if err := os.WriteFile(path, []byte(`globalThis.__PB_SSR__={fetch(){pause();return new Response("old")}}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var clock atomic.Int64
+				c := NewResponseCache(r, CacheConfig{
+					TTL: time.Second, StaleWhileRevalidate: time.Minute,
+					Now: func() time.Time { return time.Unix(clock.Load(), 0) },
+					CacheableResponse: func(*http.Response) bool {
+						if phase != "render" && (phase != "refresh" || clock.Load() > 0) {
+							block()
+						}
+						return true
+					},
+				})
+				defer c.Close()
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				var first, waiter <-chan cacheResult
+				if phase == "refresh" {
+					checkCachePage(t, c, CacheMiss, "old")
+					clock.Store(1)
+					checkCachePage(t, c, CacheStale, "old")
+				} else {
+					first = startCacheFetch(c, t.Context(), "/page")
+				}
+				<-started
+				if first != nil {
+					waiter = startCacheFetch(c, t.Context(), "/page")
+					synctest.Wait() // the second request has joined the blocked miss
+				}
+				if phase == "close" {
+					r.Close()
+				} else {
+					writeCacheBundle(t, path, "replacement")
+					if err := r.Runtime().Validate(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if phase != "store" {
+						// A current miss must not wait for retired work.
+						select {
+						case got := <-startCacheFetch(c, t.Context(), "/page"):
+							if got.err != nil || got.status != CacheMiss || readBodyString(t, got.res) != "replacement" {
+								t.Fatalf("replacement: %+v", got)
+							}
+						case <-time.After(5 * time.Second):
+							t.Fatal("joined retired work")
+						}
+					}
+				}
+				unblock()
+				if first != nil {
+					if got := <-first; got.err != nil || got.status != CacheMiss || readBodyString(t, got.res) != "old" {
+						t.Fatalf("initiator: %+v", got)
+					}
+					got := <-waiter
+					if phase == "close" {
+						if !errors.Is(got.err, ErrClosed) || got.res != nil {
+							t.Fatalf("closed waiter: %+v", got)
+						}
+					} else if got.err != nil || got.status != CacheBypass || readBodyString(t, got.res) != "replacement" {
+						t.Fatalf("waiter: %+v", got)
+					}
+				}
+				c.bgWg.Wait()
+				switch phase {
+				case "close", "store":
+					if stats := c.Stats(); stats.Entries != 0 || stats.Bytes != 0 || stats.Coalesced != 0 {
+						t.Fatalf("retired publication: %+v", stats)
+					}
+				default:
+					checkCachePage(t, c, CacheHit, "replacement")
+				}
+			})
+		})
+	}
+}
+
+// Change the file after the source check, while deciding whether to use the
+// entry. Either another owner publishes first or the expired miss does it.
+func TestCacheRevisionChangesDuringLookup(t *testing.T) {
+	for _, publish := range []bool{false, true} {
+		t.Run(fmt.Sprintf("publish=%t", publish), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "entry")
+			writeCacheBundle(t, path, "old")
+			r := New(Config{BundlePath: path})
+			defer r.Close()
+			var change atomic.Bool
+			var clock atomic.Int64
+			c := NewResponseCache(r, CacheConfig{TTL: time.Second, Now: func() time.Time {
+				if change.Swap(false) {
+					writeCacheBundle(t, path, "replacement")
+					if publish {
+						if err := r.Runtime().Validate(t.Context()); err != nil {
+							t.Error(err)
+						}
+					} else {
+						clock.Store(2)
+					}
+				}
+				return time.Unix(clock.Load(), 0)
+			}})
+			defer c.Close()
+			checkCachePage(t, c, CacheMiss, "old")
+			change.Store(true)
+			status := CacheMiss
+			if publish {
+				status = CacheBypass
+			}
+			checkCachePage(t, c, status, "replacement")
+			if c.Stats().Entries != 0 {
+				t.Fatal("cross-revision response published")
+			}
+			checkCachePage(t, c, CacheMiss, "replacement")
+			checkCachePage(t, c, CacheHit, "replacement")
+		})
+	}
+}

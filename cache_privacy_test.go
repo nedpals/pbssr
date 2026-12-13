@@ -347,17 +347,18 @@ func TestCacheStatusAndHeaderRestrictions(t *testing.T) {
 
 func TestCacheRefreshSnapshotsPublicContext(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	var inits atomic.Int32
+	var renders atomic.Int32
 	r := New(Config{
 		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
-   fetch(req, ctx) { return new Response(ctx.label) }
+   fetch(req, ctx) { pause(); return new Response(ctx.label) }
   };`),
-		OnInitVM: func(*goja.Runtime) error {
-			if inits.Add(1) == 2 {
-				close(started)
-				<-release
-			}
-			return nil
+		OnInitVM: func(vm *goja.Runtime) error {
+			return vm.Set("pause", func() {
+				if renders.Add(1) == 2 {
+					close(started)
+					<-release
+				}
+			})
 		},
 	})
 	defer r.Close()

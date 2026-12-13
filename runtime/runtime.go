@@ -143,6 +143,7 @@ type bundleState struct {
 type Runtime struct {
 	cfg     Config
 	bundle  Bundle
+	checks  chan struct{}
 	slots   chan struct{}
 	workers chan struct{}
 
@@ -211,6 +212,7 @@ func New(cfg Config) *Runtime {
 		cfg: cfg, bundle: bundle, closing: make(chan struct{}), drained: make(chan struct{}),
 		abort: abort, cancelActive: cancel,
 		workers: make(chan struct{}, cfg.MaxAsyncWorkers),
+		checks:  make(chan struct{}, 1),
 	}
 	if cfg.MaxConcurrent > 0 {
 		r.slots = make(chan struct{}, cfg.MaxConcurrent)
@@ -426,8 +428,25 @@ func (r *Runtime) admit() bool {
 // needed. It checks the configured global without invoking exports, running
 // run hooks or warming the pool. RenderTimeout applies as it does for Run.
 func (r *Runtime) Validate(ctx context.Context) error {
+	_, err := r.validate(ctx, true)
+	return err
+}
+
+// CheckedRevision checks the configured source and validates a cold or changed
+// bundle before returning its publication number. Unchanged sources need no VM.
+// As with Revision, another run can supersede the result immediately.
+func (r *Runtime) CheckedRevision(ctx context.Context) (int64, error) {
+	if !r.bundle.devReload {
+		if rev := r.Revision(); rev != 0 {
+			return rev, nil
+		}
+	}
+	return r.validate(ctx, false)
+}
+
+func (r *Runtime) validate(ctx context.Context, alwaysInit bool) (int64, error) {
 	if !r.admit() {
-		return ErrClosed
+		return 0, ErrClosed
 	}
 	defer r.activity.Done()
 	if ctx == nil {
@@ -439,21 +458,41 @@ func (r *Runtime) Validate(ctx context.Context) error {
 		defer cancel()
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
+	}
+	if !alwaysInit {
+		// Bound concurrent cold starts and reload checks from cache callers.
+		// Runs and explicit validation can still publish concurrently.
+		select {
+		case r.checks <- struct{}{}:
+			defer func() { <-r.checks }()
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-r.closing:
+			return 0, ErrClosed
+		}
 	}
 	load, err := r.loadState()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := r.execute(ctx, load, r.newVMState(), true, nil); err != nil {
-		return err
+	if alwaysInit || load.candidate {
+		if _, err := r.execute(ctx, load, r.newVMState(), true, nil); err != nil {
+			return 0, err
+		}
 	}
-	if st := r.current(); st == nil {
-		return ErrClosed
+	r.mu.Lock()
+	st, revision := r.state, r.bundleReloads
+	r.mu.Unlock()
+	if st == nil {
+		return 0, ErrClosed
 	} else if st != load.state {
-		return errSuperseded
+		return 0, errSuperseded
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }
 
 // Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize) VMs into the idle pool.

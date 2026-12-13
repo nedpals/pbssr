@@ -91,6 +91,8 @@ A failed read, compilation or VM initialization returns an error and leaves the 
 
 `rt.Revision()` reads the active publication number within this runtime. It returns zero before first publication and after close. Each publication advances the number, even when rolling back to previously published bytes. Reading it skips source checks and gives no guarantee about which revision a later run will use.
 
+Use `rt.CheckedRevision(ctx)` to check the configured source first. A cold or changed bundle requires a fresh validation VM. An unchanged source skips VM initialization. Concurrent checks serialize within a runtime, so avoid calling this method recursively from validation hooks. On failure it returns zero and an error. Like `Revision`, a successful check cannot pin a later run.
+
 An explicit `runtime.Config.Bundle` takes precedence over all legacy source fields, including `FixedBundle`. With a zero `Bundle`, legacy selection still uses non-empty `BundleBytes` first, then `BundleFS` if supplied, otherwise disk. `BundlePath` takes precedence over the path derived from `BuildDir`. Legacy disk and FS reload still checks modification time and size unless `FixedBundle` is set.
 
 ### Renderer defaults
@@ -370,6 +372,10 @@ Each Site owns a separate cache. Use a separate cache per renderer and site when
 2. The key includes method, normalized configured origin, path and query, partition and all Accept-Encoding values. `KeyFunc` can add a variant or veto caching by returning false or an empty key. Treat callback inputs as read-only. Use `cache.Key(req, opts)` with prepared options for exact invalidation. URL prefix invalidation covers encoding and custom variants.
 3. Only 200, 301 and 308 can be shared. Set `StatusCodes: []int{http.StatusOK}` to restrict this to 200. A nil slice keeps the defaults and an empty slice denies all statuses. PBSSR rejects cookies, restrictive or unknown cache directives, Pragma and unsupported Vary fields. Cookie and Authorization are always absent on eligible requests. Accept-Encoding is keyed.
 4. Responses larger than a quarter of `MaxBytes` skip storage. The optional `CacheableResponse` predicate can veto remaining candidates. Only a stored response reaches coalesced callers. Otherwise each waiter renders independently in a fresh VM and reports BYPASS. The initiating caller can still receive its own response.
+
+The cache checks the bundle before lookup, including fresh and stale hits. Fixed and byte-backed bundles need only a revision read after publication. Reloadable renderers check file size and modification time, just as they do on a render. Ensure at least one changes when replacing a file. A failed check returns an error and leaves the last validated revision active.
+
+Each revision has its own cache entries, misses and refreshes. On observing a replacement or runtime close, the cache drops the previous entries and detaches outstanding work. A render spanning a revision change can finish for its initiator alone. Exact keys and prefixes stay valid across revisions.
 
 `MaxInFlight` defaults to 64 cache-owned miss and refresh goroutines. At capacity new misses render synchronously without caching and stale hits skip refresh. Use the renderer's `MaxConcurrent` to bound active VM execution. The cache snapshots public context as JSON before starting background work. Invalidate or purge on data changes. See [compatibility](COMPATIBILITY.md#pooling-caching-and-resource-limits) for refresh and reload behavior.
 
