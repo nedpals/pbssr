@@ -112,7 +112,7 @@ Keep coalescing off until [cache tests](../cache_test.go) show that only the ori
 
 [#126](https://github.com/nedpals/playground/issues/126) tests normalized targets and methods, default denial, redirect authorization and credential scoping, and address checks with a controlled resolver and dialer. The renderer verifies that its explicit origin takes precedence over client Host and forwarded headers, and the route adapters verify recursion guards. See the [Fetch tests](../fetch/authorization_test.go), [transport tests](../fetch/outbound_test.go), [renderer security tests](../security_test.go), and [usage docs](../DOCS.md#fetch-routing-outbound-transport-and-security).
 
-Trusted-proxy configuration and application request classification remain under [#124](https://github.com/nedpals/playground/issues/124). The reusable method and path matcher remains under [#135](https://github.com/nedpals/playground/issues/135).
+Trusted-proxy configuration and application request classification remain under [#124](https://github.com/nedpals/playground/issues/124). The optional `fetch.AllowRoutes` predicate validates method/path patterns and rejects ambiguous path metadata; query restrictions and handler authorization remain the host’s responsibility.
 
 ### Resource limits (#123, #127)
 
