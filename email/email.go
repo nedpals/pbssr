@@ -72,7 +72,8 @@ type Config struct {
 	Runtime runtime.Config
 }
 
-// Renderer renders email templates using a pooled Goja runtime without HTTP or fetch bindings.
+// Renderer renders email templates in fresh Goja VMs without HTTP or fetch bindings by default.
+// Rendering is offline; delivery is the host application’s responsibility.
 type Renderer struct {
 	rt *runtime.Runtime
 }
@@ -147,7 +148,7 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 	if name == "" {
 		return Message{}, fmt.Errorf("%w: empty template name", ErrTemplateNotFound)
 	}
-	msg, err := runtime.Call[Message](r.rt, ctx, "render", name, props)
+	msg, err := runtime.CallWithOptions[Message](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "render", name, props)
 	if err != nil {
 		if strings.Contains(err.Error(), "pbssr/email: unknown template") {
 			return Message{}, fmt.Errorf("%w: %w", ErrTemplateNotFound, err)
@@ -162,10 +163,11 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 
 // Templates lists the templates exposed by the email bundle.
 func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
-	return runtime.Call[[]TemplateInfo](r.rt, ctx, "list")
+	return runtime.CallWithOptions[[]TemplateInfo](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "list")
 }
 
 // Warmup pre-initializes up to min(n, poolSize) VMs in the underlying runtime.
+// Render and Templates use fresh VMs and do not consume these pooled VMs.
 func (r *Renderer) Warmup(ctx context.Context, n int) error {
 	return r.rt.Warmup(ctx, n)
 }
@@ -180,7 +182,8 @@ func (r *Renderer) Stats() runtime.Stats {
 	return r.rt.Stats()
 }
 
-// Runtime returns the underlying pbssr/runtime.Runtime.
+// Runtime returns the underlying pbssr/runtime.Runtime. Direct runtime calls use
+// runtime reuse semantics and do not inherit the fresh email render guarantee.
 func (r *Renderer) Runtime() *runtime.Runtime {
 	return r.rt
 }

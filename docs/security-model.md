@@ -14,7 +14,7 @@ Go code has to honor cancellation. PBSSR can't impose a hard heap or CPU limit o
 
 The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with updates for [#126](https://github.com/nedpals/playground/issues/126) and HTTP request privacy under [#124](https://github.com/nedpals/playground/issues/124).
 
-- [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Direct runtime calls and email still reuse VMs by default. Email leaves Fetch out by default.
+- [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Email Render and Templates use fresh VMs and leave Fetch out by default. Direct runtime calls still reuse VMs by default.
 - Incoming credentials, credentials selected by the host for JS or subrequests, unclassified application context, PocketBase authentication, and restrictive host response headers force private rendering. Private responses use `Cache-Control: private, no-store`. `ContextIsPublic` classifies application context independently of `CachePartition`. Site can classify its own template metadata.
 - The optional [ResponseCache](../cache.go) applies request privacy before its key callback. FreshVM and BypassCache skip lookup, sharing, storage and revalidation. Streaming skips the cache. Public requests waiting for the same render can still receive responses that the cache declines to store.
 - [Fetch](../fetch/transport.go) requires an explicit method and route grant plus a handler for in-process dispatch. The host selects which headers the handler receives and runs its normal authorization middleware. The internal marker lets adapters stop recursive renders. JS-supplied Cookie and Authorization are rejected by default on in-process calls.
@@ -51,7 +51,7 @@ Operators must also limit how much work the process accepts and how often client
 
 ### When to reuse a VM or a response
 
-The HTTP request policy implements the first slice of [#124](https://github.com/nedpals/playground/issues/124). Email fresh defaults, canonical origin and trusted-proxy configuration, and explicit fallback opt-in remain #124 substeps. Raw runtime reuse and config consolidation remain separate work.
+The HTTP request policy implements the first slice of [#124](https://github.com/nedpals/playground/issues/124). Canonical origin and trusted-proxy configuration, and explicit fallback opt-in remain #124 substeps. Raw runtime reuse and config consolidation remain separate work.
 
 Treat a request as private if any of these apply, even when the host chose Public or supplied a cache partition.
 
@@ -70,7 +70,7 @@ The most restrictive rule wins. The host still authorizes access before assertin
 | Public, with the host opting into reuse of an audited bundle | May reuse a VM | Same checks as Public |
 | FreshVM set explicitly | Always run in a fresh VM | Bypass |
 | BypassCache set explicitly | Keep the VM choice above | Bypass |
-| Email | Private and fresh by default. Always use a fresh VM for personal data. Reuse requires an explicit opt-in for audited, public, stateless work. | None |
+| Email | Render and Templates use fresh VMs. Direct calls through the exposed runtime have separate reuse semantics; use them only with an audited, public, stateless workload if pooling. Warmup does not accelerate fresh email calls. | None |
 | Direct runtime Call or Run | Fresh by default. The caller classifies the data and may opt into reuse only for audited, stateless work. | No HTTP policy or response cache |
 
 A public cache hit can skip rendering entirely. Set FreshVM explicitly to force a new render. Setting the pool size only controls how many VMs the pool can hold.

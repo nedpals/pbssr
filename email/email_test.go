@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr/email"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 //go:embed testdata/bundle/server/entry-email.cjs
@@ -235,5 +236,46 @@ func TestFSAndEmbedLoading(t *testing.T) {
 	defer r2.Close()
 	if msg, err := r2.Render(ctx, "welcome", map[string]any{"name": "Embed"}); err != nil || msg.HTML != "<h1>Hello Embed</h1>" {
 		t.Fatalf("embed.FS render: %+v, err=%v", msg, err)
+	}
+}
+
+// A bundle can retain inputs in closures, which pool cleanup cannot reset.
+func TestEmailCallsUseFreshVMs(t *testing.T) {
+	bundle := `
+	let previous = "initial";
+	globalThis.__PB_EMAIL__ = {
+	  render(name, props) {
+	    const result = previous;
+	    previous = props.secret;
+	    return {html: result, text: result};
+	  },
+	  list() { const result = previous; previous = "from list"; return [{name: result}]; }
+	};`
+	r := email.New(email.Config{BundleBytes: []byte(bundle), Runtime: runtime.Config{PoolSize: 1}})
+	defer r.Close()
+	ctx := context.Background()
+	if err := r.Warmup(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	// Poison the idle VM through the explicitly exposed raw runtime.
+	if _, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "x", map[string]any{"secret": "pooled secret"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"alice secret", "bob secret"} {
+		msg, err := r.Render(ctx, "x", map[string]any{"secret": secret})
+		if err != nil || msg.HTML != "initial" {
+			t.Fatalf("fresh render: %+v, %v", msg, err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		list, err := r.Templates(ctx)
+		if err != nil || len(list) != 1 || list[0].Name != "initial" {
+			t.Fatalf("fresh list: %+v, %v", list, err)
+		}
+	}
+	// Fresh calls bypass and do not overwrite the idle pool.
+	msg, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "x", map[string]any{"secret": "last"})
+	if err != nil || msg.HTML != "pooled secret" {
+		t.Fatalf("raw pooled call: %+v, %v", msg, err)
 	}
 }
