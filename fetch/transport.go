@@ -30,6 +30,7 @@ func IsSubrequest(r *http.Request) bool {
 }
 
 type subrequestParams struct {
+	budget               *runBudget
 	handler              http.Handler
 	allowFetch           func(*http.Request) bool
 	allowJSCredentials   bool
@@ -80,6 +81,12 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 
 		var bodyReader io.Reader
 		if hasBody {
+			// The first upload was charged during serialization.
+			if redirects > 0 {
+				if err := p.budget.charge(len(bodyBytes)); err != nil {
+					return subrequestResult{typeErr: err.Error()}
+				}
+			}
 			bodyReader = bytes.NewReader(bodyBytes)
 		}
 
@@ -171,7 +178,9 @@ func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, met
 	if err != nil {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: invalid subrequest", method, resolved.String())}
 	}
-	req = req.WithContext(context.WithValue(subCtx, subrequestContextKey{}, true))
+	ctx, cancel := context.WithCancel(subCtx)
+	defer cancel()
+	req = req.WithContext(context.WithValue(ctx, subrequestContextKey{}, true))
 	req.Host = resolved.Host
 	req.URL.Scheme = resolved.Scheme
 	req.URL.Host = resolved.Host
@@ -186,31 +195,26 @@ func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, met
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: subrequest is not allowed during SSR", method, resolved.String())}
 	}
 
-	rec := httptest.NewRecorder()
-	if p.maxRespBytes > 0 {
-		limited := &limitedRecorder{ResponseRecorder: rec, remaining: p.maxRespBytes}
-		p.handler.ServeHTTP(limited, req)
-		if limited.exceeded {
-			return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: SSR subresponse exceeded the buffer limit", method, resolved.String())}
-		}
-	} else {
-		p.handler.ServeHTTP(rec, req)
+	rec := &limitedRecorder{ResponseRecorder: httptest.NewRecorder(), ctx: ctx, cancel: cancel, budget: p.budget, limit: p.maxRespBytes}
+	p.handler.ServeHTTP(rec, req)
+	if rec.err != nil {
+		return responseError(rec.err)
 	}
-
 	if err := subCtx.Err(); err != nil {
 		return subrequestResult{ctxErr: err}
 	}
-
 	res := rec.Result()
-	respBody, readErr := io.ReadAll(res.Body)
-	_ = res.Body.Close()
-	if readErr != nil {
-		return subrequestResult{goErr: readErr}
-	}
-	return subrequestResult{
-		status:  res.StatusCode,
-		headers: res.Header,
-		body:    respBody,
+	return subrequestResult{status: res.StatusCode, headers: res.Header, body: rec.Body.Bytes()}
+}
+
+func responseError(err error) subrequestResult {
+	switch err {
+	case ErrResponseBodyTooLarge:
+		return subrequestResult{typeErr: "fetch: SSR subresponse exceeded the buffer limit"}
+	case ErrFetchBytesExceeded:
+		return subrequestResult{typeErr: err.Error()}
+	default:
+		return subrequestResult{goErr: err}
 	}
 }
 
@@ -218,7 +222,9 @@ func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, metho
 	if p.disableOutboundFetch || p.allowOutboundFetch == nil {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: external network requests are disabled during SSR", method, resolved.String())}
 	}
-	req, err := http.NewRequestWithContext(subCtx, method, resolved.String(), bodyReader)
+	ctx, cancel := context.WithCancel(subCtx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, resolved.String(), bodyReader)
 	if err != nil {
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: invalid outbound request", method, resolved.String())}
 	}
@@ -241,21 +247,18 @@ func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, metho
 		}
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: %v", method, resolved.String(), err)}
 	}
-	var respBody []byte
-	if p.maxRespBytes > 0 {
-		respBody, err = io.ReadAll(io.LimitReader(resp.Body, int64(p.maxRespBytes)+1))
-	} else {
-		respBody, err = io.ReadAll(resp.Body)
+	defer resp.Body.Close()
+	reader := &responseReader{ctx: ctx, body: resp.Body, budget: p.budget, remaining: p.maxRespBytes}
+	if reader.remaining <= 0 {
+		reader.remaining = -1
 	}
-	_ = resp.Body.Close()
+	respBody, err := io.ReadAll(reader)
 	if err != nil {
+		cancel()
 		if subErr := subCtx.Err(); subErr != nil {
 			return subrequestResult{ctxErr: subErr}
 		}
-		return subrequestResult{goErr: err}
-	}
-	if p.maxRespBytes > 0 && len(respBody) > p.maxRespBytes {
-		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: SSR subresponse exceeded the buffer limit", method, resolved.String())}
+		return responseError(err)
 	}
 	return subrequestResult{
 		status:  resp.StatusCode,
@@ -282,31 +285,80 @@ func newSubrequest(method, target string, body io.Reader) (req *http.Request, er
 	return httptest.NewRequest(method, target, body), nil
 }
 
-type limitedRecorder struct {
-	*httptest.ResponseRecorder
+type responseReader struct {
+	ctx       context.Context
+	body      io.Reader
+	budget    *runBudget
 	remaining int
-	exceeded  bool
 }
 
-func (r *limitedRecorder) reserve(size int) bool {
-	if r.exceeded || size > r.remaining {
-		r.exceeded = true
-		return false
+func (r *responseReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
 	}
-	r.remaining -= size
-	return true
+	if len(p) == 0 {
+		return 0, nil
+	}
+	// Probe for EOF only at a boundary. Never add one to a configured
+	// limit (which may be MaxInt), or return the probe byte to the caller.
+	size := min(len(p), 32<<10)
+	if r.remaining >= 0 {
+		size = min(size, max(1, r.remaining))
+	}
+	reserved, err := r.budget.reserveRead(r.ctx, size)
+	if err != nil {
+		return 0, err
+	}
+	n, err := r.body.Read(p[:max(1, reserved)])
+	if chargeErr := r.budget.finishRead(reserved, n); chargeErr != nil {
+		return 0, chargeErr
+	}
+	if r.remaining >= 0 {
+		if n > r.remaining {
+			return 0, ErrResponseBodyTooLarge
+		}
+		r.remaining -= n
+	}
+	return n, err
+}
+
+type limitedRecorder struct {
+	*httptest.ResponseRecorder
+	ctx    context.Context
+	cancel context.CancelFunc
+	budget *runBudget
+	limit  int
+	err    error
+}
+
+func (r *limitedRecorder) reserve(size int) error {
+	if r.err != nil {
+		return r.err
+	}
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if r.limit > 0 && size > r.limit-r.Body.Len() {
+		r.err = ErrResponseBodyTooLarge
+	} else {
+		r.err = r.budget.charge(size)
+	}
+	if r.err != nil {
+		r.cancel()
+	}
+	return r.err
 }
 
 func (r *limitedRecorder) Write(body []byte) (int, error) {
-	if !r.reserve(len(body)) {
-		return 0, ErrResponseBodyTooLarge
+	if err := r.reserve(len(body)); err != nil {
+		return 0, err
 	}
 	return r.ResponseRecorder.Write(body)
 }
 
 func (r *limitedRecorder) WriteString(body string) (int, error) {
-	if !r.reserve(len(body)) {
-		return 0, ErrResponseBodyTooLarge
+	if err := r.reserve(len(body)); err != nil {
+		return 0, err
 	}
 	return r.ResponseRecorder.WriteString(body)
 }

@@ -14,11 +14,17 @@ import (
 
 const (
 	defaultMaxFetchCount         = 32
+	defaultMaxConcurrentFetches  = 4
+	defaultMaxTotalFetchBytes    = 32 << 20
 	defaultMaxFetchResponseBytes = 8 << 20        // 8 MiB
 	defaultMaxRequestBodyBytes   = int64(1 << 20) // 1 MiB
 )
 
 var (
+	// ErrFetchConcurrency indicates that all Fetch slots in the run are busy.
+	ErrFetchConcurrency = errors.New("pbssr: concurrent fetch limit reached")
+	// ErrFetchBytesExceeded indicates insufficient aggregate body budget.
+	ErrFetchBytesExceeded = errors.New("pbssr: total fetch byte limit exceeded")
 	// ErrRequestBodyTooLarge is returned when a streamed or buffered request body exceeds MaxRequestBodyBytes.
 	ErrRequestBodyTooLarge = errors.New("pbssr: request body too large")
 	// ErrResponseBodyTooLarge is returned when a fetch subresponse exceeds MaxFetchResponseBytes.
@@ -53,9 +59,14 @@ type Config struct {
 	AllowOutboundFetch func(*http.Request) bool
 	// MaxFetchCount limits fetch() calls per run. Zero defaults to 32; negative is unlimited.
 	MaxFetchCount int
+	// MaxConcurrentFetches limits active fetch() calls per run. Zero defaults to 4; negative is unlimited.
+	MaxConcurrentFetches int
+	// MaxTotalFetchBytes limits combined Fetch request and response bodies per run.
+	// Zero defaults to 32 MiB; negative is unlimited.
+	MaxTotalFetchBytes int64
 	// MaxFetchResponseBytes limits each fetch() response body. Zero defaults to 8 MiB; negative is unlimited.
 	MaxFetchResponseBytes int
-	// MaxRequestBodyBytes limits streamed request body size. Zero defaults to 1 MiB; negative is unlimited.
+	// MaxRequestBodyBytes limits each Fetch request body. Zero defaults to 1 MiB; negative is unlimited.
 	MaxRequestBodyBytes int64
 }
 
@@ -117,6 +128,12 @@ type Module struct {
 
 // New creates a new fetch Module with the provided configuration.
 func New(cfg Config) *Module {
+	if cfg.MaxConcurrentFetches == 0 {
+		cfg.MaxConcurrentFetches = defaultMaxConcurrentFetches
+	}
+	if cfg.MaxTotalFetchBytes == 0 {
+		cfg.MaxTotalFetchBytes = defaultMaxTotalFetchBytes
+	}
 	if cfg.MaxFetchCount == 0 {
 		cfg.MaxFetchCount = defaultMaxFetchCount
 	}
@@ -135,8 +152,8 @@ func Enable(v *runtime.VM, cfg Config) error {
 }
 
 type vmState struct {
-	fetchCount int
-	cleanups   []func()
+	budget   *runBudget
+	cleanups []func()
 }
 
 // InitVM implements runtime.Module.
@@ -146,8 +163,8 @@ func (m *Module) InitVM(v *runtime.VM) error {
 	}
 	vm := v.Goja()
 	state := &vmState{}
-	v.OnReset(func() {
-		state.fetchCount = 0
+	v.OnRunEnd(func() {
+		state.budget = nil
 		for _, fn := range state.cleanups {
 			fn()
 		}
@@ -163,25 +180,27 @@ func (m *Module) InitVM(v *runtime.VM) error {
 		}
 	}
 
-	maxReqBytes := m.cfg.MaxRequestBodyBytes
-	if maxReqBytes < 0 {
-		maxReqBytes = 0
-	}
-	if err := vm.Set("__pbssrMaxRequestBodyBytes", maxReqBytes); err != nil {
-		return err
-	}
-	if err := vm.Set("__pbssrFetch", func(call goja.FunctionCall) goja.Value {
-		return m.handleFetchCall(v, state, call)
-	}); err != nil {
-		return err
-	}
 	if err := installFormDataParser(vm); err != nil {
 		return err
 	}
-	if _, err := vm.RunProgram(compiledFetchWrapper); err != nil {
+	wrapper, err := vm.RunProgram(compiledFetchWrapper)
+	if err != nil {
 		return err
 	}
-	return nil
+	install, _ := goja.AssertFunction(wrapper)
+	_, err = install(goja.Undefined(), vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		if !v.InRun() {
+			panic(vm.NewTypeError("fetch: no active request context"))
+		}
+		if state.budget == nil {
+			state.budget = &runBudget{remaining: m.cfg.MaxTotalFetchBytes}
+		}
+		if err := state.budget.admit(m.cfg); err != nil {
+			panic(vm.NewTypeError("fetch: %s", err))
+		}
+		return m.newOperation(v, state)
+	}))
+	return err
 }
 
 func installLocation(vm *goja.Runtime, v *runtime.VM) error {

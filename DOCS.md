@@ -82,8 +82,10 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | `MaxRendersPerVM` | `500` | Recycles pooled VMs to bound JS module-cache heap growth |
 | `MaxIdleTime` | `5m` | Evicts idle VMs on subsequent acquisition |
 | `MaxFetchCount` | `32` | Max `fetch()` calls per render |
+| `MaxConcurrentFetches` | `4` | Active JS fetch calls per render, including uploads |
+| `MaxTotalFetchBytes` | `32 MiB` | Combined JS fetch request and response bodies per render |
 | `MaxFetchResponseBytes` | `8 MiB` | Max buffered bytes per subrequest response |
-| `MaxRequestBodyBytes` | `1 MiB` | Max buffered incoming HTTP body for `Fetch`/`ServeFetch` |
+| `MaxRequestBodyBytes` | `1 MiB` | Max bytes per JS fetch request and per incoming HTTP body for `Fetch`/`ServeFetch` |
 | `MaxResponseBodyBytes` | `8 MiB` | Max SSR response body size |
 | `AllowFetch` | `nil` | Denies in-process subrequests until the host grants specific routes and methods |
 | `AllowOutboundFetch` | `nil` | Denies outbound subrequests until the host grants specific destinations |
@@ -152,9 +154,17 @@ Treat `Config.Transport` as trusted Go code. PBSSR still checks permission befor
 - The policies see the resolved HTTP(S) URL with a lowercase hostname, default ports removed, and fragments removed. Use ASCII DNS names (including Punycode for international names) or IP literals. A trailing DNS dot is significant for origin matching. PBSSR rejects ambiguous authorities, escaped path separators, and ambiguous path segments before dispatch.
 - Use `FetchOptions.RequestHeaders` to select the headers visible to JS. PBSSR supplies `SubrequestHeaders` only to in-process handlers and gives those host-selected values precedence over JS headers. `AllowJSCredentials` is a separate, trusted option for bundles intentionally allowed to supply in-process credentials.
 - PBSSR checks the method and destination on each followed redirect, up to five redirects. Changing origin discards host-selected headers, context values, and JS headers other than metadata needed to describe a retained body. A redirect back cannot restore them. Cancellation and deadlines continue to apply. Check where redirects may send request bodies in your destination and route policies.
-- `MaxFetchResponseBytes`, `MaxFetchCount`, `RenderTimeout`, and JS `AbortSignal` apply to both same-origin and outbound requests.
+- Fetch budgets, `RenderTimeout`, and JS `AbortSignal` apply to both same-origin and outbound requests.
 
 Permissions and redirect behavior are exercised through Goja with fake handlers and transports. The transport tests use simulated DNS answers and verify direct dialing, special-use filtering, and isolation from ambient proxy, dial and TLS settings. Renderer and PocketBase tests cover recursion and the configured origin.
+
+### Fetch budgets
+
+The five Fetch limits in the [defaults table](#renderer-defaults) are provisional. Both `fetch.Config` and renderer `Config` use zero for the default and negative values to disable an individual Fetch limit. The host should also set HTTP read and write deadlines. These limits bound I/O and work. They cannot enforce a hard heap quota.
+
+- Each JS `fetch()` attempt counts once, including rejected attempts. Admission precedes reading the upload. A fifth active call or a 33rd attempt rejects immediately by default. Redirects use the same slot. The [runtime worker limits](COMPATIBILITY.md#pooling-caching-and-resource-limits) apply separately. Abort cancels the work, and a dispatched worker keeps both slots until it returns.
+- All calls in a run share one body budget. PBSSR charges requests as it serializes them, including multipart framing and each stream chunk. It charges retained bodies again on redirect replay. It counts each response as a handler writes or a transport body is read, including intermediate responses. A later failure leaves earlier charges in place. Headers, wire framing and the outer SSR request and response are outside this total.
+- Transport reads reserve up to 32 KiB each and return unused capacity after each read. A synchronous write or upload that cannot fit alongside outstanding reservations fails immediately. At a limit, a reader may probe one byte for EOF. PBSSR never delivers that extra byte. Overflow rejects the fetch and cancels the affected I/O. Handlers and custom transports must honor cancellation.
 
 ## Web Platform, Streams, and optional Node APIs
 

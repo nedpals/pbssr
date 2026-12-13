@@ -96,7 +96,7 @@ The linked tests are starting points. Before release, test each policy on its ow
 
 Only the goroutine that owns a VM may access it. Work from a previous call or bundle revision must never run in a later call or after shutdown. Check partial initialization, cancellation, retirement and close. Use barriers and the race detector in [runtime tests](../runtime/runtime_test.go) to cover callbacks that arrive late, including during reload and shutdown. Describe reuse and cancellation in [architecture](../ARCHITECTURE.md).
 
-[Async admission](../ARCHITECTURE.md#async-extensions) bounds unsettled tasks per run and workers per runtime. Workers retain capacity until exit, including after cancellation or reload. Only the current owner can take a completion from its run queue. Run exit cancels tasks and drops callbacks before cleanup hooks. See the [worker tests](../runtime/async_test.go), [timer tests](../runtime/timers_test.go), [Fetch integration tests](../renderer_test.go) and [configured limits](../COMPATIBILITY.md#pooling-caching-and-resource-limits). Aggregate I/O budgets remain separate work under #127.
+[Async admission](../ARCHITECTURE.md#async-extensions) bounds unsettled tasks per run and workers per runtime. Workers retain capacity until exit, including after cancellation or reload. Only the current owner can take a completion from its run queue. Run exit cancels tasks and drops callbacks before cleanup hooks. See the [worker tests](../runtime/async_test.go), [timer tests](../runtime/timers_test.go), [Fetch integration tests](../renderer_test.go) and [configured limits](../COMPATIBILITY.md#pooling-caching-and-resource-limits). The [Fetch budgets](../DOCS.md#fetch-budgets) apply separately to each run.
 
 ### Request privacy (#124, #129, #138, #139)
 
@@ -116,7 +116,9 @@ Trusted-proxy configuration and application request classification remain under 
 
 ### Resource limits (#123, #127)
 
-Limit active work, pending workers, timers, headers, bundle size, bodies, output and both total and concurrent Fetch calls. Count bytes as PBSSR reads them, per response and across parallel calls and redirects. Use [HTTP tests](../http_test.go) and [Fetch tests](../fetch/fetch_test.go) to check overflow, cancellation, streaming and how long native workers stay active under sustained load. Publish measured limits in [compatibility](../COMPATIBILITY.md).
+The [Fetch tests](../fetch/budget_test.go) and [renderer test](../renderer_budget_test.go) check admission, incremental body charges across redirects and parallel calls, stream cancellation, and worker retention. The provisional limits are four active calls, 32 attempts, 1 MiB per request body, 8 MiB per response body and 32 MiB of combined Fetch bodies per run. See the [accounting rules](../DOCS.md#fetch-budgets).
+
+Verify incoming SSR headers and bodies, output and bundle limits separately in [HTTP tests](../http_test.go). Measure these limits under sustained load before publishing tuned defaults in [compatibility](../COMPATIBILITY.md).
 
 ### Response headers and errors (#124, #128)
 

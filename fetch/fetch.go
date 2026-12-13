@@ -3,7 +3,6 @@ package fetch
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,7 +11,61 @@ import (
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, call goja.FunctionCall) goja.Value {
+// The wrapper owns a slot while collecting the body. After TryDispatchAsync
+// accepts the work, only the worker can release it, even on abort or panic.
+type operation struct {
+	body       requestBuffer
+	streaming  bool
+	dispatched bool
+}
+
+func (m *Module) newOperation(v *runtime.VM, state *vmState) goja.Value {
+	vm := v.Goja()
+	op := &operation{body: requestBuffer{limit: m.cfg.MaxRequestBodyBytes, budget: state.budget}}
+	ctx := v.SubContext()
+	var cancelUpload goja.Callable
+	obj := vm.NewObject()
+	_ = obj.Set("startUpload", func(fn goja.Callable) {
+		op.streaming = true
+		cancelUpload = fn
+		state.cleanups = append(state.cleanups, func() {
+			if cancelUpload != nil {
+				_, _ = cancelUpload(goja.Undefined())
+			}
+		})
+	})
+	_ = obj.Set("release", func() {
+		cancelUpload = nil
+		if !op.dispatched {
+			op.body.budget.release()
+		}
+	})
+	_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
+		if ctx.Err() != nil {
+			panic(vm.NewTypeError("fetch: expired request"))
+		}
+		chunk := call.Argument(0)
+		raw, err := runtime.ExtractBytes(vm, chunk)
+		if err == nil {
+			err = op.body.writeBytes(raw)
+		} else {
+			err = op.body.writeString(chunk.String())
+		}
+		if err != nil {
+			panic(vm.NewTypeError("fetch: invalid request body: %s", err))
+		}
+		return goja.Undefined()
+	})
+	_ = obj.Set("dispatch", func(call goja.FunctionCall) goja.Value {
+		if ctx.Err() != nil {
+			panic(vm.NewTypeError("fetch: expired request"))
+		}
+		return m.handleFetchCall(v, state, op, call)
+	})
+	return obj
+}
+
+func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, call goja.FunctionCall) goja.Value {
 	vm := v.Goja()
 	promise, resolve, reject := vm.NewPromise()
 
@@ -29,15 +82,16 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, call goja.Functi
 
 	req := parseFetchInput(vm, call)
 
-	if m.cfg.MaxFetchCount > 0 {
-		state.fetchCount++
-		if state.fetchCount > m.cfg.MaxFetchCount {
-			return rejectTypeErr(fmt.Sprintf("fetch: %s %s: %s", req.method, req.rawURL, ErrFetchLimitExceeded.Error()))
-		}
+	var bodyErr error
+	if op.streaming {
+		req.hasBody = true // already collected by the stream reader
+	} else if body := call.Argument(2); !goja.IsUndefined(body) && !goja.IsNull(body) {
+		req.hasBody, bodyErr = op.body.serializeBody(vm, body, req.headers, false)
+	} else if req.reqObj != nil {
+		req.hasBody, bodyErr = op.body.extractRequestBody(vm, req.reqObj, req.headers)
 	}
-
-	if errMsg := populateFetchBody(vm, v, m.cfg.MaxRequestBodyBytes, call, req); errMsg != "" {
-		return rejectTypeErr(errMsg)
+	if bodyErr != nil {
+		return rejectTypeErr("fetch: invalid request body: " + bodyErr.Error())
 	}
 
 	switch req.redirectMode {
@@ -54,10 +108,6 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, call goja.Functi
 			}
 			return vm.ToValue(promise)
 		}
-	}
-
-	if !v.InRun() {
-		return rejectTypeErr("fetch: no active request context")
 	}
 
 	scope := scopeFromContext(v.Context())
@@ -78,7 +128,7 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, call goja.Functi
 		return rejectTypeErr("fetch: unsupported or invalid URL: " + err.Error())
 	}
 
-	if errMsg := m.dispatchFetchSubrequest(v, state, scope, req, sigObj, &canonicalBase, resolved, resolve, reject); errMsg != "" {
+	if errMsg := m.dispatchFetchSubrequest(v, state, op, scope, req, sigObj, &canonicalBase, resolved, resolve, reject); errMsg != "" {
 		return rejectTypeErr(errMsg)
 	}
 
@@ -86,12 +136,12 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, call goja.Functi
 }
 
 type parsedFetchRequest struct {
-	rawURL       string
-	method       string
-	headers      http.Header
-	signal       goja.Value
-	reqObj       *goja.Object
-	bodyBytes    []byte
+	rawURL  string
+	method  string
+	headers http.Header
+	signal  goja.Value
+	reqObj  *goja.Object
+
 	hasBody      bool
 	redirectMode string
 }
@@ -145,29 +195,6 @@ func parseFetchInput(vm *goja.Runtime, call goja.FunctionCall) *parsedFetchReque
 	return req
 }
 
-func populateFetchBody(vm *goja.Runtime, v *runtime.VM, maxBodyBytes int64, call goja.FunctionCall, req *parsedFetchRequest) string {
-	initHasBody := false
-	if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) && !goja.IsNull(call.Argument(1)) {
-		initObj := call.Argument(1).ToObject(vm)
-		if b := initObj.Get("body"); b != nil && !goja.IsUndefined(b) && !goja.IsNull(b) {
-			initHasBody = true
-			var err error
-			req.bodyBytes, req.hasBody, err = serializeBody(vm, v, maxBodyBytes, b, req.headers, false)
-			if err != nil {
-				return "fetch: invalid request body: " + err.Error()
-			}
-		}
-	}
-	if !initHasBody && req.reqObj != nil {
-		var err error
-		req.bodyBytes, req.hasBody, err = extractRequestBody(vm, v, maxBodyBytes, req.reqObj, req.headers)
-		if err != nil {
-			return "fetch: invalid request body: " + err.Error()
-		}
-	}
-	return ""
-}
-
 func extractSignalObject(vm *goja.Runtime, signal goja.Value) *goja.Object {
 	if signal == nil || goja.IsUndefined(signal) || goja.IsNull(signal) {
 		return nil
@@ -186,6 +213,7 @@ func signalAbortReason(vm *goja.Runtime, sigObj *goja.Object) goja.Value {
 func (m *Module) dispatchFetchSubrequest(
 	v *runtime.VM,
 	state *vmState,
+	op *operation,
 	scope RequestScope,
 	req *parsedFetchRequest,
 	sigObj *goja.Object,
@@ -209,6 +237,7 @@ func (m *Module) dispatchFetchSubrequest(
 
 	params := subrequestParams{
 		handler:              handler,
+		budget:               op.body.budget,
 		allowFetch:           m.cfg.AllowFetch,
 		allowJSCredentials:   m.cfg.AllowJSCredentials,
 		transport:            m.cfg.Transport,
@@ -219,7 +248,7 @@ func (m *Module) dispatchFetchSubrequest(
 		baseURL:              *base,
 		resolvedURL:          *resolved,
 		method:               req.method,
-		bodyBytes:            bytes.Clone(req.bodyBytes),
+		bodyBytes:            op.body.buf.Bytes(),
 		hasBody:              req.hasBody,
 		redirectMode:         req.redirectMode,
 	}
@@ -231,6 +260,7 @@ func (m *Module) dispatchFetchSubrequest(
 	settled := false
 	detach := func() {}
 	cancel, err := v.TryDispatchAsync(func(subCtx context.Context) func() {
+		defer params.budget.release()
 		res := executeSubrequest(subCtx, params)
 		return func() {
 			if settled {
@@ -244,6 +274,7 @@ func (m *Module) dispatchFetchSubrequest(
 	if err != nil {
 		return "fetch: " + err.Error()
 	}
+	op.dispatched = true
 
 	if sigObj != nil {
 		// A custom signal may retain its listener across pooled runs.

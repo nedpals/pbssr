@@ -542,7 +542,7 @@ func TestHeadersFormDataRequestResponseBodies(t *testing.T) {
 			async testStreamTooLarge() {
 				const stream = new ReadableStream({
 					start(c) {
-						c.enqueue(new Uint8Array(100));
+						c.enqueue(new Uint8Array(1025));
 						c.close();
 					}
 				});
@@ -551,7 +551,7 @@ func TestHeadersFormDataRequestResponseBodies(t *testing.T) {
 		};
 	`, fetch.Config{
 		AllowFetch: allowFixtureRoutes("POST /upload", "POST /echo"), Handler: handler,
-		MaxRequestBodyBytes: 32,
+		MaxRequestBodyBytes: 1024,
 	})
 
 	type headersRes struct {

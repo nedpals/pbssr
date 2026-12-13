@@ -86,10 +86,15 @@ type Config struct {
 	MaxIdleTime time.Duration
 	// MaxFetchResponseBytes limits buffered bytes per subresponse. Zero defaults to 8 MiB; negative is unlimited.
 	MaxFetchResponseBytes int
-	// MaxFetchCount limits the number of in-process fetch() subrequests per render.
+	// MaxFetchCount limits fetch() calls per render.
 	// Zero defaults to 32; negative is unlimited.
 	MaxFetchCount int
-	// MaxRequestBodyBytes limits incoming request body bytes buffered for Fetch()/ServeFetch().
+	// MaxConcurrentFetches limits active fetch() calls per run. Zero defaults to 4; negative is unlimited.
+	MaxConcurrentFetches int
+	// MaxTotalFetchBytes limits combined Fetch request and response bodies per run.
+	// Zero defaults to 32 MiB; negative is unlimited.
+	MaxTotalFetchBytes int64
+	// MaxRequestBodyBytes limits incoming Fetch()/ServeFetch() bodies and each JS fetch() request body.
 	// Zero defaults to 1 MiB. Negative disables the limit.
 	MaxRequestBodyBytes int64
 	// MaxResponseBodyBytes limits response body bytes returned from Fetch()/ServeFetch().

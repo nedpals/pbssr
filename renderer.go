@@ -74,6 +74,8 @@ func New(cfg Config) *Renderer {
 		DisableOutboundFetch:  cfg.DisableOutboundFetch,
 		AllowOutboundFetch:    cfg.AllowOutboundFetch,
 		MaxFetchCount:         cfg.MaxFetchCount,
+		MaxConcurrentFetches:  cfg.MaxConcurrentFetches,
+		MaxTotalFetchBytes:    cfg.MaxTotalFetchBytes,
 		MaxFetchResponseBytes: cfg.MaxFetchResponseBytes,
 		MaxRequestBodyBytes:   cfg.MaxRequestBodyBytes,
 	})
