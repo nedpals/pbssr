@@ -84,8 +84,8 @@ func TestMountedSitesOwnTheirRoutesAndBuilds(t *testing.T) {
 		{http.MethodGet, "/assets/app.js", 200, "main-asset", "", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/assets/app.js", 200, "console-asset", "", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/index.html", 200, "<html>console-shell</html>", "", "no-cache", ""},
-		{http.MethodGet, "/fallback", 200, "<html>main-shell</html>", "", "private, no-store", ""},
-		{http.MethodGet, "/console/fallback", 200, "<html>console-shell</html>", "", "private, no-store", ""},
+		{http.MethodGet, "/fallback", 500, "", "", "private, no-store", ""},
+		{http.MethodGet, "/console/fallback", 500, "", "", "private, no-store", ""},
 		{http.MethodGet, "/console/server/entry-server.cjs", 404, "", "", "", ""},
 		{http.MethodGet, "/missing/login", 404, "", "", "", ""},
 	} {

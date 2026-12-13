@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -44,14 +45,13 @@ type SiteConfig struct {
 	// Used when Renderer.Handler is nil.
 	Handler http.Handler
 	// Stream enables incremental streaming via Renderer.ServeFetch, flushing ReadableStream
-	// chunks as they arrive. Streaming bypasses ResponseCache, and FallbackOn5xx cannot
-	// replace an already-committed stream.
+	// chunks as they arrive. Streaming bypasses ResponseCache and FallbackOn5xx.
 	Stream bool
 	// Cache enables production response caching. Ignored when Dev is true or Stream is true.
 	Cache *CacheConfig
 	// Origin is the default public origin passed in FetchOptions when Options does not set one.
 	Origin string
-	// Options optionally builds per-request FetchOptions.
+	// Options optionally builds per-request FetchOptions. Errors bypass page fallback.
 	Options func(*http.Request) (FetchOptions, error)
 	// IsPage optionally decides whether a non-static request path should be rendered as an SSR page.
 	// Defaults to "/" or requests with Accept: text/html or extensionless paths.
@@ -59,11 +59,14 @@ type SiteConfig struct {
 	// AllowMethods restricts which HTTP methods can reach ServePage.
 	// Defaults to GET and HEAD.
 	AllowMethods []string
-	// Fallback handles page render errors (or 5xx/non-HTML responses when FallbackOn5xx is enabled)
-	// before headers are committed. When nil, ServeShell(w, 200) is used if available.
+	// Fallback handles render errors before commitment. It takes precedence over FallbackToShell.
+	// FallbackOn5xx also enables it for eligible buffered responses.
 	Fallback func(http.ResponseWriter, *http.Request, error)
-	// FallbackOn5xx falls back to Fallback/ServeShell when the SSR bundle returns status >= 500
-	// or a non-HTML 2xx body. Defaults to true.
+	// FallbackToShell allows the built-in 200 shell fallback on GET and HEAD.
+	// It handles render errors and, with FallbackOn5xx, eligible buffered responses.
+	FallbackToShell bool
+	// FallbackOn5xx enables fallback for buffered 5xx or non-HTML 2xx responses with a
+	// declared Content-Type and a body-bearing status. Defaults to false.
 	FallbackOn5xx *bool
 	// OnError observes page render errors and fallback triggers.
 	OnError func(*http.Request, error)
@@ -88,6 +91,8 @@ type Site struct {
 	privateBundle string
 	allowMethods  []string
 	fallbackOn5xx bool
+
+	shellUsesTemplate bool
 }
 
 // NewSite constructs a Site from a built frontend directory or fs.FS.
@@ -179,9 +184,11 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 	var shellBytes []byte
 	shellErr := fs.ErrNotExist
+	shellUsesTemplate := false
 	if files != nil {
 		shellBytes, shellErr = fs.ReadFile(files, shellPath)
 		if shellErr != nil && templateErr == nil {
+			shellUsesTemplate = true
 			shellBytes = templateBytes
 			shellErr = nil
 			shellPath = templatePath
@@ -268,7 +275,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	if len(allowMethods) == 0 {
 		allowMethods = []string{http.MethodGet, http.MethodHead}
 	}
-	fallbackOn5xx := true
+	fallbackOn5xx := false
 	if cfg.FallbackOn5xx != nil {
 		fallbackOn5xx = *cfg.FallbackOn5xx
 	}
@@ -289,6 +296,8 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		privateBundle: privateBundle,
 		allowMethods:  allowMethods,
 		fallbackOn5xx: fallbackOn5xx,
+
+		shellUsesTemplate: shellUsesTemplate,
 	}
 	staticRoot = nil // ownership transferred to Site
 	return site, nil
@@ -352,6 +361,10 @@ func (s *Site) ServeShellForRequest(w http.ResponseWriter, req *http.Request, st
 	if err != nil {
 		return err
 	}
+	return writeShell(w, req, status, shell)
+}
+
+func writeShell(w http.ResponseWriter, req *http.Request, status int, shell string) error {
 	headers := http.Header{"Content-Type": {"text/html; charset=utf-8"}, "Cache-Control": {"no-store"}}
 	return WritePageResponse(w, req, &http.Response{
 		StatusCode: status, Header: headers, ContentLength: int64(len(shell)),
@@ -386,8 +399,8 @@ func isBodyBearingMethod(method string) bool {
 }
 
 func isHTMLContentType(ct string) bool {
-	ct = strings.ToLower(ct)
-	return strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml")
+	mediaType, _, err := mime.ParseMediaType(ct)
+	return err == nil && (mediaType == "text/html" || mediaType == "application/xhtml+xml")
 }
 
 func (s *Site) reportError(req *http.Request, err error) {
@@ -409,28 +422,46 @@ func (s *Site) reportError(req *http.Request, err error) {
 	slog.Default().Error("pbssr dev SSR error", "path", reqPath, "error", err)
 }
 
-func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) {
-	s.reportError(req, err)
+// TryServeFallbackShell applies the built-in shell policy for HTTP adapters.
+// The caller must authorize the page before attempting fallback.
+// handled reports whether the shell response was committed.
+func (s *Site) TryServeFallbackShell(w http.ResponseWriter, req *http.Request) (handled bool, err error) {
 	if responseCommitted(w) {
-		return
+		return false, errResponseCommitted
 	}
-	if s.cfg.Fallback != nil {
-		s.cfg.Fallback(w, req, err)
-		return
+	if !s.cfg.FallbackToShell || s.shellUsesTemplate || req == nil || IsSubrequest(req) ||
+		(req.Method != http.MethodGet && req.Method != http.MethodHead) {
+		return false, nil
+	}
+	shell, err := s.Shell()
+	if err != nil {
+		return false, err
 	}
 	if s.cfg.Dev {
 		w.Header().Set("X-PBSSR-Fallback", "1")
 	}
 	tracked := &responseTracker{ResponseWriter: w}
-	if shellErr := s.ServeShellForRequest(tracked, req, http.StatusOK); shellErr == nil {
-		return
-	} else if tracked.committed {
+	err = writeShell(tracked, req, http.StatusOK, shell)
+	return tracked.committed, err
+}
+
+func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error) bool {
+	s.reportError(req, err)
+	if responseCommitted(w) {
+		return true
+	}
+	if s.cfg.Fallback != nil {
+		s.cfg.Fallback(w, req, err)
+		return true
+	}
+	handled, shellErr := s.TryServeFallbackShell(w, req)
+	if handled && shellErr != nil {
 		s.reportError(req, shellErr)
-		return
 	}
-	if s.cfg.Dev {
-		w.Header().Del("X-PBSSR-Fallback")
-	}
+	return handled
+}
+
+func writeSiteError(w http.ResponseWriter, err error) {
 	code := http.StatusInternalServerError
 	switch {
 	case errors.Is(err, ErrBusy), errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound), errors.Is(err, fs.ErrNotExist):
@@ -599,7 +630,18 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 	return opts, nil
 }
 
-// ShouldFallback reports whether an SSR response should trigger the site's error/shell fallback.
+// PageStatusError describes a buffered response selected by a page-status fallback policy.
+// Render errors carry their original error instead.
+type PageStatusError struct {
+	StatusCode  int
+	ContentType string
+}
+
+func (e *PageStatusError) Error() string {
+	return fmt.Sprintf("pbssr: SSR returned status %d (%s)", e.StatusCode, e.ContentType)
+}
+
+// ShouldFallback reports whether an SSR response is eligible for page-status fallback.
 func (s *Site) ShouldFallback(res *http.Response) bool {
 	if !s.fallbackOn5xx || res == nil {
 		return false
@@ -629,7 +671,8 @@ func (s *Site) Handle(handle func(w http.ResponseWriter, req *http.Request, rend
 }
 
 // RenderPageResponse prepares the page and runs SSR for an HTTP adapter.
-// A buffered response is returned to the caller, which must close its body.
+// A buffered response is returned to the caller, which must close its body
+// and apply the page-status fallback policy if desired.
 // Streaming writes directly to w. committed reports whether the stream started,
 // so the caller can choose a fallback only while it can still write a response.
 func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts FetchOptions) (res *http.Response, committed bool, err error) {
@@ -657,14 +700,7 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	}
 
 	res, err = s.fetch(req, opts, decision)
-	if err != nil {
-		return nil, false, err
-	}
-	if s.ShouldFallback(res) {
-		_ = res.Body.Close()
-		return nil, false, fmt.Errorf("pbssr: SSR returned status %d (%s)", res.StatusCode, res.Header.Get("Content-Type"))
-	}
-	return res, false, nil
+	return res, false, err
 }
 
 // ServePage renders an SSR page request, injecting the HTML template into opts.Context,
@@ -674,8 +710,8 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	if err != nil {
 		if committed {
 			s.reportError(req, err)
-		} else {
-			s.handleError(w, req, err)
+		} else if !s.tryFallback(w, req, err) {
+			writeSiteError(w, err)
 		}
 		return err
 	}
@@ -684,6 +720,12 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	}
 	defer res.Body.Close()
 
+	if s.ShouldFallback(res) {
+		err := &PageStatusError{StatusCode: res.StatusCode, ContentType: res.Header.Get("Content-Type")}
+		if s.tryFallback(w, req, err) {
+			return err
+		}
+	}
 	if err := WritePageResponse(w, req, res); err != nil {
 		s.reportError(req, err)
 		return err
@@ -713,8 +755,14 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		opts, err = s.cfg.Options(r)
 		if err != nil {
-			evaluateRequestPrivacy(r, opts, w.Header()).ApplyResponseHeaders(w.Header())
-			s.handleError(w, r, err)
+			if !responseCommitted(w) {
+				opts.Sensitive = true
+				evaluateRequestPrivacy(r, opts, w.Header()).ApplyResponseHeaders(w.Header())
+			}
+			s.reportError(r, err)
+			if !responseCommitted(w) {
+				writeSiteError(w, err)
+			}
 			return
 		}
 	}

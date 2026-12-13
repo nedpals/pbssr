@@ -48,11 +48,13 @@ type SiteConfig struct {
 	// PocketBase authentication remains private even when Options returns Public.
 	// Precedence & policy:
 	//   - Renderer.Handler (if non-nil) takes precedence over the default NewRouterHandler(app, e).
-	//   - When Handler.Stream is true, streaming bypasses Cache and FallbackOn5xx cannot
-	//     replace an already-committed stream.
-	//   - In buffered mode, Site.ServePage defaults FallbackOn5xx to true via pbssr.SiteConfig;
-	//     Handler.FallbackOn5xx applies when calling pocketbase.Handler directly.
+	//   - When Handler.Stream is true, streaming bypasses Cache and FallbackOn5xx.
+	//   - Handler.FallbackOn5xx enables status fallback for buffered 5xx and non-HTML 2xx pages.
 	Handler HandlerOptions
+	// FallbackToShell allows the built-in 200 shell fallback on GET and HEAD.
+	// It handles render errors and, with Handler.FallbackOn5xx, eligible buffered responses.
+	// Handler.Fallback takes precedence.
+	FallbackToShell bool
 	// Page overrides document handling for application-specific auth/SEO policy.
 	Page func(*core.RequestEvent, *Site) error
 	// IsPage optionally identifies missing paths that should render a document.
@@ -137,53 +139,59 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	res, committed, err := s.core.RenderPageResponse(re.Response, re.Request, opts)
 	if err != nil {
 		if committed {
-			return s.reportPageWriteError(re, err)
+			s.reportPageError(re, err)
+			return nil
 		}
-		return s.handlePageError(re, err)
+		if handled, fallbackErr := s.tryPageFallback(re, err); handled {
+			return fallbackErr
+		}
+		return handleRenderError(re, err, nil)
 	}
 	if res == nil {
 		return nil
 	}
 	defer res.Body.Close()
+	if s.core.ShouldFallback(res) {
+		err := &pbssr.PageStatusError{StatusCode: res.StatusCode, ContentType: res.Header.Get("Content-Type")}
+		if handled, fallbackErr := s.tryPageFallback(re, err); handled {
+			return fallbackErr
+		}
+	}
 	if err := pbssr.WritePageResponse(re.Response, re.Request, res); err != nil {
-		return s.reportPageWriteError(re, err)
+		s.reportPageError(re, err)
 	}
 	return nil
 }
 
-func (s *Site) reportPageWriteError(re *core.RequestEvent, err error) error {
+func (s *Site) reportPageError(re *core.RequestEvent, err error) {
 	logSSRError(re.App, re.Request, err)
 	if s.onError != nil {
 		s.onError(re, err)
 	}
-	return nil
 }
 
-func (s *Site) handlePageError(re *core.RequestEvent, err error) error {
-	logSSRError(re.App, re.Request, err)
-	if s.onError != nil {
-		s.onError(re, err)
-	}
+func (s *Site) tryPageFallback(re *core.RequestEvent, err error) (bool, error) {
+	s.reportPageError(re, err)
 	if re.Written() {
-		return nil
+		return true, nil
+	}
+	var apiErr *router.ApiError
+	if errors.As(err, &apiErr) {
+		return true, apiErr
 	}
 	if s.fallback != nil {
-		return s.fallback(re, err)
+		fallbackErr := s.fallback(re, err)
+		if fallbackErr != nil && re.Written() {
+			s.reportPageError(re, fallbackErr)
+			return true, nil
+		}
+		return true, fallbackErr
 	}
-	isDev := re.App != nil && re.App.IsDev()
-	if isDev {
-		re.Response.Header().Set("X-PBSSR-Fallback", "1")
+	handled, shellErr := s.core.TryServeFallbackShell(re.Response, re.Request)
+	if handled && shellErr != nil {
+		s.reportPageError(re, shellErr)
 	}
-	tracked := &trackingResponseWriter{w: re.Response}
-	if shellErr := s.core.ServeShellForRequest(tracked, re.Request, http.StatusOK); shellErr == nil {
-		return nil
-	} else if tracked.wroteHeader {
-		return s.reportPageWriteError(re, shellErr)
-	}
-	if isDev {
-		re.Response.Header().Del("X-PBSSR-Fallback")
-	}
-	return handleRenderError(re, err, nil)
+	return handled, nil
 }
 
 func logSSRError(app core.App, req *http.Request, err error) {
@@ -199,12 +207,12 @@ func logSSRError(app core.App, req *http.Request, err error) {
 	}
 	if errors.Is(err, pbssr.ErrBundleNotFound) || errors.Is(err, fs.ErrNotExist) {
 		if app.IsDev() {
-			app.Logger().Warn("pbssr bundle not found, falling back to shell", "path", reqPath, "error", err)
+			app.Logger().Warn("pbssr bundle not found", "path", reqPath, "error", err)
 		}
 		return
 	}
 	if errors.Is(err, pbssr.ErrBusy) {
-		app.Logger().Debug("pbssr busy, falling back", "path", reqPath, "error", err)
+		app.Logger().Debug("pbssr renderer busy", "path", reqPath, "error", err)
 		return
 	}
 	app.Logger().Error("pbssr render failed", "path", reqPath, "error", err)
@@ -313,6 +321,8 @@ func RegisterSite(app core.App, config SiteConfig) {
 			Cache:             config.Cache,
 			Origin:            origin,
 			Stream:            config.Handler.Stream,
+			FallbackToShell:   config.FallbackToShell,
+			FallbackOn5xx:     &config.Handler.FallbackOn5xx,
 			IsPage:            config.IsPage,
 			AllowMethods:      config.AllowMethods,
 		})
@@ -402,9 +412,16 @@ func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.Request
 			var err error
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
-				input := eventFetchOptions(re, fetchOpts)
-				pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
-				return site.handlePageError(re, err)
+				if !re.Written() {
+					fetchOpts.Sensitive = true
+					input := eventFetchOptions(re, fetchOpts)
+					pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
+				}
+				site.reportPageError(re, err)
+				if re.Written() {
+					return nil
+				}
+				return handleRenderError(re, err, nil)
 			}
 			if fetchOpts.Origin == "" {
 				fetchOpts.Origin = site.origin

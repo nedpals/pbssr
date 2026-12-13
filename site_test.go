@@ -84,9 +84,11 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 	writeSiteFiles(t, dir, true)
 
 	site, err := NewSite(SiteConfig{
-		PublicDir: dir,
-		Origin:    "https://site.example",
-		Cache:     &CacheConfig{TTL: time.Minute},
+		PublicDir:       dir,
+		Origin:          "https://site.example",
+		Cache:           &CacheConfig{TTL: time.Minute},
+		FallbackToShell: true,
+		FallbackOn5xx:   new(true),
 	})
 	if err != nil {
 		t.Fatalf("NewSite: %v", err)
@@ -293,9 +295,11 @@ func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
 	}
 
 	site, err := NewSite(SiteConfig{
-		PublicDir: dir,
-		Warmup:    2,
-		Renderer:  Config{PoolSize: 2},
+		PublicDir:       dir,
+		Warmup:          2,
+		Renderer:        Config{PoolSize: 2},
+		FallbackToShell: true,
+		FallbackOn5xx:   new(true),
 	})
 	if err != nil {
 		t.Fatalf("NewSite(split): %v", err)
@@ -446,7 +450,7 @@ func TestSiteStreamingAndFallback(t *testing.T) {
 						controller.close();
 					}
 				});
-				return new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } });
+				return new Response(stream, { status: u.pathname === '/unavailable' ? 503 : 200, headers: { 'content-type': 'text/html' } });
 			}
 		};`)},
 	}
@@ -454,9 +458,11 @@ func TestSiteStreamingAndFallback(t *testing.T) {
 	var mu sync.Mutex
 	var observed []error
 	site, err := NewSite(SiteConfig{
-		PublicFS: files,
-		Stream:   true,
-		Cache:    &CacheConfig{TTL: time.Minute},
+		PublicFS:        files,
+		Stream:          true,
+		Cache:           &CacheConfig{TTL: time.Minute},
+		FallbackToShell: true,
+		FallbackOn5xx:   new(true),
 		OnError: func(_ *http.Request, err error) {
 			mu.Lock()
 			observed = append(observed, err)
@@ -473,6 +479,11 @@ func TestSiteStreamingAndFallback(t *testing.T) {
 	site.ServeHTTP(wOK, httptest.NewRequest(http.MethodGet, "/", nil))
 	if wOK.Code != http.StatusOK || wOK.Body.String() != "chunk1-chunk2" {
 		t.Fatalf("stream OK: %d %q", wOK.Code, wOK.Body.String())
+	}
+	wStatus := httptest.NewRecorder()
+	site.ServeHTTP(wStatus, httptest.NewRequest(http.MethodGet, "/unavailable", nil))
+	if wStatus.Code != http.StatusServiceUnavailable || wStatus.Body.String() != "chunk1-chunk2" {
+		t.Fatalf("stream 503: %d %q", wStatus.Code, wStatus.Body.String())
 	}
 
 	// Error before headers commit invokes fallback/shell.
@@ -521,8 +532,9 @@ func TestSiteDevErrorVisibility(t *testing.T) {
 	var mu sync.Mutex
 	var logged []string
 	devSite, err := NewSite(SiteConfig{
-		PublicDir: dir,
-		Dev:       true,
+		PublicDir:     dir,
+		Dev:           true,
+		FallbackOn5xx: new(true),
 		Renderer: Config{
 			Logger: func(level string, args ...any) {
 				mu.Lock()
@@ -633,7 +645,7 @@ func TestSiteDevFallbackHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	devSite, err := NewSite(SiteConfig{PublicDir: dir, Dev: true})
+	devSite, err := NewSite(SiteConfig{PublicDir: dir, Dev: true, FallbackToShell: true, FallbackOn5xx: new(true)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +682,7 @@ func TestSiteDevFallbackHeader(t *testing.T) {
 	}
 
 	// Production fallback must NOT set X-PBSSR-Fallback.
-	prodSite, err := NewSite(SiteConfig{PublicDir: dir, Dev: false})
+	prodSite, err := NewSite(SiteConfig{PublicDir: dir, FallbackToShell: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,13 +768,13 @@ func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
 		{http.MethodGet, "/assets/app.js", 200, "main-asset", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/assets/app.js", 200, "console-asset", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/index.html", 200, "<html>console-shell</html>", "no-cache", ""},
-		{http.MethodGet, "/console/fallback", 200, "<html>console-shell</html>", "private, no-store", ""},
+		{http.MethodGet, "/console/fallback", 503, "unavailable", "private, no-store", ""},
 		{http.MethodGet, "/console/server/entry-server.cjs", 404, "", "", ""},
 	} {
 		t.Run(tt.method+tt.path, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, httptest.NewRequest(tt.method, tt.path, nil))
-			if w.Code != tt.code || (tt.code == 200 && w.Body.String() != tt.body) ||
+			if w.Code != tt.code || (tt.body != "" && w.Body.String() != tt.body) ||
 				w.Header().Get("Cache-Control") != tt.cache || w.Header().Get("Location") != tt.target {
 				t.Fatalf("response = %d %q %v", w.Code, w.Body.String(), w.Header())
 			}

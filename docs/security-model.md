@@ -51,7 +51,7 @@ Operators must also limit how much work the process accepts and how often client
 
 ### When to reuse a VM or a response
 
-The HTTP request policy implements the first slice of [#124](https://github.com/nedpals/playground/issues/124). Canonical origin and trusted-proxy configuration, and explicit fallback opt-in remain #124 substeps. Raw runtime reuse and config consolidation remain separate work.
+The HTTP request policy implements the first slice of [#124](https://github.com/nedpals/playground/issues/124). Canonical origin and trusted-proxy configuration remain #124 substeps. Raw runtime reuse and config consolidation remain separate work.
 
 Treat a request as private if any of these apply, even when the host chose Public or supplied a cache partition.
 
@@ -130,8 +130,14 @@ preserve distinct Set-Cookie values. The response writer derives the length
 where known and suppresses bodies for HEAD and bodyless statuses. After
 commitment the adapters report errors through their error handling. See the
 [response header tests](../response_headers_test.go), [PocketBase tests](../pocketbase/response_headers_test.go)
-and [usage docs](../DOCS.md#set-response-headers). Requiring explicit fallback
-opt-in remains a proposed policy change.
+and [usage docs](../DOCS.md#set-response-headers).
+
+Site preserves SSR responses by default. A host can configure a callback or
+opt in to the built shell for render failures, and separately opt in to fallback
+for buffered 5xx or non-HTML 2xx responses. Options errors, authorization denials,
+redirects and committed responses cannot trigger Site fallback. See the
+[Goja Site tests](../site_fallback_test.go), [PocketBase Site tests](../pocketbase/site_fallback_test.go)
+and [fallback configuration](../DOCS.md#page-fallback).
 
 ### Build files and public assets (#128, #129, #134)
 

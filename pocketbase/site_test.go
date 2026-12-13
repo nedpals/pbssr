@@ -378,8 +378,10 @@ globalThis.__PB_SSR__ = {
 
 	var siteRef *pbadapter.Site
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
-		PublicFS: files,
-		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
+		PublicFS:        files,
+		Cache:           &pbssr.CacheConfig{TTL: time.Minute},
+		FallbackToShell: true,
+		Handler:         pbadapter.HandlerOptions{FallbackOn5xx: true},
 		Renderer: pbssr.Config{
 			PoolSize: 1,
 		},
@@ -875,10 +877,10 @@ func TestSiteStreamingAndPrecedence(t *testing.T) {
 		t.Fatalf("GET /hello = %d %q", w.Code, w.Body.String())
 	}
 
-	// 2. Streaming error before commit falls back to shell.
+	// 2. Streaming error before commit returns the default API error.
 	wErr := httptest.NewRecorder()
 	mux.ServeHTTP(wErr, httptest.NewRequest("GET", "/fail-before", nil))
-	if wErr.Code != http.StatusOK || wErr.Body.String() != "<html>SHELL</html>" {
+	if wErr.Code != http.StatusInternalServerError || !strings.Contains(wErr.Body.String(), `"status":500`) {
 		t.Fatalf("GET /fail-before = %d %q", wErr.Code, wErr.Body.String())
 	}
 }
@@ -931,12 +933,14 @@ func TestSiteServePageStreamingAndPostCommitError(t *testing.T) {
 	}
 
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
-		PublicFS: files,
+		PublicFS:        files,
+		FallbackToShell: true,
 		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 			return site.ServePage(re, pbssr.FetchOptions{})
 		},
 		Handler: pbadapter.HandlerOptions{
-			Stream: true,
+			Stream:        true,
+			FallbackOn5xx: true,
 			OnError: func(re *core.RequestEvent, err error) {
 				onErrorMu.Lock()
 				onErrors = append(onErrors, err)
@@ -999,6 +1003,7 @@ func TestSiteDevFallbackHeaderAndMissingBuildWarning(t *testing.T) {
 	}
 
 	pbadapter.RegisterSite(devApp, pbadapter.SiteConfig{
+		FallbackToShell: true,
 		PublicFS: fstest.MapFS{
 			"index.html": {Data: []byte("<html>SHELL</html>")},
 		},
@@ -1041,7 +1046,7 @@ func TestSiteDevFallbackHeaderAndMissingBuildWarning(t *testing.T) {
 	prodMux := buildTestMux(t, prodApp)
 	wProd := httptest.NewRecorder()
 	prodMux.ServeHTTP(wProd, httptest.NewRequest("GET", "/", nil))
-	if wProd.Code != http.StatusOK || wProd.Body.String() != "<html>SHELL</html>" {
+	if wProd.Code != http.StatusNotFound || strings.Contains(wProd.Body.String(), "SHELL") {
 		t.Fatalf("prod missing bundle = %d %q", wProd.Code, wProd.Body.String())
 	}
 	if got := wProd.Header().Get("X-PBSSR-Fallback"); got != "" {

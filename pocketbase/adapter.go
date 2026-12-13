@@ -68,6 +68,7 @@ type HandlerOptions struct {
 	// Origin sets the default public origin (e.g. "https://example.com").
 	Origin string
 	// Options optionally builds per-request FetchOptions. A nonempty Origin overrides HandlerOptions.Origin.
+	// Errors bypass render fallback and retain any PocketBase API status.
 	Options func(*core.RequestEvent) (pbssr.FetchOptions, error)
 	// Cache optionally wraps buffered Fetch calls in a pbssr.ResponseCache for
 	// singleflight request coalescing and TTL/SWR caching (ignored when Stream is true).
@@ -133,9 +134,18 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			var err error
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
-				input := eventFetchOptions(re, fetchOpts)
-				pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
-				return fail(err, false)
+				if !re.Written() {
+					fetchOpts.Sensitive = true
+					input := eventFetchOptions(re, fetchOpts)
+					pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
+				}
+				if opts.OnError != nil {
+					opts.OnError(re, err)
+				}
+				if re.Written() {
+					return nil
+				}
+				return handleRenderError(re, err, nil)
 			}
 			if fetchOpts.Origin == "" {
 				fetchOpts.Origin = opts.Origin
@@ -214,6 +224,10 @@ func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
 }
 
 func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.RequestEvent, error) error) error {
+	var apiErr *router.ApiError
+	if errors.As(err, &apiErr) {
+		return apiErr
+	}
 	if fallback != nil {
 		return fallback(re, err)
 	}

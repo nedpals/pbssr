@@ -46,7 +46,7 @@ When a request hits `pbssr.Site` or `pocketbase.RegisterSite`:
 2. Page requests (default `GET` and `HEAD` for `/` or unmatched non-file paths) enter the SSR renderer.
 3. PBSSR resolves [request privacy](#request-privacy) before adding the page template, checking the shared cache, or running the bundle. It renders in a single-use Goja VM by default.
 4. Any `fetch()` calls made during rendering run concurrently on Go goroutines while Goja stays single-threaded on the render goroutine.
-5. PBSSR discards single-use VMs after each render and cleans up eligible VMs before returning them to the pool. On the default site fallback path, the shell is served with `no-store` and retains `private, no-store` for classified private renders.
+5. PBSSR discards single-use VMs after each render and cleans up eligible VMs before returning them to the pool. If the host enables the built-in shell fallback, the shell is served with `no-store` and retains `private, no-store` for classified private renders.
 
 Legacy flat builds without `clientDir` remain supported, with `/server`, `/.vite`, and configured bundle/sourcemap paths blocked from static serving.
 
@@ -285,7 +285,7 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
-`SiteConfig.Handler` sets the in-process `fetch()` target and `Renderer.Handler` takes precedence when supplied. Grant routes through `Renderer.AllowFetch`. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. If a streamed render fails before headers are sent, `Site` runs `Fallback` (or `ServeShell`); once the stream commits, `Site` reports the error through `OnError` because the partial response cannot be replaced. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
+`SiteConfig.Handler` sets the in-process `fetch()` target and `Renderer.Handler` takes precedence when supplied. Grant routes through `Renderer.AllowFetch`. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. Site reports a streamed render failure through `OnError`. It can run the configured fallback before headers are sent. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
 
 `Site` exposes `ServeHTTP`, `Handle`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
 
@@ -490,6 +490,33 @@ PocketBase owns the `/api` and `/_` prefixes. With `AllowMissingBuild`, a
 missing build directory at a configured prefix returns 404 under that prefix.
 A missing root build directory skips root site registration.
 
+### Page fallback
+
+By default, Site preserves the status, headers, and body of an SSR response
+in net/http and PocketBase. Render failures produce the adapter's HTTP error.
+An error from the page `Options` callback goes to the adapter's error handler.
+PocketBase preserves the status of a returned `router.ApiError`. Authorize pages
+in host middleware or in the page handler before rendering.
+
+Configure `Fallback` in `pbssr.SiteConfig` or `pocketbase.SiteConfig.Handler` to
+handle pre-commit render failures. To serve the built `index.html` automatically
+on GET and HEAD when rendering fails, set `FallbackToShell: true` in the Site
+config. A configured callback takes precedence over the built-in shell. The
+built-in shell uses HTTP 200 and `Cache-Control: no-store` (or the host's more
+restrictive policy). In development it adds `X-PBSSR-Fallback: 1`.
+
+In buffered mode, separately enable `FallbackOn5xx` to consider SSR 5xx and
+body-bearing 2xx responses with a declared non-HTML content type. Set it to
+`new(true)` for net/http Site or `true` in PocketBase Site's `Handler` options.
+The callback receives a `*pbssr.PageStatusError` for those responses. If no
+replacement is configured or the built-in shell is unavailable, Site forwards
+the original response. Redirects, client errors, and bodyless 2xx responses
+keep their statuses. Streaming sends the SSR status directly. After any
+response commits, Site reports subsequent errors without writing a fallback.
+
+Call `site.ServeShell` directly on deliberate SPA routes and supply the
+desired status. The static `/index.html` route remains available for PWA precaching.
+
 ### Set response headers
 
 A frontend can set headers on the `Response` its Fetch entry returns. With
@@ -581,7 +608,7 @@ Because `vite dev` runs your server entry in Node while production runs the comp
 | Timers | Real wall-clock `setTimeout` and `setInterval` | Microtasks and `delay <= 0` drain; `delay > 0` timers are ignored |
 | `Intl` / CLDR | Full ICU data from Node | Go-backed `Intl` with common locales and English month/weekday fallback |
 | `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | Explicit route and handler for in-process Fetch. Outbound Fetch requires a destination grant and the built-in transport checks IP addresses when it connects |
-| Error behavior | Logs error and falls back to the SPA shell | `Fallback` / `ServeShell` (with `X-PBSSR-Fallback: 1` when `Dev: true`), plus `OnError` hook |
+| Error behavior | Logs error and falls back to the SPA shell | HTTP errors by default, with `OnError` and opt-in page fallback |
 
 Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020 bundle in real Goja rather than relying on `vite dev` alone. See [Checking bundles and deploying](#checking-bundles-and-deploying).
 
@@ -623,7 +650,7 @@ Applications often mix rendering modes across routes while sharing one build and
 - **Public SSR** can use `ResponseCache` for host-classified public `GET` and `HEAD` routes.
 - **Authenticated SSR** uses private rendering. Set `Sensitive: true` for application sessions PBSSR cannot identify from the request or PocketBase auth.
 - **Metadata-only (`headOnly`) rendering:** private or interactive routes can pass a flag in `Context` (or handle the route in `entry-server.tsx`) to emit `<title>` and `<meta>` tags with an empty root shell, letting the client mount the full UI.
-- **Client-only SPA shells:** `site.ServeShell` (or `SiteConfig.IsPage` / `SiteConfig.Fallback`) serves `client/index.html` with `Cache-Control: no-store` when SSR is skipped or fails.
+- **Client-only SPA shells:** Call `site.ServeShell` to serve the built document with `Cache-Control: no-store` on a deliberate SPA route.
 - **Native HTML form actions:** add `"POST"` to `AllowMethods` so non-JS form submissions reach `entry-server.tsx` and return redirects or validation HTML.
 - **Offline PWA navigation:** configure your service worker to use `NetworkOnly` for navigation requests with an offline fallback to precached `/index.html`. Never cache private SSR HTML in the service worker; `pbssr` serves `/index.html` with `Cache-Control: no-cache` and SSR fallbacks with `Cache-Control: no-store`.
 

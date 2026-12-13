@@ -228,6 +228,7 @@ func TestHTTPResponseFailureAfterCommit(t *testing.T) {
 func TestSiteShellFailureAfterCommit(t *testing.T) {
 	var observed []error
 	site, err := NewSite(SiteConfig{
+		FallbackToShell: true,
 		PublicFS: fstest.MapFS{
 			"index.html": {Data: []byte("<html>shell</html>")},
 		},

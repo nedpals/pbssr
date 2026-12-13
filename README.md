@@ -121,8 +121,10 @@ func main() {
 `RegisterSite` serves assets from `dist/client/` and loads the server bundle
 from `dist/server/`. To use the React example above with PocketBase, grant its specific API route via `SiteConfig.Renderer.AllowFetch` and register the API handler. By default it uses PocketBase's Application URL for SSR,
 logs JavaScript warnings and errors through PocketBase, and renders authenticated
-requests in a fresh VM. In development it reloads builds from disk. If a render
-fails, the default fallback serves the built `index.html`.
+requests in a fresh VM. In development it reloads builds from disk. Render
+failures return a PocketBase error by default. Set `FallbackToShell: true` to
+serve the built `index.html` when rendering a GET or HEAD page fails. See
+[page fallback](DOCS.md#page-fallback).
 
 Use `Site.Handle` when a page needs Go-side policy before rendering. To serve
 another frontend under a path such as `/console`, register its build with

@@ -703,7 +703,7 @@ func TestSecurityProgressiveEnhancementAndPWAShellSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	site, err := pbssr.NewSite(pbssr.SiteConfig{PublicDir: dir})
+	site, err := pbssr.NewSite(pbssr.SiteConfig{PublicDir: dir, FallbackToShell: true, FallbackOn5xx: new(true)})
 	if err != nil {
 		t.Fatalf("NewSite failed: %v", err)
 	}
