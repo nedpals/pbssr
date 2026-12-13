@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nedpals/playground/pbssr/fetch"
 )
 
 const (
@@ -39,16 +45,22 @@ type CacheConfig struct {
 	// stale entries are served immediately while a single background refresh
 	// updates the cache. Defaults to 0 (disabled).
 	StaleWhileRevalidate time.Duration
+	// MaxInFlight bounds cache-owned miss and refresh goroutines, including
+	// invalidated work until it exits. Defaults to 64. At capacity new misses
+	// render synchronously without caching and stale hits skip refresh.
+	MaxInFlight int
 	// MaxEntries is the maximum number of cached entries. Defaults to 1000 if <= 0.
 	MaxEntries int
 	// MaxBytes is the maximum total cached response body bytes. Defaults to 64 MiB if <= 0.
 	// Single responses larger than MaxBytes/4 are served without caching.
 	MaxBytes int64
-	// KeyFunc computes the cache key and eligibility for a request.
-	// Defaults to DefaultCacheKey.
+	// KeyFunc can reject a request or add a variant to the mandatory key.
+	// Empty keys bypass the cache. Treat callback inputs as read-only.
 	KeyFunc func(req *http.Request, opts FetchOptions) (key string, cacheable bool)
-	// CacheableResponse determines whether a rendered response may be cached.
-	// Defaults to DefaultCacheableResponse.
+	// StatusCodes restricts sharing and storage to a subset of 200, 301 and 308.
+	// Nil allows all three. An empty slice disables sharing and storage.
+	StatusCodes []int
+	// CacheableResponse can veto sharing and storage after mandatory checks.
 	CacheableResponse func(res *http.Response) bool
 	// Now provides the current time. Defaults to time.Now.
 	Now func() time.Time
@@ -66,58 +78,79 @@ type CacheStats struct {
 	Evictions int64
 }
 
-// DefaultCacheKey keys eligible public GET and HEAD requests by method, origin,
-// URL, and partition. It excludes explicit per-request headers because the key
-// does not vary on them.
+// DefaultCacheKey returns the mandatory key within one renderer/site cache.
+// The host owns the classification and partition of public application data.
 func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
-	if !EvaluateRequestPrivacy(req, opts).SharedCacheEligible {
+	return requestCacheKey(req, opts, EvaluateRequestPrivacy(req, opts))
+}
+
+func requestCacheKey(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (string, bool) {
+	if !decision.SharedCacheEligible || req.URL.Opaque != "" {
 		return "", false
 	}
 	if len(opts.RequestHeaders) > 0 || len(opts.SubrequestHeaders) > 0 {
 		return "", false
 	}
-	key := req.Method + "|" + opts.Origin + "|" + req.URL.RequestURI()
+	origin, err := fetch.ParseOrigin(opts.Origin)
+	if err != nil {
+		return "", false
+	}
+	authority := origin.Scheme + "://" + origin.Host
+	// Preserve the default-origin invalidation prefix.
+	if authority == "http://127.0.0.1" {
+		authority = ""
+	}
+	// Keep URL prefixes usable for invalidation across all variants.
+	uri := req.URL.RequestURI()
+	if strings.ContainsRune(uri, '\x00') {
+		return "", false
+	}
+	key := req.Method + "|" + authority + "|" + uri
 	if opts.CachePartition != "" {
 		key = "partition=" + url.QueryEscape(opts.CachePartition) + "|" + key
+	}
+	// Cookie and Authorization are absent by policy. Vary: Accept-Encoding
+	// requires a real variant, including repeated values and absent vs empty.
+	var encodings []string
+	for name, values := range req.Header {
+		if strings.EqualFold(name, "Accept-Encoding") {
+			if encodings != nil || len(values) == 0 {
+				return "", false
+			}
+			encodings = values
+		}
+	}
+	if encodings != nil {
+		var variant strings.Builder
+		for _, value := range encodings {
+			variant.WriteString("\x00encoding=")
+			variant.WriteString(url.QueryEscape(value))
+		}
+		key += variant.String()
 	}
 	return key, true
 }
 
-// DefaultCacheableResponse caches 200, 301, 308, and 404 responses that do not
-// set cookies, require revalidation, specify no-store/private, or carry Vary
-// headers outside the safe set (Accept-Encoding, Cookie, Authorization).
-// DefaultCacheKey already bypasses requests with Cookie or Authorization and
-// does not vary on other request headers, so any other Vary token is rejected
-// to prevent cross-variant cache poisoning.
+// DefaultCacheableResponse reports mandatory response eligibility. A cache
+// may further restrict statuses, reject a response or decline oversized bodies.
 func DefaultCacheableResponse(res *http.Response) bool {
 	if res == nil {
 		return false
 	}
 	switch res.StatusCode {
-	case http.StatusOK, http.StatusMovedPermanently, http.StatusPermanentRedirect, http.StatusNotFound:
+	case http.StatusOK, http.StatusMovedPermanently, http.StatusPermanentRedirect:
+		return !hasResponsePrivacyHeaders(res.Header, true)
 	default:
 		return false
 	}
-	if len(res.Header.Values("Set-Cookie")) > 0 {
-		return false
-	}
-	if hasCacheDirective(res.Header, "no-cache", "no-store", "private") {
-		return false
-	}
-	for _, value := range res.Header.Values("Vary") {
-		for _, rawField := range strings.Split(value, ",") {
-			field := strings.TrimSpace(rawField)
-			if field == "" {
-				continue
-			}
-			if !strings.EqualFold(field, "Accept-Encoding") &&
-				!strings.EqualFold(field, "Cookie") &&
-				!strings.EqualFold(field, "Authorization") {
-				return false
-			}
-		}
-	}
-	return true
+}
+
+func (c *ResponseCache) shareable(res *http.Response) bool {
+	return DefaultCacheableResponse(res) && (c.cfg.StatusCodes == nil || slices.Contains(c.cfg.StatusCodes, res.StatusCode))
+}
+
+func (c *ResponseCache) storable(res *http.Response, size int) bool {
+	return int64(size) <= c.cfg.MaxBytes/4 && (c.cfg.CacheableResponse == nil || c.cfg.CacheableResponse(res))
 }
 
 func hasCacheDirective(header http.Header, names ...string) bool {
@@ -194,10 +227,11 @@ func (e *cacheEntry) cloneResponse(req *http.Request) *http.Response {
 }
 
 type inflightCall struct {
-	done        chan struct{}
-	entry       *cacheEntry
-	err         error
-	invalidated bool // guarded by ResponseCache.mu
+	done   chan struct{}
+	entry  *cacheEntry
+	err    error
+	shared bool // published only on completion, after all policy checks
+
 }
 
 // ResponseCache wraps a Renderer with bounded LRU/TTL caching, singleflight
@@ -219,6 +253,7 @@ type ResponseCache struct {
 	bgWg     sync.WaitGroup
 
 	mu           sync.Mutex
+	active       int
 	lru          *list.List
 	entries      map[string]*list.Element
 	totalBytes   int64
@@ -234,18 +269,16 @@ func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
 	if cfg.StaleWhileRevalidate < 0 {
 		cfg.StaleWhileRevalidate = 0
 	}
+	if cfg.MaxInFlight <= 0 {
+		cfg.MaxInFlight = 64
+	}
 	if cfg.MaxEntries <= 0 {
 		cfg.MaxEntries = defaultCacheMaxEntries
 	}
 	if cfg.MaxBytes <= 0 {
 		cfg.MaxBytes = defaultCacheMaxBytes
 	}
-	if cfg.KeyFunc == nil {
-		cfg.KeyFunc = DefaultCacheKey
-	}
-	if cfg.CacheableResponse == nil {
-		cfg.CacheableResponse = DefaultCacheableResponse
-	}
+	cfg.StatusCodes = slices.Clone(cfg.StatusCodes)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -260,6 +293,25 @@ func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
 		inflight:     make(map[string]*inflightCall),
 		revalidating: make(map[string]*inflightCall),
 	}
+}
+
+// Key returns the complete key for Invalidate, including the custom variant.
+// Use prepared options for Site pages.
+func (c *ResponseCache) Key(req *http.Request, opts FetchOptions) (string, bool) {
+	return c.key(req, opts, EvaluateRequestPrivacy(req, opts))
+}
+
+func (c *ResponseCache) key(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (string, bool) {
+	key, ok := requestCacheKey(req, opts, decision)
+	if !ok || c.cfg.KeyFunc == nil {
+		return key, ok
+	}
+	variant, ok := c.cfg.KeyFunc(req.Clone(req.Context()), opts)
+	if !ok || variant == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(variant))
+	return key + "\x00custom=" + hex.EncodeToString(sum[:]), true
 }
 
 // Fetch serves req from cache when eligible, falling back to the underlying Renderer.
@@ -280,21 +332,25 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, de
 	if c.renderer == nil {
 		return nil, "", errors.New("pbssr: response cache has nil renderer")
 	}
-	if !decision.SharedCacheEligible {
+	key, cacheable := c.key(req, opts, decision)
+	if !cacheable {
 		c.bypasses.Add(1)
 		res, err := c.renderer.fetch(req, opts, decision)
 		return res, CacheBypass, err
 	}
 
-	key, cacheable := c.cfg.KeyFunc(req, opts)
-	if !cacheable || key == "" {
-		c.bypasses.Add(1)
-		res, err := c.renderer.fetch(req, opts, decision)
-		return res, CacheBypass, err
-	}
-
-	// Host writer headers are only needed for synchronous policy and key selection.
+	// Background work can outlive the caller. Keep only immutable inputs
+	// used by the buffered GET/HEAD renderer, never host headers or context values.
 	opts.HostResponseHeaders = nil
+	opts.RequestHeaders = nil
+	opts.SubrequestHeaders = nil
+	if opts.Context != nil {
+		raw, err := json.Marshal(opts.Context)
+		if err != nil {
+			return nil, "", err
+		}
+		opts.Context = json.RawMessage(raw)
+	}
 	c.mu.Lock()
 	if c.closed.Load() {
 		c.mu.Unlock()
@@ -315,14 +371,8 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, de
 			c.lru.MoveToFront(elem)
 			c.staleHits.Add(1)
 			cloned := entry.cloneResponse(req)
-			if _, busy := c.revalidating[key]; !busy {
-				if _, inflight := c.inflight[key]; !inflight {
-					refresh := &inflightCall{}
-					c.revalidating[key] = refresh
-					c.bgWg.Add(1)
-					bgReq := req.Clone(c.bgCtx)
-					go c.revalidate(key, refresh, bgReq, opts, decision)
-				}
+			if c.revalidating[key] == nil && c.inflight[key] == nil && c.active < c.cfg.MaxInFlight {
+				c.startLocked(key, req, opts, decision, c.revalidating)
 			}
 			c.mu.Unlock()
 			return cloned, CacheStale, nil
@@ -334,8 +384,12 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, de
 		c.mu.Unlock()
 		select {
 		case <-call.done:
-			if call.err != nil {
-				return nil, "", call.err
+			if err := req.Context().Err(); err != nil {
+				return nil, "", err
+			}
+			if !call.shared {
+				// Never join another flight or publish the independent response.
+				return c.renderIndependent(req, opts, decision)
 			}
 			c.coalesced.Add(1)
 			return call.entry.cloneResponse(req), CacheCoalesced, nil
@@ -349,18 +403,13 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, de
 		return nil, "", err
 	}
 
-	call := &inflightCall{done: make(chan struct{})}
-	c.inflight[key] = call
+	if c.active >= c.cfg.MaxInFlight {
+		c.mu.Unlock()
+		return c.renderIndependent(req, opts, decision)
+	}
 	c.misses.Add(1)
-	c.bgWg.Add(1)
-	bgReq := req.Clone(c.bgCtx)
+	call := c.startLocked(key, req, opts, decision, c.inflight)
 	c.mu.Unlock()
-
-	go func() {
-		defer c.bgWg.Done()
-		c.executeAndFinish(key, call, bgReq, opts, decision)
-	}()
-
 	select {
 	case <-call.done:
 		if call.err != nil {
@@ -370,6 +419,33 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, de
 	case <-req.Context().Done():
 		return nil, "", req.Context().Err()
 	}
+}
+
+func cacheRequest(req *http.Request, ctx context.Context) *http.Request {
+	u := *req.URL
+	return (&http.Request{Method: req.Method, URL: &u}).WithContext(ctx)
+}
+
+func (c *ResponseCache) renderIndependent(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
+	c.mu.Lock()
+	if c.closed.Load() {
+		c.mu.Unlock()
+		return nil, "", ErrClosed
+	}
+	c.bgWg.Add(1)
+	c.mu.Unlock()
+	defer c.bgWg.Done()
+	ctx, cancel := context.WithCancel(c.bgCtx)
+	defer cancel()
+	stop := context.AfterFunc(req.Context(), cancel)
+	defer stop()
+	c.bypasses.Add(1)
+	decision.FreshVM = true
+	res, err := c.renderer.fetch(cacheRequest(req, ctx), opts, decision)
+	if res != nil {
+		res.Request = req
+	}
+	return res, CacheBypass, err
 }
 
 func readAndCloseBody(res *http.Response) ([]byte, error) {
@@ -384,81 +460,63 @@ func readAndCloseBody(res *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-func (c *ResponseCache) executeAndFinish(key string, call *inflightCall, bgReq *http.Request, opts FetchOptions, decision RequestPrivacyDecision) {
-	completed := false
-	defer func() {
-		if !completed {
-			if rec := recover(); rec != nil {
-				call.err = errors.New("pbssr: panic during cached render")
-			}
-			c.mu.Lock()
-			if c.inflight[key] == call {
-				delete(c.inflight, key)
-			}
-			c.mu.Unlock()
-			close(call.done)
-		}
-	}()
-
-	res, err := c.renderer.fetch(bgReq, opts, decision)
-	if err != nil {
-		call.err = err
-		return
-	}
-
-	body, err := readAndCloseBody(res)
-	if err != nil {
-		call.err = err
-		return
-	}
-
-	entry := newCacheEntry(key, res, body, c.cfg.Now(), c.cfg.TTL, c.cfg.StaleWhileRevalidate)
-	call.entry = entry
-
-	shouldCache := c.cfg.CacheableResponse(res) && int64(len(body)) <= c.cfg.MaxBytes/4
-
-	c.mu.Lock()
-	if shouldCache && !call.invalidated && !c.closed.Load() {
-		c.putLocked(key, entry)
-	}
-	if c.inflight[key] == call {
-		delete(c.inflight, key)
-	}
-	c.mu.Unlock()
-	completed = true
-	close(call.done)
+func (c *ResponseCache) startLocked(key string, req *http.Request, opts FetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) *inflightCall {
+	call := &inflightCall{done: make(chan struct{})}
+	work[key] = call
+	c.active++
+	c.bgWg.Add(1)
+	go c.render(key, call, cacheRequest(req, c.bgCtx), opts, decision, work)
+	return call
 }
 
-func (c *ResponseCache) revalidate(key string, call *inflightCall, bgReq *http.Request, opts FetchOptions, decision RequestPrivacyDecision) {
+func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request, opts FetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) {
 	defer c.bgWg.Done()
+	defer close(call.done)
+	approved := false
 	defer func() {
-		c.mu.Lock()
-		if c.revalidating[key] == call {
-			delete(c.revalidating, key)
+		if recover() != nil {
+			call.err = errors.New("pbssr: panic during cached render")
 		}
-		c.mu.Unlock()
+		c.finish(key, call, work, approved)
 	}()
-
-	res, err := c.renderer.fetch(bgReq, opts, decision)
+	res, err := c.renderer.fetch(req, opts, decision)
 	if err != nil {
+		call.err = err
 		return
 	}
 	body, err := readAndCloseBody(res)
 	if err != nil {
+		call.err = err
 		return
 	}
-	shouldCache := c.cfg.CacheableResponse(res) && int64(len(body)) <= c.cfg.MaxBytes/4
+	// Snapshot before the optional predicate so it cannot alter the result.
+	call.entry = newCacheEntry(key, res, body, c.cfg.Now(), c.cfg.TTL, c.cfg.StaleWhileRevalidate)
+	approved = c.shareable(res) && c.storable(res, len(body))
+}
 
-	entry := newCacheEntry(key, res, body, c.cfg.Now(), c.cfg.TTL, c.cfg.StaleWhileRevalidate)
+func (c *ResponseCache) finish(key string, call *inflightCall, work map[string]*inflightCall, approved bool) {
 	c.mu.Lock()
-	if !call.invalidated && !c.closed.Load() {
-		if shouldCache {
-			c.putLocked(key, entry)
-		} else if elem := c.entries[key]; elem != nil {
-			c.removeLocked(elem)
-		}
+	defer c.mu.Unlock()
+	c.active--
+	if work[key] != call {
+		return // Detached by invalidation or a concurrent restriction.
 	}
-	c.mu.Unlock()
+	delete(work, key)
+	if c.closed.Load() || call.err != nil {
+		return
+	}
+	if approved {
+		c.putLocked(key, call.entry)
+		call.shared = true
+		return
+	}
+	// A refresh can overlap a new miss after expiry. Neither can publish
+	// a late result after the other discovers a restriction.
+	if elem := c.entries[key]; elem != nil {
+		c.removeLocked(elem)
+	}
+	delete(c.inflight, key)
+	delete(c.revalidating, key)
 }
 
 func (c *ResponseCache) removeLocked(elem *list.Element) {
@@ -491,13 +549,12 @@ func (c *ResponseCache) putLocked(key string, entry *cacheEntry) {
 	}
 }
 
-// invalidateWorkLocked detaches old work so new callers cannot join it. Existing
-// callers may receive its result, but it can no longer populate the cache.
+// Detached work may finish for its initiator but cannot publish to waiters or storage.
 func (c *ResponseCache) invalidateWorkLocked(matches func(string) bool) {
 	for _, work := range []map[string]*inflightCall{c.inflight, c.revalidating} {
-		for key, call := range work {
+		for key := range work {
 			if matches(key) {
-				call.invalidated = true
+
 				delete(work, key)
 			}
 		}

@@ -358,12 +358,14 @@ opts := pbssr.FetchOptions{Visibility: pbssr.Public} // Only for a host-classifi
 res, status, err := cache.FetchWithStatus(req, opts) // HIT, STALE, MISS, COALESCED, BYPASS
 ```
 
-Default cache rules:
+Each Site owns a separate cache. Use a separate cache per renderer and site when composing handlers yourself.
 
-- The request privacy check runs before any key callback. The default key also excludes explicitly selected `RequestHeaders` and `SubrequestHeaders`.
-- Skips storing responses with `Set-Cookie`, `Cache-Control: no-store`, `Cache-Control: no-cache`, `Cache-Control: private`, or `Vary` headers outside the permitted set (`Accept-Encoding`, `Cookie`, `Authorization`). Callers already waiting on the same render can still receive the response.
-- Both `FreshVM` and `BypassCache` skip lookup, coalescing, storage, and revalidation. Per-request `Handler` overrides bypass the shared cache.
-- `cache.Purge()` invalidates entries and prevents older in-flight renders from writing stale results back.
+1. PBSSR checks request privacy and host response headers before lookup. Only buffered public GET and HEAD requests qualify. Explicit `RequestHeaders`, `SubrequestHeaders`, a per-request handler, `FreshVM` or `BypassCache` skip the cache. Classify public context separately and choose a partition that distinguishes every public data variant.
+2. The key includes method, normalized configured origin, path and query, partition and all Accept-Encoding values. `KeyFunc` can add a variant or veto caching by returning false or an empty key. Treat callback inputs as read-only. Use `cache.Key(req, opts)` with prepared options for exact invalidation. URL prefix invalidation covers encoding and custom variants.
+3. Only 200, 301 and 308 can be shared. Set `StatusCodes: []int{http.StatusOK}` to restrict this to 200. A nil slice keeps the defaults and an empty slice denies all statuses. PBSSR rejects cookies, restrictive or unknown cache directives, Pragma and unsupported Vary fields. Cookie and Authorization are always absent on eligible requests. Accept-Encoding is keyed.
+4. Responses larger than a quarter of `MaxBytes` skip storage. The optional `CacheableResponse` predicate can veto remaining candidates. Only a stored response reaches coalesced callers. Otherwise each waiter renders independently in a fresh VM and reports BYPASS. The initiating caller can still receive its own response.
+
+`MaxInFlight` defaults to 64 cache-owned miss and refresh goroutines. At capacity new misses render synchronously without caching and stale hits skip refresh. Use the renderer's `MaxConcurrent` to bound active VM execution. The cache snapshots public context as JSON before starting background work. Invalidate or purge on data changes. See [compatibility](COMPATIBILITY.md#pooling-caching-and-resource-limits) for refresh and reload behavior.
 
 ## PocketBase integration
 

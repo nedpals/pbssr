@@ -137,6 +137,10 @@ func hasCredentialHeaders(headers http.Header) bool {
 }
 
 func hasHostPrivacyHeaders(headers http.Header) bool {
+	return hasResponsePrivacyHeaders(headers, false)
+}
+
+func hasResponsePrivacyHeaders(headers http.Header, allowAbsentCredentials bool) bool {
 	for name, values := range headers {
 		switch strings.ToLower(name) {
 		case "set-cookie", "pragma":
@@ -144,7 +148,11 @@ func hasHostPrivacyHeaders(headers http.Header) bool {
 		case "vary":
 			for _, value := range values {
 				for _, field := range strings.Split(value, ",") {
-					if !strings.EqualFold(strings.TrimSpace(field), "Accept-Encoding") {
+					field = strings.TrimSpace(field)
+					if allowAbsentCredentials && (strings.EqualFold(field, "Cookie") || strings.EqualFold(field, "Authorization")) {
+						continue
+					}
+					if !strings.EqualFold(field, "Accept-Encoding") {
 						return true
 					}
 				}

@@ -112,17 +112,18 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   classification, and restrictive host headers take precedence over Public
   and custom cache keys. `FreshVM` bypasses the cache and forces a fresh render.
   `BypassCache` keeps the otherwise applicable VM choice.
-- ResponseCache is an application TTL cache, not a full HTTP caching proxy. The
-  default rejects cookies, `private`/`no-store`/`no-cache` responses, and any
-  `Vary` header outside `Accept-Encoding`, `Cookie`, and `Authorization` (such as
-  `Vary: *`, `Accept-Language`, or `Origin`) for storage. Callers waiting for the same
-  render can still receive a response that the cache declines to store. See the [security model](docs/security-model.md).
-  Numeric origin freshness directives do not automatically replace `CacheConfig.TTL`;
-  set an appropriate TTL explicitly or bypass the cache.
-- Invalidation prevents old active renders and refreshes from storing results or
-  accepting new coalesced callers. Requests already awaiting old work can still
-  receive that work's response. Background refresh errors keep stale data within
-  the configured grace window; a non-cacheable refresh removes the old entry.
+- ResponseCache uses application TTLs. Positive numeric freshness directives
+  do not set the TTL. Choose a suitable TTL or bypass the cache. Only 200, 301
+  and 308 qualify. This drops the previous default of caching 404. Custom keys
+  now extend the mandatory key. Use `ResponseCache.Key` for exact invalidation.
+- A waiter receives a coalesced response only after it passes the [sharing and
+  storage checks](DOCS.md#caching-and-singleflight). Rejected or invalidated
+  work can finish for its initiator. Waiters render independently. Canceling a
+  waiter leaves the original render running. Close cancels cache-owned work.
+- Refresh errors retain stale data within the grace window. A rejected refresh
+  evicts the entry and prevents overlapping work for that key from publishing.
+  Already served stale responses cannot be recalled. The cache does not track
+  validated bundle generations yet. Replace the cache on bundle changes.
 - `PoolSize` bounds idle retention. Set `MaxConcurrent` to bound active VM creation.
   `MaxIdleTime` evicts on later acquisition, not through a background reaper.
 - On both `runtime.Config` and renderer `Config`, nonpositive values select
