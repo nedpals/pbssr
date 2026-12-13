@@ -4,7 +4,6 @@ package pocketbase
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sync"
 
@@ -120,7 +119,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			if opts.OnError != nil {
 				opts.OnError(re, err)
 			}
-			if committed {
+			if committed || re.Written() {
 				return nil
 			}
 			return handleRenderError(re, err, opts.Fallback)
@@ -175,7 +174,11 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			return fail(fmt.Errorf("pbssr/pocketbase: upstream SSR status %d", res.StatusCode), false)
 		}
 
-		return writeSSRResponse(re, res)
+		if err := pbssr.WritePageResponse(re.Response, re.Request, res); err != nil {
+			logSSRError(re.App, re.Request, err)
+			return fail(err, true)
+		}
+		return nil
 	}
 }
 
@@ -198,10 +201,12 @@ func (tw *trackingResponseWriter) Write(p []byte) (int, error) {
 	return tw.w.Write(p)
 }
 
-func (tw *trackingResponseWriter) Flush() {
-	if f, ok := tw.w.(http.Flusher); ok {
-		f.Flush()
+func (tw *trackingResponseWriter) FlushError() error {
+	err := http.NewResponseController(tw.w).Flush()
+	if !errors.Is(err, http.ErrNotSupported) {
+		tw.wroteHeader = true
 	}
+	return err
 }
 
 func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
@@ -216,23 +221,4 @@ func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.Req
 		return router.NewNotFoundError("", err)
 	}
 	return router.NewInternalServerError("", err)
-}
-
-func writeSSRResponse(re *core.RequestEvent, res *http.Response) error {
-	pbssr.CopyPageHeaders(re.Response.Header(), res.Header)
-
-	if re.Request.Method == http.MethodHead ||
-		res.StatusCode == http.StatusNoContent ||
-		res.StatusCode == http.StatusResetContent ||
-		res.StatusCode == http.StatusNotModified {
-		return re.NoContent(res.StatusCode)
-	}
-
-	if contentType := res.Header.Get("Content-Type"); contentType != "" {
-		return re.Stream(res.StatusCode, contentType, res.Body)
-	}
-
-	re.Response.WriteHeader(res.StatusCode)
-	_, err := io.Copy(re.Response, res.Body)
-	return err
 }

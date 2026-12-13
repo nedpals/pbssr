@@ -343,39 +343,20 @@ func (s *Site) Shell() (string, error) {
 
 // ServeShell writes index.html with Cache-Control: no-store, reloading from disk only when Dev && PublicFS == nil.
 func (s *Site) ServeShell(w http.ResponseWriter, status int) error {
+	return s.ServeShellForRequest(w, nil, status)
+}
+
+// ServeShellForRequest writes the fallback document, accounting for HEAD.
+func (s *Site) ServeShellForRequest(w http.ResponseWriter, req *http.Request, status int) error {
 	shell, err := s.Shell()
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	setShellCacheControl(w.Header())
-	w.WriteHeader(status)
-	if status != http.StatusNoContent && status != http.StatusNotModified {
-		_, err := io.WriteString(w, shell)
-		return err
-	}
-	return nil
-}
-
-func setShellCacheControl(headers http.Header) {
-	if headers.Get("Cache-Control") != privateCacheControl {
-		headers.Set("Cache-Control", "no-store")
-	}
-}
-
-func (s *Site) serveShellForRequest(w http.ResponseWriter, req *http.Request, status int) error {
-	shell, err := s.Shell()
-	if err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	setShellCacheControl(w.Header())
-	w.WriteHeader(status)
-	if (req == nil || req.Method != http.MethodHead) && status != http.StatusNoContent && status != http.StatusNotModified {
-		_, err := io.WriteString(w, shell)
-		return err
-	}
-	return nil
+	headers := http.Header{"Content-Type": {"text/html; charset=utf-8"}, "Cache-Control": {"no-store"}}
+	return WritePageResponse(w, req, &http.Response{
+		StatusCode: status, Header: headers, ContentLength: int64(len(shell)),
+		Body: io.NopCloser(strings.NewReader(shell)),
+	})
 }
 
 // Fetch executes an SSR fetch through the site's cache (if enabled) or renderer directly.
@@ -430,6 +411,9 @@ func (s *Site) reportError(req *http.Request, err error) {
 
 func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) {
 	s.reportError(req, err)
+	if responseCommitted(w) {
+		return
+	}
 	if s.cfg.Fallback != nil {
 		s.cfg.Fallback(w, req, err)
 		return
@@ -437,7 +421,11 @@ func (s *Site) handleError(w http.ResponseWriter, req *http.Request, err error) 
 	if s.cfg.Dev {
 		w.Header().Set("X-PBSSR-Fallback", "1")
 	}
-	if shellErr := s.serveShellForRequest(w, req, http.StatusOK); shellErr == nil {
+	tracked := &responseTracker{ResponseWriter: w}
+	if shellErr := s.ServeShellForRequest(tracked, req, http.StatusOK); shellErr == nil {
+		return
+	} else if tracked.committed {
+		s.reportError(req, shellErr)
 		return
 	}
 	if s.cfg.Dev {
@@ -616,7 +604,7 @@ func (s *Site) ShouldFallback(res *http.Response) bool {
 	if !s.fallbackOn5xx || res == nil {
 		return false
 	}
-	nonHTML := res.StatusCode >= 200 && res.StatusCode < 300 && res.StatusCode != http.StatusNoContent &&
+	nonHTML := res.StatusCode >= 200 && res.StatusCode < 300 && statusAllowsBody(res.StatusCode) &&
 		res.Header.Get("Content-Type") != "" && !isHTMLContentType(res.Header.Get("Content-Type"))
 	return res.StatusCode >= 500 || nonHTML
 }
@@ -633,8 +621,9 @@ func (s *Site) Handle(handle func(w http.ResponseWriter, req *http.Request, rend
 			http.NotFound(w, req)
 			return
 		}
-		handle(w, req, func(opts FetchOptions) error {
-			return s.ServePage(w, req, opts)
+		tracked := &responseTracker{ResponseWriter: w}
+		handle(tracked, req, func(opts FetchOptions) error {
+			return s.ServePage(tracked, req, opts)
 		})
 	}
 }
@@ -646,6 +635,9 @@ func (s *Site) Handle(handle func(w http.ResponseWriter, req *http.Request, rend
 func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts FetchOptions) (res *http.Response, committed bool, err error) {
 	if w == nil && s.cfg.Stream {
 		return nil, false, errors.New("pbssr: streaming requires a non-nil ResponseWriter")
+	}
+	if responseCommitted(w) {
+		return nil, true, errResponseCommitted
 	}
 	var hostHeaders http.Header
 	if w != nil {
@@ -692,13 +684,9 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	}
 	defer res.Body.Close()
 
-	CopyPageHeaders(w.Header(), res.Header)
-	w.WriteHeader(res.StatusCode)
-	if req.Method != http.MethodHead && res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusNotModified {
-		if _, copyErr := io.Copy(w, res.Body); copyErr != nil {
-			s.reportError(req, copyErr)
-			return copyErr
-		}
+	if err := WritePageResponse(w, req, res); err != nil {
+		s.reportError(req, err)
+		return err
 	}
 	return nil
 }

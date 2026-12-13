@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -393,7 +394,10 @@ globalThis.__PB_SSR__ = {
       status: 200,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
-        "X-Origin": u.origin
+        "X-Origin": u.origin,
+        "Content-Length": "900",
+        "Connection": "X-Hook-Hop",
+        "X-Hook-Hop": "sample"
       }
     });
   }
@@ -484,6 +488,10 @@ routerAdd("GET", "/hook-stream", (e) => {
 	}
 	if rec.Header().Get("X-Origin") != "https://example.com" {
 		t.Fatalf("X-Origin = %q, want https://example.com", rec.Header().Get("X-Origin"))
+	}
+
+	if h := rec.Header(); h.Get("Content-Length") != strconv.Itoa(rec.Body.Len()) || h.Get("Connection") != "" || h.Get("X-Hook-Hop") != "" {
+		t.Fatalf("hook response headers = %v", h)
 	}
 
 	// 2. Test $ssr.isSubrequest and $ssr.stats via pb_hooks.

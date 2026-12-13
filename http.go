@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr/fetch"
@@ -164,6 +163,9 @@ func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options 
 }
 
 func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options FetchOptions, decision RequestPrivacyDecision) error {
+	if responseCommitted(w) {
+		return errResponseCommitted
+	}
 	decision.ApplyResponseHeaders(w.Header())
 	location, reqBody, err := r.prepareFetch(req, options)
 	if err != nil {
@@ -298,13 +300,11 @@ func fetchFromVM(v *runtime.VM, location *url.URL, req *http.Request, options Fe
 		Body:       http.NoBody,
 		Request:    req,
 	}
-	if req.Method == http.MethodHead {
-		if n, err := strconv.ParseInt(header.Get("Content-Length"), 10, 64); err == nil && n >= 0 {
-			out.ContentLength = n
-		}
+	if !statusAllowsBody(code) {
 		return out, nil
 	}
-	if code == 204 || code == 205 || code == 304 {
+	if req.Method == http.MethodHead {
+		out.ContentLength = headContentLength(v, response)
 		return out, nil
 	}
 
@@ -323,22 +323,21 @@ func serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, r
 		return err
 	}
 
-	CopyPageHeaders(w.Header(), header)
-	w.WriteHeader(code)
-	flusher, hasFlusher := w.(http.Flusher)
-
-	if req.Method == http.MethodHead || code == 204 || code == 205 || code == 304 {
-		if hasFlusher {
-			flusher.Flush()
+	if !statusAllowsBody(code) || req.Method == http.MethodHead {
+		length := int64(-1)
+		if statusAllowsBody(code) {
+			length = headContentLength(v, response)
 		}
-		return nil
+		writePageHeader(w, code, header, length)
+		return flushPage(w)
 	}
 
 	vm := v.Goja()
 	streamVal := response.Get("_stream")
-	if streamVal != nil && !goja.IsUndefined(streamVal) && !goja.IsNull(streamVal) {
+	if presentJSValue(streamVal) {
 		streamObj := streamVal.ToObject(vm)
 		if getReader, ok := goja.AssertFunction(streamObj.Get("getReader")); ok {
+			writePageHeader(w, code, header, -1)
 			if bu := response.Get("bodyUsed"); bu != nil && bu.ToBoolean() {
 				return errors.New("pbssr: response body has already been read")
 			}
@@ -387,19 +386,23 @@ func serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, r
 					return ErrResponseBodyTooLarge
 				}
 				written += int64(len(chunk))
-				if _, err := w.Write(chunk); err != nil {
+				n, err := w.Write(chunk)
+				if err == nil && n != len(chunk) {
+					err = io.ErrShortWrite
+				}
+				if err == nil {
+					err = flushPage(w)
+				}
+				if err != nil {
 					if hasCancel {
 						_, _ = cancelFn(readerObj, vm.ToValue(err.Error()))
 					}
-					return fmt.Errorf("pbssr: write stream chunk: %w", err)
-				}
-				if hasFlusher {
-					flusher.Flush()
+					return fmt.Errorf("pbssr: send stream chunk: %w", err)
 				}
 			}
 			_ = response.Set("bodyUsed", true)
-			if written == 0 && hasFlusher {
-				flusher.Flush()
+			if written == 0 {
+				return flushPage(w)
 			}
 			return nil
 		}
@@ -409,13 +412,34 @@ func serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, r
 	if err != nil {
 		return err
 	}
-	if len(bodyBytes) > 0 {
-		if _, err := w.Write(bodyBytes); err != nil {
-			return fmt.Errorf("pbssr: write response body: %w", err)
-		}
+	if err := WritePageResponse(w, req, &http.Response{
+		StatusCode: code, Header: header, ContentLength: int64(len(bodyBytes)),
+		Body: io.NopCloser(bytes.NewReader(bodyBytes)),
+	}); err != nil {
+		return fmt.Errorf("pbssr: write response body: %w", err)
 	}
-	if hasFlusher {
-		flusher.Flush()
+	return flushPage(w)
+}
+
+func presentJSValue(value goja.Value) bool {
+	return value != nil && !goja.IsUndefined(value) && !goja.IsNull(value)
+}
+
+// HEAD may have an unknown representation length. Inspect fixed bytes without
+// pulling a stream or relying on the frontend Content-Length header.
+func headContentLength(v *runtime.VM, response *goja.Object) int64 {
+	if presentJSValue(response.Get("_stream")) {
+		return -1
+	}
+	if body, err := runtime.ExtractBytes(v.Goja(), response.Get("_bytes")); err == nil {
+		return int64(len(body))
+	}
+	return -1
+}
+
+func flushPage(w http.ResponseWriter) error {
+	if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return fmt.Errorf("pbssr: flush response: %w", err)
 	}
 	return nil
 }

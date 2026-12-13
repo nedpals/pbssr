@@ -19,7 +19,7 @@ The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with updates for [#1
 - The optional [ResponseCache](../cache.go) applies request privacy before its key callback. FreshVM and BypassCache skip lookup, sharing, storage and revalidation. Streaming skips the cache. Only stored responses can reach waiting callers. Other waiters render independently.
 - [Fetch](../fetch/transport.go) requires an explicit method and route grant plus a handler for in-process dispatch. The host selects which headers the handler receives and runs its normal authorization middleware. The internal marker lets adapters stop recursive renders. JS-supplied Cookie and Authorization are rejected by default on in-process calls.
 - Outbound Fetch requires an explicit destination grant and is subject to `DisableOutboundFetch`. PBSSR rechecks each followed redirect and discards selected headers and context values on origin changes. The [built-in transport](../fetch/outbound.go) ignores ambient proxies and transport hooks and connects only to eligible resolved addresses. A custom transport is trusted and owns the connection-level checks.
-- PBSSR checks the [manifest](../manifest.go) version and path syntax. Site can limit the files it serves with `fs.Sub`. Page responses preserve the host's Cache-Control header when copying headers. The plain buffered Handler uses different rules. The [document helpers](../js/server.ts) escape IDs and serialize bootstrap JSON separately from raw HTML.
+- PBSSR checks the [manifest](../manifest.go) version and path syntax. Site can limit the files it serves with `fs.Sub`. The HTTP and PocketBase adapters share response header validation, host header precedence and framing rules. The [document helpers](../js/server.ts) escape IDs and serialize bootstrap JSON separately from raw HTML.
 - [Renderer options](../context.go) set deadlines and limit concurrent renders, Fetch calls and individual body sizes. You can disable some limits. The default [Node registry](../nodejs/nodejs.go) blocks file loading. If you supply a registry, you control its loaders. Native hooks and log callbacks run as trusted Go code.
 
 ## Proposed contract
@@ -124,7 +124,14 @@ Verify incoming SSR headers and bodies, output and bundle limits separately in [
 
 ### Response headers and errors (#124, #128)
 
-Preserve the host's security headers and apply the stricter cache rule. Filter invalid and hop-by-hop fields, preserve distinct Set-Cookie values, merge Vary correctly and derive the response length. Respect HEAD and statuses that forbid a body. Check CSP and caching for buffered, streaming and adapter responses in [handler tests](../handler_test.go). A host may opt into a fallback shell for eligible errors only before headers go out. After that, report the error without replacing the response. Explain this in the [usage docs](../DOCS.md).
+Buffered and streamed responses in net/http and PocketBase preserve host security
+headers, apply restrictive cache precedence, validate fields, merge Vary and
+preserve distinct Set-Cookie values. The response writer derives the length
+where known and suppresses bodies for HEAD and bodyless statuses. After
+commitment the adapters report errors through their error handling. See the
+[response header tests](../response_headers_test.go), [PocketBase tests](../pocketbase/response_headers_test.go)
+and [usage docs](../DOCS.md#set-response-headers). Requiring explicit fallback
+opt-in remains a proposed policy change.
 
 ### Build files and public assets (#128, #129, #134)
 

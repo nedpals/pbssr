@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 )
 
 // HandlerOptions adapts a Renderer to net/http without a framework dependency.
@@ -41,7 +39,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			if opts.OnError != nil {
 				opts.OnError(req, err)
 			}
-			if committed {
+			if committed || responseCommitted(w) {
 				return
 			}
 			if opts.Fallback != nil {
@@ -103,31 +101,10 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false)
 			return
 		}
-		CopyPageHeaders(w.Header(), res.Header)
-		w.WriteHeader(res.StatusCode)
-		if req.Method != http.MethodHead {
-			if _, err := io.Copy(w, res.Body); err != nil {
-				fail(err, true)
-			}
+		if err := WritePageResponse(w, req, res); err != nil {
+			fail(err, true)
 		}
 	})
-}
-
-// CopyPageHeaders copies an SSR response's headers before committing the page.
-// It preserves Go's Cache-Control and appends Set-Cookie and Vary values.
-func CopyPageHeaders(dst, src http.Header) {
-	preserveCacheControl := dst.Get("Cache-Control") != ""
-	for key, values := range src {
-		if preserveCacheControl && strings.EqualFold(key, "Cache-Control") {
-			continue
-		}
-		if !strings.EqualFold(key, "Set-Cookie") && !strings.EqualFold(key, "Vary") {
-			dst.Del(key)
-		}
-		for _, value := range values {
-			dst.Add(key, value)
-		}
-	}
 }
 
 type responseTracker struct {
@@ -136,15 +113,36 @@ type responseTracker struct {
 }
 
 func (w *responseTracker) WriteHeader(status int) {
-	w.committed = true
+	if status >= 200 || status == http.StatusSwitchingProtocols {
+		w.committed = true
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 func (w *responseTracker) Write(body []byte) (int, error) {
 	w.committed = true
 	return w.ResponseWriter.Write(body)
 }
-func (w *responseTracker) Flush() {
-	w.committed = true
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+func (w *responseTracker) Flush() { _ = w.FlushError() }
+func (w *responseTracker) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if !errors.Is(err, http.ErrNotSupported) {
+		w.committed = true
+	}
+	return err
+}
+func (w *responseTracker) Written() bool { return w.committed }
+
+func responseCommitted(w http.ResponseWriter) bool {
+	for w != nil {
+		if tracker, ok := w.(interface{ Written() bool }); ok && tracker.Written() {
+			return true
+		}
+		wrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		w = wrapper.Unwrap()
+	}
+	return false
 }
 func (w *responseTracker) Unwrap() http.ResponseWriter { return w.ResponseWriter }

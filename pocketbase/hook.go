@@ -75,7 +75,7 @@ func RegisterJSVM(vm *goja.Runtime, renderer *pbssr.Renderer, name ...string) er
 		}
 		defer res.Body.Close()
 
-		if err := writeSSRResponse(re, res); err != nil {
+		if err := pbssr.WritePageResponse(re.Response, re.Request, res); err != nil {
 			panic(vm.NewGoError(err))
 		}
 		return goja.Undefined()

@@ -501,15 +501,26 @@ export default function fetch() {
 }
 ```
 
-Go handlers can set headers on `re.Response.Header()` before calling
-`render(opts)`. When Go and the frontend supply the same header, PocketBase
-page responses use these rules in buffered and streaming mode.
+Set host headers on the `http.ResponseWriter` or `re.Response.Header()` before
+rendering. The net/http and PocketBase adapters apply the same rules to
+buffered responses and streams.
 
 | Header | Result |
 | --- | --- |
-| `Cache-Control` | A value already set in Go takes precedence. |
-| `Set-Cookie`, `Vary` | PBSSR appends the frontend's values. |
-| Other headers supplied by the frontend | The frontend's values replace any existing values for the same header. |
+| Browser security and access-control headers | A host value takes precedence when present, including CSP, HSTS, frame restrictions, referrer policy, permissions policy, and cross-origin policies. |
+| `Cache-Control` | Private renders use `private, no-store`. When host and frontend directives disagree, PBSSR keeps the tighter freshness bound for simple public policies and uses a non-storable policy for conflicts it cannot safely combine. |
+| `Vary` | PBSSR merges field names case-insensitively. A wildcard takes precedence over the field names. |
+| `Set-Cookie` | PBSSR keeps distinct values on separate lines, with host values first. |
+| Connection and trailer fields | The Go host controls hop-by-hop headers, fields named by `Connection`, and trailers. PBSSR discards frontend values for these fields. |
+| `Content-Length` | PBSSR derives the length for buffered bodies, including a known fixed-size HEAD representation. Streams use Go's framing. HEAD, 204, 205, and 304 write no body. |
+| Other headers | Valid frontend values replace existing values for the same field. |
+
+PBSSR discards frontend fields with invalid names or values. When composing a
+custom buffered adapter, pass the result from `Fetch` to
+`pbssr.WritePageResponse(w, req, res)` and close the body in the caller.
+Adapters report failures after commitment through their error handling.
+Middleware that commits before calling a renderer can expose `Written() bool`
+on its writer so PBSSR can detect that prior commitment.
 
 The outgoing `Cache-Control` header controls HTTP caching. To skip PBSSR's
 in-memory response cache for a request, set `BypassCache: true` in its render

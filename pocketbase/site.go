@@ -89,18 +89,7 @@ func (s *Site) Template() (string, error) {
 
 // ServeShell serves the frontend-built fallback document with Cache-Control: no-store.
 func (s *Site) ServeShell(re *core.RequestEvent, status int) error {
-	shell, err := s.core.Shell()
-	if err != nil {
-		return err
-	}
-	if re.Response.Header().Get("Cache-Control") != "private, no-store" {
-		re.Response.Header().Set("Cache-Control", "no-store")
-	}
-	if re.Request != nil && re.Request.Method == http.MethodHead {
-		re.Response.Header().Set("Content-Type", "text/html; charset=utf-8")
-		return re.NoContent(status)
-	}
-	return re.HTML(status, shell)
+	return s.core.ServeShellForRequest(re.Response, re.Request, status)
 }
 
 // Fetch applies the site's cache policy, including FreshVM and BypassCache overrides.
@@ -147,28 +136,36 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	opts.Sensitive = opts.Sensitive || re.Auth != nil
 	res, committed, err := s.core.RenderPageResponse(re.Response, re.Request, opts)
 	if err != nil {
-		if !committed {
-			return s.handlePageError(re, err)
+		if committed {
+			return s.reportPageWriteError(re, err)
 		}
-		if re.App != nil {
-			re.App.Logger().Error("pbssr stream failed after headers sent", "path", re.Request.URL.Path, "error", err)
-		}
-		if s.onError != nil {
-			s.onError(re, err)
-		}
-		return nil
+		return s.handlePageError(re, err)
 	}
 	if res == nil {
 		return nil
 	}
 	defer res.Body.Close()
-	return writeSSRResponse(re, res)
+	if err := pbssr.WritePageResponse(re.Response, re.Request, res); err != nil {
+		return s.reportPageWriteError(re, err)
+	}
+	return nil
+}
+
+func (s *Site) reportPageWriteError(re *core.RequestEvent, err error) error {
+	logSSRError(re.App, re.Request, err)
+	if s.onError != nil {
+		s.onError(re, err)
+	}
+	return nil
 }
 
 func (s *Site) handlePageError(re *core.RequestEvent, err error) error {
 	logSSRError(re.App, re.Request, err)
 	if s.onError != nil {
 		s.onError(re, err)
+	}
+	if re.Written() {
+		return nil
 	}
 	if s.fallback != nil {
 		return s.fallback(re, err)
@@ -177,8 +174,11 @@ func (s *Site) handlePageError(re *core.RequestEvent, err error) error {
 	if isDev {
 		re.Response.Header().Set("X-PBSSR-Fallback", "1")
 	}
-	if shellErr := s.ServeShell(re, http.StatusOK); shellErr == nil {
+	tracked := &trackingResponseWriter{w: re.Response}
+	if shellErr := s.core.ServeShellForRequest(tracked, re.Request, http.StatusOK); shellErr == nil {
 		return nil
+	} else if tracked.wroteHeader {
+		return s.reportPageWriteError(re, shellErr)
 	}
 	if isDev {
 		re.Response.Header().Del("X-PBSSR-Fallback")
