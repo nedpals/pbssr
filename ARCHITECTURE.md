@@ -41,9 +41,15 @@ A VM has one owner at a time. Register hooks in `Module.InitVM` and keep state s
 2. Each run installs its context and task queue, then calls `OnRunStart(ctx)` hooks in registration order. The first error or panic skips the remaining starts and the run callback.
 3. Once the run context is installed, every exit cancels pending tasks and the subcontext, drops queued results and timers, then calls **all** `OnRunEnd` hooks in reverse registration order. End hooks must tolerate a skipped or incomplete start. The run context remains available through end and reset. Async dispatch is closed during cleanup.
 4. On successful pooled runs still eligible for reuse, `OnReset` hooks run in reverse registration order before PBSSR clears storage and stray globals. A full pool, reload or close can still prevent return after reset.
-5. Discarding a VM runs `OnDispose` hooks once in reverse registration order. This includes failed initialization, fresh runs, errors, timeouts, recycling, idle eviction and retirement. A successful reload detaches the old idle pool. Active owners finish on their original bundle and dispose their VMs on return. A compile failure leaves the previous pool in place.
+5. Discarding a VM runs `OnDispose` hooks once in reverse registration order. This includes failed initialization, fresh runs, errors, timeouts, recycling, idle eviction and retirement. A successful reload detaches the old idle pool. Active owners finish on their original bundle and dispose their VMs on return. A failed load or initialization leaves the previous pool in place.
 
 PBSSR converts initialization, run and hook panics to errors. After a cleanup panic PBSSR runs the remaining hooks in that phase and discards the VM. The owning operation reports errors, including disposal failures. Cancellation takes precedence over execution errors. `Shutdown` reports panics from idle disposal initiated by `Close`.
+
+### Publishing a runtime bundle
+
+The runtime serializes source checks and compilation. Concurrent owners can initialize separate VMs from the same candidate program. The first successful owner publishes it after resolving the configured global, before any run hook or callback. A later source observation can supersede a pending candidate, even when the source returns to the active bytes. Superseded candidates cannot publish. A superseded warmup stops quietly, while a run or validation that loses publication reports an error.
+
+Publication and close use the same lock as pool transfers. Initialization and disposal run outside both the load and pool locks. The publishing owner drains the detached pool after the swap. A cleanup failure is reported to that owner and leaves the new revision active. See the [revision tests](runtime/revision_test.go) and [shutdown barriers](runtime/shutdown_test.go).
 
 ### Async extensions
 
@@ -80,7 +86,7 @@ The [limits](COMPATIBILITY.md#pooling-caching-and-resource-limits) count a worke
 
 `Close()` rejects new work, wakes slot waiters with `ErrClosed` and starts idle disposal without waiting for active owners. It is safe to call repeatedly, including from a hook.
 
-`Shutdown(ctx)` calls `Close` and waits for admitted runs, warmups, idle disposal and `DispatchAsync` workers to exit. HTTP and email hosts can use `renderer.Runtime().Shutdown(ctx)`. Call it outside those operations to avoid waiting on yourself. If the grace period expires, PBSSR requests cancellation of active VM work, interrupts JavaScript and returns the caller's context error. Call `Shutdown` again with a new context to wait for completion.
+`Shutdown(ctx)` calls `Close` and waits for admitted runs, validations, warmups, idle disposal and `DispatchAsync` workers to exit. HTTP and email hosts can use `renderer.Runtime().Shutdown(ctx)`. Call it outside those operations to avoid waiting on yourself. If the grace period expires, PBSSR requests cancellation of active VM work, interrupts JavaScript and returns the caller's context error. Call `Shutdown` again with a new context to wait for completion.
 
 Go code must cooperate with cancellation. Initialization and disposal hooks have no run context and must bound their own work. A worker can outlive run cleanup and VM disposal, so it must own any resources it still needs. The runtime cannot stop arbitrary Go calls or track goroutines started independently by an extension.
 

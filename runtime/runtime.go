@@ -28,7 +28,7 @@ var ErrBundleNotFound = errors.New("pbssr: SSR bundle not found")
 // ErrBusy indicates that all configured render slots are in use.
 var ErrBusy = errors.New("pbssr: render capacity exhausted")
 
-// ErrClosed is returned when Run, Call, or Warmup is called on a closed Runtime.
+// ErrClosed is returned when Run, Call, Validate, or Warmup is called on a closed Runtime.
 var ErrClosed = errors.New("pbssr: renderer is closed")
 
 // Module extends a pooled VM with additional Web APIs or host bindings.
@@ -62,11 +62,11 @@ type Config struct {
 	// BundleName is the virtual filename used in stack traces when BundleBytes is set.
 	// Defaults to "entry-server.cjs".
 	BundleName string
-	// FixedBundle keeps the first successfully compiled bundle for the life of the runtime.
+	// FixedBundle keeps the first validated bundle for the life of the runtime.
 	FixedBundle bool
 	// GlobalName is the global object name exposed by the bundle. Defaults to "__PB_SSR__".
 	GlobalName string
-	// RenderTimeout adds a deadline to each run. Zero defaults to 3s; negative disables the extra timeout.
+	// RenderTimeout adds a deadline to each run and Validate call. Zero defaults to 3s; negative disables the extra timeout.
 	RenderTimeout time.Duration
 	// MaxConcurrent limits concurrent runs. Zero defaults to max(2, min(8, GOMAXPROCS)); negative is unlimited.
 	MaxConcurrent int
@@ -131,11 +131,12 @@ type CallOptions struct {
 }
 
 type bundleState struct {
-	modTime time.Time
-	size    int64
-	digest  [sha256.Size]byte
-	program *goja.Program
-	idle    chan *VM
+	modTime    time.Time
+	size       int64
+	digest     [sha256.Size]byte
+	program    *goja.Program
+	idle       chan *VM
+	validators int // in-flight candidate owners, protected by loadMu
 }
 
 // Runtime compiles a JS bundle lazily and pools initialized Goja VMs across runs.
@@ -157,13 +158,14 @@ type Runtime struct {
 	vmCreations   atomic.Int64
 	vmRecycles    atomic.Int64
 	vmEvictions   atomic.Int64
-	bundleReloads atomic.Int64
+	bundleReloads int64 // protected by mu
 
 	// loadMu serializes slow loads. mu protects publication, admission and
 	// idle transfers. Never invoke lifecycle hooks under either lock.
-	loadMu sync.Mutex
-	mu     sync.Mutex
-	state  *bundleState
+	loadMu  sync.Mutex
+	pending *bundleState // protected by loadMu
+	mu      sync.Mutex
+	state   *bundleState
 }
 
 // New creates a Runtime without reading or compiling its bundle.
@@ -245,76 +247,106 @@ func (r *Runtime) current() *bundleState {
 	return r.state
 }
 
-func (r *Runtime) loadState() (*bundleState, error) {
-	if st := r.current(); st != nil {
-		if !r.bundle.devReload {
-			return st, nil
-		}
-		if r.bundle.legacy {
-			info, err := r.bundle.stat()
-			if err != nil {
-				return nil, bundleIOError("stat", err)
-			}
-			if st.matches(info) {
-				return st, nil
-			}
-		}
-	}
-	st, old, err := r.reload()
-	if old != nil {
-		if err := old.drain(); err != nil {
-			return nil, err
-		}
-	}
-	return st, err
+// Multiple callers can initialize the same candidate concurrently. Only a
+// successful owner can publish it, and only while it is still the latest
+// observed source. No VM or hook runs under loadMu.
+type bundleLoad struct {
+	state     *bundleState
+	candidate bool
 }
 
-func (r *Runtime) reload() (current, retired *bundleState, err error) {
+var errSuperseded = errors.New("pbssr: bundle revision superseded during initialization")
+
+func (r *Runtime) loadState() (bundleLoad, error) {
+	if !r.bundle.devReload {
+		if st := r.current(); st != nil {
+			return bundleLoad{state: st}, nil
+		}
+	}
 	r.loadMu.Lock()
 	defer r.loadMu.Unlock()
 	if r.closed() {
-		return nil, nil, ErrClosed
+		return bundleLoad{}, ErrClosed
 	}
 	old := r.current()
 	b := r.bundle
 	if old != nil && !b.devReload {
-		return old, nil, nil
+		return bundleLoad{state: old}, nil
 	}
 
+	// Even a failed read or a return to the published source supersedes
+	// validation of a different, earlier snapshot.
+	pending := r.pending
+	r.pending = nil
 	st := &bundleState{}
 	if b.legacy && b.kind != bundleBytes {
 		info, err := b.stat()
 		if err != nil {
-			return nil, nil, bundleIOError("stat", err)
+			return bundleLoad{}, bundleIOError("stat", err)
 		}
 		if old.matches(info) {
-			return old, nil, nil
+			return bundleLoad{state: old}, nil
 		}
 		st.modTime, st.size = info.ModTime(), info.Size()
 	}
 	src, err := b.read()
 	if err != nil {
-		return nil, nil, err
+		return bundleLoad{}, err
 	}
-	if b.devReload && !b.legacy {
-		st.digest = sha256.Sum256(src)
-		if old != nil && old.digest == st.digest {
-			return old, nil, nil
+	st.digest = sha256.Sum256(src)
+	if b.devReload && !b.legacy && old != nil && old.digest == st.digest {
+		return bundleLoad{state: old}, nil
+	}
+	if pending != nil && pending.digest == st.digest && pending.modTime.Equal(st.modTime) && pending.size == st.size {
+		st = pending
+	} else {
+		st.program, err = b.compile(src)
+		if err != nil {
+			return bundleLoad{}, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 		}
+		st.idle = make(chan *VM, r.poolSize())
 	}
-	st.program, err = b.compile(src)
-	if err != nil {
-		return nil, nil, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
+	if r.closed() {
+		return bundleLoad{}, ErrClosed
 	}
-	st.idle = make(chan *VM, r.poolSize())
+	r.pending = st
+	st.validators++
+	return bundleLoad{state: st, candidate: true}, nil
+}
+
+// Drop the last reference to an unsuccessful candidate so a later attempt
+// starts from the source again, even for immutable bundles.
+func (r *Runtime) finishValidation(st *bundleState) {
+	r.loadMu.Lock()
+	defer r.loadMu.Unlock()
+	st.validators--
+	if st.validators == 0 && r.pending == st {
+		r.pending = nil
+	}
+}
+
+func (r *Runtime) publish(ctx context.Context, st *bundleState) (*bundleState, error) {
+	r.loadMu.Lock()
+	defer r.loadMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed() {
-		return nil, nil, ErrClosed
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	if r.closed() {
+		return nil, ErrClosed
+	}
+	if r.state == st {
+		return nil, nil
+	}
+	if r.pending != st {
+		return nil, errSuperseded
+	}
+	old := r.state
 	r.state = st
-	r.bundleReloads.Add(1)
-	return st, old, nil
+	r.pending = nil
+	r.bundleReloads++
+	return old, nil
 }
 
 var browserOnlyGlobals = []string{"window", "document", "HTMLElement", "Element", "MutationObserver"}
@@ -390,6 +422,40 @@ func (r *Runtime) admit() bool {
 	return true
 }
 
+// Validate initializes and disposes a fresh VM, publishing the bundle if
+// needed. It checks the configured global without invoking exports, running
+// run hooks or warming the pool. RenderTimeout applies as it does for Run.
+func (r *Runtime) Validate(ctx context.Context) error {
+	if !r.admit() {
+		return ErrClosed
+	}
+	defer r.activity.Done()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if r.cfg.RenderTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.cfg.RenderTimeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	load, err := r.loadState()
+	if err != nil {
+		return err
+	}
+	if _, err := r.execute(ctx, load, r.newVMState(), true, nil); err != nil {
+		return err
+	}
+	if st := r.current(); st == nil {
+		return ErrClosed
+	} else if st != load.state {
+		return errSuperseded
+	}
+	return ctx.Err()
+}
+
 // Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize) VMs into the idle pool.
 // If n <= 0, it defaults to poolSize. A concurrent reload supersedes this warmup.
 func (r *Runtime) Warmup(ctx context.Context, n int) error {
@@ -403,23 +469,25 @@ func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	st, err := r.loadState()
+	load, err := r.loadState()
 	if err != nil {
 		return err
 	}
+	st := load.state
 	if n <= 0 {
 		n = r.poolSize()
 	}
 	target := min(n, cap(st.idle))
 	for created := 0; created < target && len(st.idle) < target; created++ {
-		if r.current() != st {
+		if !load.candidate && r.current() != st {
 			break
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		v := r.newVMState()
-		pooled, err := r.execute(ctx, st, v, false, nil)
+		pooled, err := r.execute(ctx, load, v, false, nil)
+		load.candidate = false
+		if err == errSuperseded {
+			break
+		}
 		if pooled {
 			continue
 		}
@@ -458,7 +526,7 @@ func (r *Runtime) Close() error {
 	return nil
 }
 
-// Shutdown calls Close and waits for runs, warmups, DispatchAsync workers
+// Shutdown calls Close and waits for runs, validations, warmups, DispatchAsync workers
 // and idle disposal. On expiry it requests cancellation of active operations
 // and returns ctx.Err(). Go code must cooperate. Call Shutdown again to wait
 // for completion. Calling it from owned work would wait for that work itself.
@@ -476,12 +544,26 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	}
 }
 
+// Revision returns the current publication number within this runtime.
+// It increases on each validated replacement, including a rollback to prior
+// bytes. Zero means no active bundle (before first publication or after Close).
+// This snapshot neither checks the source for changes nor pins a future run.
+func (r *Runtime) Revision() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state == nil {
+		return 0
+	}
+	return r.bundleReloads
+}
+
 // Stats returns a snapshot of the runtime's counters and idle pool count.
 func (r *Runtime) Stats() Stats {
-	st := r.current()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	idle := 0
-	if st != nil {
-		idle = len(st.idle)
+	if r.state != nil {
+		idle = len(r.state.idle)
 	}
 	return Stats{
 		ActiveRenders: r.activeRenders.Load(),
@@ -490,7 +572,7 @@ func (r *Runtime) Stats() Stats {
 		VMCreations:   r.vmCreations.Load(),
 		VMRecycles:    r.vmRecycles.Load(),
 		VMEvictions:   r.vmEvictions.Load(),
-		BundleReloads: r.bundleReloads.Load(),
+		BundleReloads: r.bundleReloads,
 	}
 }
 
@@ -588,27 +670,57 @@ func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Cont
 	if fn == nil {
 		return errors.New("pbssr: nil run callback")
 	}
-	if _, err := r.loadState(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	st, v, err := r.checkout(opts.FreshVM)
+	load, err := r.loadState()
 	if err != nil {
 		return err
+	}
+	var v *VM
+	if !load.candidate {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		load.state, v, err = r.checkout(opts.FreshVM)
+		if err != nil {
+			return err
+		}
 	}
 	if v == nil {
 		v = r.newVMState()
 	}
-	_, err = r.execute(ctx, st, v, opts.FreshVM, fn)
+	_, err = r.execute(ctx, load, v, opts.FreshVM, fn)
 	return err
+}
+
+func (r *Runtime) initialize(ctx context.Context, load bundleLoad, v *VM) error {
+	if load.candidate {
+		defer r.finishValidation(load.state)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if v.entry == nil {
+		if err := r.initVM(v, load.state.program); err != nil {
+			return err
+		}
+	}
+	if !load.candidate {
+		return nil
+	}
+	old, err := r.publish(ctx, load.state)
+	if err != nil {
+		return err
+	}
+	if old != nil {
+		return old.drain()
+	}
+	return nil
 }
 
 // execute owns v from checkout through initialization, execution and reset.
 // Stop and join the interrupt before transferring ownership or disposing.
-// A nil callback denotes initialization only (Warmup).
-func (r *Runtime) execute(ctx context.Context, st *bundleState, v *VM, fresh bool, fn func(context.Context, *VM) error) (pooled bool, err error) {
+// A nil callback denotes initialization only (Warmup or Validate).
+func (r *Runtime) execute(ctx context.Context, load bundleLoad, v *VM, fresh bool, fn func(context.Context, *VM) error) (pooled bool, err error) {
+	st := load.state
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopAbort := context.AfterFunc(r.abort, cancel)
@@ -641,13 +753,8 @@ func (r *Runtime) execute(ctx context.Context, st *bundleState, v *VM, fresh boo
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	if err := ctx.Err(); err != nil {
+	if err := r.initialize(ctx, load, v); err != nil {
 		return false, err
-	}
-	if v.entry == nil {
-		if err := r.initVM(v, st.program); err != nil {
-			return false, err
-		}
 	}
 	if fn != nil {
 		if err := ctx.Err(); err != nil {
@@ -671,7 +778,7 @@ func (r *Runtime) execute(ctx context.Context, st *bundleState, v *VM, fresh boo
 			return false, err
 		}
 	}
-	return true, nil
+	return !fresh, nil
 }
 
 // Call invokes a JS function on the bundle's entry object, passing JSON-encoded

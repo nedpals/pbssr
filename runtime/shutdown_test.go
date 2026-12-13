@@ -191,9 +191,14 @@ func TestShutdownDuringReloadAndWarmup(t *testing.T) {
 		files["bundle"] = &fstest.MapFile{Data: []byte(lifecycleBundle + " // new")}
 		done := make(chan error, 2)
 		go func() { done <- r.Warmup(t.Context(), 1) }()
-		<-retiring
-		go func() { done <- r.Warmup(t.Context(), 1) }()
 		<-warming
+		// The first candidate owner is still initializing. A second owner
+		// validates the same source and begins draining the old pool.
+		if st := r.Stats(); st.IdleVMs != 1 || st.BundleReloads != 1 {
+			t.Fatalf("premature retirement: %+v", st)
+		}
+		go func() { done <- r.Warmup(t.Context(), 1) }()
+		<-retiring
 		wait := make(chan error, 1)
 		go func() { wait <- r.Shutdown(t.Context()) }()
 		synctest.Wait()
@@ -205,14 +210,14 @@ func TestShutdownDuringReloadAndWarmup(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if len(wait) != 0 || disposed.Load() != 1 {
+		if len(wait) != 0 || disposed.Load() != 2 {
 			t.Fatal("shutdown missed warmup")
 		}
 		close(releaseNew)
 		if err := <-done; err != runtime.ErrClosed {
 			t.Fatal(err)
 		}
-		if err := <-wait; err != nil || disposed.Load() != 2 || r.Stats().IdleVMs != 0 {
+		if err := <-wait; err != nil || disposed.Load() != 3 || r.Stats().IdleVMs != 0 {
 			t.Fatalf("shutdown=%v disposed=%d stats=%+v", err, disposed.Load(), r.Stats())
 		}
 	})

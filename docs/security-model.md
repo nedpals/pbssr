@@ -108,7 +108,7 @@ Decide separately whether to look up a request, share its response and store it.
 
 [Cache privacy tests](../cache_privacy_test.go) cover concurrent waiters, status restrictions, callback vetoes, cancellation, close, public context snapshots and a private refresh overlapping an expired miss. [Cache tests](../cache_test.go) cover stale eviction and invalidation during rendering. Each Site owns a separate cache. See [compatibility](../COMPATIBILITY.md#pooling-caching-and-resource-limits) for the current limits.
 
-Once #129 exposes validated bundle generations to the renderer and cache, #125 still needs to include the active generation in lookup and in-flight keys, retire old entries and work on a generation change, and test that a late miss or refresh cannot publish or share a retired result. Bundle source selection alone does not provide that guarantee.
+The [runtime revision](../DOCS.md#standalone-runtime-bundle-sources) identifies the current publication within one runtime. Cache work under #125 still needs to include the active generation in lookup and in-flight keys, retire old entries and work on a generation change, and test that a late miss or refresh cannot publish or share a retired result. A revision snapshot alone cannot detect unobserved source changes or pin an in-flight render.
 
 ### Fetch and redirects (#124, #126, #135)
 
@@ -130,7 +130,7 @@ Preserve the host's security headers and apply the stricter cache rule. Filter i
 
 Keep source immutable by default. Validate its size, the manifest, entry point, templates and mount. Keep public and private roots separate and prevent symlinks from taking file reads outside the allowed root. Never let a request select code to run.
 
-Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. On development reload, validate the new build before switching to it atomically and retiring the old one. Document deployment in [architecture](../ARCHITECTURE.md).
+Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization and global resolution before atomic publication. Renderer, template and manifest checks remain separate. Document deployment in [architecture](../ARCHITECTURE.md).
 
 ### Browser output (#128, #134)
 

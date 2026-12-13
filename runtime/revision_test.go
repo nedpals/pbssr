@@ -1,0 +1,264 @@
+package runtime_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+
+	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/runtime"
+)
+
+func TestRejectedRevisionKeepsPool(t *testing.T) {
+	failure := errors.New("init failed")
+	for _, tt := range []struct{ phase, src, want string }{
+		{"module", bundleV2, "init module"},
+		{"hook", bundleV2, "init vm hook"},
+		{"execute", "throw Error('bad build')", "execute bundle"},
+		{"entry", "var other = {}", "global \"__PB_SSR__\" not found"},
+	} {
+		t.Run(tt.phase, func(t *testing.T) {
+			files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
+			var created atomic.Int32
+			var disposed [4]atomic.Int32
+			r := runtime.New(runtime.Config{
+				Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
+					id := created.Add(1)
+					v.OnDispose(func() { disposed[id].Add(1) })
+					if id == 2 && tt.phase == "module" {
+						return failure
+					}
+					return nil
+				})},
+				OnInitVM: func(*goja.Runtime) error {
+					if created.Load() == 2 && tt.phase == "hook" {
+						return failure
+					}
+					return nil
+				},
+			})
+			defer r.Close()
+			assertBundleVersion(t, r, 1)
+			files["entry"] = &fstest.MapFile{Data: []byte(tt.src)}
+			_, err := r.Call(t.Context(), "version")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("reload: %v", err)
+			}
+			if (tt.phase == "module" || tt.phase == "hook") && !errors.Is(err, failure) {
+				t.Fatalf("lost cause: %v", err)
+			}
+			if st := r.Stats(); st.BundleReloads != 1 || st.IdleVMs != 1 || disposed[1].Load() != 0 || disposed[2].Load() != 1 {
+				t.Fatalf("rejection: %+v disposed old=%d rejected=%d", st, disposed[1].Load(), disposed[2].Load())
+			}
+			files["entry"] = &fstest.MapFile{Data: []byte(bundleV1)}
+			assertBundleVersion(t, r, 1)
+			if created.Load() != 2 {
+				t.Fatal("old VM was not reused")
+			}
+			files["entry"] = &fstest.MapFile{Data: []byte(bundleV2)}
+			assertBundleVersion(t, r, 2)
+			if st := r.Stats(); st.BundleReloads != 2 || disposed[1].Load() != 1 || disposed[2].Load() != 1 || disposed[3].Load() != 0 {
+				t.Fatalf("replacement: %+v disposed old=%d rejected=%d", st, disposed[1].Load(), disposed[2].Load())
+			}
+		})
+	}
+}
+
+func TestFailedFirstInitializationDoesNotPinSource(t *testing.T) {
+	files := fstest.MapFS{"entry": {Data: []byte("var other = {}")}}
+	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry")})
+	defer r.Close()
+	if err := r.Warmup(t.Context(), 1); err == nil || r.Stats().BundleReloads != 0 {
+		t.Fatalf("warmup: %v %+v", err, r.Stats())
+	}
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV1)}
+	assertBundleVersion(t, r, 1)
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2)}
+	assertBundleVersion(t, r, 1)
+}
+
+func TestSupersededCandidate(t *testing.T) {
+	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var created, disposed atomic.Int32
+	mod := runtime.ModuleFunc(func(v *runtime.VM) error {
+		if created.Add(1) == 2 {
+			v.OnDispose(func() { disposed.Add(1) })
+			close(entered)
+			<-release
+		}
+		return nil
+	})
+	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload(), Modules: []runtime.Module{mod}})
+	defer r.Close()
+	assertBundleVersion(t, r, 1)
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2)}
+	done := make(chan error, 1)
+	go func() {
+		done <- r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error {
+			t.Error("ran superseded candidate")
+			return nil
+		})
+	}()
+	<-entered
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV1)}
+	assertBundleVersion(t, r, 1)
+	close(release)
+	if err := <-done; err == nil || disposed.Load() != 1 || r.Stats().BundleReloads != 1 {
+		t.Fatalf("run=%v disposed=%d stats=%+v", err, disposed.Load(), r.Stats())
+	}
+}
+
+// Nested loads take loadMu. Stats and Close take mu. Neither initialization
+// nor disposal may hold either lock, even while another owner is validating.
+func TestCandidateHooksCanReloadAndClose(t *testing.T) {
+	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var created, disposed atomic.Int32
+	failure := errors.New("reject candidate")
+	var r *runtime.Runtime
+	mod := runtime.ModuleFunc(func(v *runtime.VM) error {
+		id := created.Add(1)
+		v.OnDispose(func() {
+			r.Stats()
+			disposed.Add(1)
+			if id == 3 {
+				if err := r.Warmup(t.Context(), 1); !errors.Is(err, runtime.ErrClosed) {
+					t.Errorf("nested warmup: %v", err)
+				}
+			}
+		})
+		switch id {
+		case 2:
+			close(entered)
+			<-release
+		case 3:
+			return failure
+		case 4:
+			return r.Close()
+		}
+		return nil
+	})
+	r = runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload(), Modules: []runtime.Module{mod}})
+	defer r.Close()
+	assertBundleVersion(t, r, 1)
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2)}
+	done := make(chan error, 1)
+	go func() { done <- r.Warmup(t.Context(), 1) }()
+	<-entered
+	err := r.Warmup(t.Context(), 1)
+	close(release)
+	if !errors.Is(err, failure) {
+		t.Fatalf("rejection: %v", err)
+	}
+	if err := <-done; !errors.Is(err, runtime.ErrClosed) {
+		t.Fatalf("blocked warmup: %v", err)
+	}
+	if err := r.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.Stats(); st.BundleReloads != 1 || st.IdleVMs != 0 || disposed.Load() != 4 {
+		t.Fatalf("closed: %+v disposed=%d", st, disposed.Load())
+	}
+}
+
+func TestLegacyRevisionUsesMetadata(t *testing.T) {
+	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
+	r := runtime.New(runtime.Config{BundleFS: files, BundlePath: "entry"})
+	defer r.Close()
+	assertBundleVersion(t, r, 1)
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2)}
+	assertBundleVersion(t, r, 1) // same size and mtime
+	files["entry"] = &fstest.MapFile{Data: []byte("throw Error('bad build')")}
+	if err := r.Warmup(t.Context(), 1); err == nil || !strings.Contains(err.Error(), "bad build") {
+		t.Fatalf("bad legacy reload: %v", err)
+	}
+	delete(files, "entry")
+	if _, err := r.Call(t.Context(), "version"); !errors.Is(err, runtime.ErrBundleNotFound) {
+		t.Fatalf("missing bundle: %v", err)
+	}
+	if st := r.Stats(); st.IdleVMs != 1 || st.BundleReloads != 1 {
+		t.Fatalf("lost old state: %+v", st)
+	}
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2 + " ")}
+	assertBundleVersion(t, r, 2)
+}
+
+func TestValidateRevision(t *testing.T) {
+	files := fstest.MapFS{}
+	var disposed atomic.Int32
+	mod := runtime.ModuleFunc(func(v *runtime.VM) error {
+		v.OnDispose(func() { disposed.Add(1) })
+		v.OnRunStart(func(context.Context) error { t.Error("unexpected run"); return nil })
+		return nil
+	})
+	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload(), GlobalName: "App", Modules: []runtime.Module{mod}})
+	defer r.Close()
+	if r.Revision() != 0 {
+		t.Fatal("published during construction")
+	}
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV1)}
+	if err := r.Validate(t.Context()); err == nil || !strings.Contains(err.Error(), `global "App" not found`) || r.Revision() != 0 {
+		t.Fatalf("wrong global: %v revision=%d", err, r.Revision())
+	}
+	const first = "var App = function() { throw Error('do not invoke') }"
+	for i, tc := range []struct {
+		src      string
+		revision int64
+		fails    bool
+	}{
+		{first, 1, false},
+		{first, 1, false},
+		{"var App = null", 1, true},
+		{"var App = {}", 2, false},
+		{first, 3, false},
+	} {
+		files["entry"] = &fstest.MapFile{Data: []byte(tc.src)}
+		err := r.Validate(t.Context())
+		if (err != nil) != tc.fails || r.Revision() != tc.revision || disposed.Load() != int32(i+2) {
+			t.Fatalf("Validate(%q)=%v revision=%d disposed=%d", tc.src, err, r.Revision(), disposed.Load())
+		}
+		if st := r.Stats(); st.IdleVMs != 0 || st.TotalRenders != 0 || st.BundleReloads != tc.revision {
+			t.Fatalf("Validate stats: %+v", st)
+		}
+	}
+	if err := r.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(t.Context()); err != runtime.ErrClosed || r.Revision() != 0 {
+		t.Fatalf("closed: %v revision=%d", err, r.Revision())
+	}
+}
+
+func TestValidateCancellationPreservesRevision(t *testing.T) {
+	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
+	started := make(chan struct{})
+	var disposed atomic.Int32
+	mod := runtime.ModuleFunc(func(v *runtime.VM) error {
+		v.OnDispose(func() { disposed.Add(1) })
+		return v.Goja().Set("started", func() { close(started) })
+	})
+	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload(), Modules: []runtime.Module{mod}})
+	defer r.Close()
+	assertBundleVersion(t, r, 1)
+	files["entry"] = &fstest.MapFile{Data: []byte("started(); for (;;) {}")}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Validate(ctx) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("before cancellation: %v", err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || disposed.Load() != 1 || r.Revision() != 1 || r.Stats().IdleVMs != 1 {
+		t.Fatalf("validation=%v disposed=%d stats=%+v", err, disposed.Load(), r.Stats())
+	}
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV1)}
+	assertBundleVersion(t, r, 1)
+}

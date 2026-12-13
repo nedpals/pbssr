@@ -30,7 +30,7 @@ const (
 // legacy fields of Config.
 //
 // Each runtime loads its bundle lazily and retains its first successfully
-// compiled revision by default. File and FS sources can opt into dev reload.
+// validated revision by default. File and FS sources can opt into dev reload.
 type Bundle struct {
 	kind      bundleKind
 	name      string
