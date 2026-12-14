@@ -3,11 +3,15 @@ package pbssr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 func TestActionableDiagnostics(t *testing.T) {
@@ -211,4 +215,47 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 			t.Fatalf("got %v, want errors.Is(context.DeadlineExceeded)", err)
 		}
 	})
+}
+
+func TestPrivateJSErrorsStayOutOfHTTPResponses(t *testing.T) {
+	cfg := Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+		default(req, ctx) {
+			const err = new Error(ctx.secret);
+			err.stack = "private-stack";
+			if (req.url.includes("reject")) return Promise.reject(err);
+			throw err;
+		}
+	};`)}
+	options := func(*http.Request) (FetchOptions, error) {
+		return FetchOptions{Context: map[string]string{"secret": "private-argument"}}, nil
+	}
+	r := New(cfg)
+	defer r.Close()
+	for _, stream := range []bool{false, true} {
+		var observed error
+		onError := func(_ *http.Request, err error) { observed = err }
+		handler := Handler(r, HandlerOptions{Stream: stream, Options: options, OnError: onError})
+		site, err := NewSite(SiteConfig{
+			PublicFS: fstest.MapFS{"index.html": {Data: []byte("shell")}},
+			Renderer: cfg, Stream: stream, Options: options, OnError: onError,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = site.Close() })
+		for name, h := range map[string]http.Handler{"handler": handler, "site": site} {
+			for _, path := range []string{"/throw", "/reject"} {
+				observed = nil
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+				var js *runtime.JSError
+				if !errors.As(observed, &js) || js.Message != "private-argument" || js.Stack != "private-stack" {
+					t.Fatalf("%s %s stream=%t: OnError got %v", name, path, stream, observed)
+				}
+				if w.Code != 500 || w.Body.String() != "Internal Server Error\n" || strings.Contains(fmt.Sprint(w.Header()), "private-") {
+					t.Fatalf("%s %s stream=%t: %d %q %v", name, path, stream, w.Code, w.Body, w.Header())
+				}
+			}
+		}
+	}
 }

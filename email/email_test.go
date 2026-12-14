@@ -46,7 +46,10 @@ globalThis.__PB_EMAIL__ = {
 		if (name === "hang") {
 			while (true) {}
 		}
-		throw new Error("pbssr/email: unknown template: " + name);
+		if (name === "broken") {
+			throw new Error("pbssr/email: unknown template inside component");
+		}
+		throw Object.assign(new Error("no such template"), {code: "PBSSR_EMAIL_TEMPLATE_NOT_FOUND"});
 	},
 	list() {
 		return [
@@ -115,6 +118,9 @@ func TestRenderErrors(t *testing.T) {
 	if _, err := r.Render(ctx, "", nil); !errors.Is(err, email.ErrTemplateNotFound) {
 		t.Fatalf("empty name: got %v, want ErrTemplateNotFound", err)
 	}
+	if _, err := r.Render(ctx, "broken", nil); err == nil || errors.Is(err, email.ErrTemplateNotFound) {
+		t.Errorf("component error misclassified: %v", err)
+	}
 	if _, err := r.Render(ctx, "does-not-exist", nil); !errors.Is(err, email.ErrTemplateNotFound) {
 		t.Fatalf("unknown template: got %v, want ErrTemplateNotFound", err)
 	}
@@ -127,6 +133,28 @@ func TestRenderErrors(t *testing.T) {
 	defer missing.Close()
 	if _, err := missing.Render(ctx, "welcome", nil); !errors.Is(err, email.ErrBundleNotFound) {
 		t.Fatalf("missing bundle: got %v, want ErrBundleNotFound", err)
+	}
+}
+
+func TestLegacyBundleWithoutTemplateCode(t *testing.T) {
+	r := email.New(email.Config{BundleBytes: []byte(`
+		globalThis.__PB_EMAIL__ = {
+			async render(name) {
+				if (name === "welcome") return {html: "<p>Hello</p>"};
+				throw new Error('pbssr/email: unknown template "' + name + '" (available: welcome)');
+			}
+		};`)})
+	defer r.Close()
+	if msg, err := r.Render(t.Context(), "welcome", nil); err != nil || msg.HTML != "<p>Hello</p>" {
+		t.Fatalf("legacy render: %+v, %v", msg, err)
+	}
+	if _, err := r.Render(t.Context(), "", nil); !errors.Is(err, email.ErrTemplateNotFound) {
+		t.Fatalf("empty name: %v", err)
+	}
+	_, err := r.Render(t.Context(), "missing", nil)
+	var js *runtime.JSError
+	if errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &js) || js.Code != "" {
+		t.Fatalf("unmarked error should pass through: %v", err)
 	}
 }
 
@@ -237,6 +265,9 @@ func TestFSAndEmbedLoading(t *testing.T) {
 	if msg, err := r2.Render(ctx, "welcome", map[string]any{"name": "Embed"}); err != nil || msg.HTML != "<h1>Hello Embed</h1>" {
 		t.Fatalf("embed.FS render: %+v, err=%v", msg, err)
 	}
+	if _, err := r2.Render(ctx, "missing", nil); !errors.Is(err, email.ErrTemplateNotFound) {
+		t.Fatalf("embed.FS missing template: %v", err)
+	}
 }
 
 // A bundle can retain inputs in closures, which pool cleanup cannot reset.
@@ -277,5 +308,24 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 	msg, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "x", map[string]any{"secret": "last"})
 	if err != nil || msg.HTML != "pooled secret" {
 		t.Fatalf("raw pooled call: %+v, %v", msg, err)
+	}
+}
+
+// TestViteEmailBundle runs against the standalone fixture built by js-test/email.test.ts.
+func TestViteEmailBundle(t *testing.T) {
+	dir := os.Getenv("PBSSR_TEST_EMAIL_DIR")
+	if dir == "" {
+		t.Skip("run via pnpm test js-test/email.test.ts")
+	}
+	r := email.New(email.Config{Dir: dir})
+	defer r.Close()
+	msg, err := r.Render(t.Context(), "ping", map[string]string{"msg": "standalone-ok"})
+	if err != nil || msg.Subject != "Ping" || msg.Text != "standalone-ok" {
+		t.Fatalf("ping: %+v, %v", msg, err)
+	}
+	_, err = r.Render(t.Context(), "missing", nil)
+	var js *runtime.JSError
+	if !errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &js) || js.Code != "PBSSR_EMAIL_TEMPLATE_NOT_FOUND" {
+		t.Fatalf("missing template: %v", err)
 	}
 }

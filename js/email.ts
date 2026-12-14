@@ -110,7 +110,10 @@ export function defineEmails<T extends Record<string, EmailTemplate>>(
   const getTemplate = (name: string): NormalizedTemplate => {
     const entry = registry.get(name);
     if (!entry) {
-      throw new Error(`pbssr/email: unknown template "${name}" (available: ${available.join(', ')})`);
+      throw Object.assign(
+        new Error(`pbssr/email: unknown template "${name}" (available: ${available.join(', ')})`),
+        { code: 'PBSSR_EMAIL_TEMPLATE_NOT_FOUND' },
+      );
     }
     return entry;
   };

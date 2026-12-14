@@ -634,7 +634,7 @@ func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
 		}
 	}
 	if _, err := gojaVM.RunProgram(prog); err != nil {
-		return wrapBundleExecError(err)
+		return wrapBundleExecError(jsException(gojaVM, err))
 	}
 	v.snapshotGlobals()
 
@@ -850,6 +850,7 @@ func (r *Runtime) CallWithOptions(ctx context.Context, opts CallOptions, method 
 		}
 		val, err := fn(thisObj, jsArgs...)
 		if err != nil {
+			err = jsException(gojaVM, err)
 			if method == "" {
 				return fmt.Errorf("pbssr: entry failed: %w", err)
 			}

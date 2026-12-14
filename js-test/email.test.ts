@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -383,6 +384,14 @@ export default defineEmails({
     const rendered = await bundle.render('ping', { msg: 'standalone-ok' });
     expect(rendered.subject).toBe('Ping');
     expect(rendered.html).toContain('standalone-ok');
+
+    // Verify the generated bundle and Go sentinel together in Goja.
+    execFileSync('go', ['test', './email', '-run', '^TestViteEmailBundle$', '-count=1'], {
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      env: { ...process.env, PBSSR_TEST_EMAIL_DIR: distDir },
+      timeout: 120_000,
+      stdio: 'inherit',
+    });
   }, 120_000);
 
   it('rejects importing pbssr/email in browser code', async () => {

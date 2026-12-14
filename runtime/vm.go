@@ -230,7 +230,7 @@ func (v *VM) run(ctx context.Context, fn func(context.Context, *VM) error) (err 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return fn(ctx, v)
+	return jsException(v.vm, fn(ctx, v))
 }
 
 func (v *VM) reset() error {
@@ -302,7 +302,7 @@ func (v *VM) Await(val goja.Value) (goja.Value, error) {
 			}
 			resolved, err := resolveFn(promiseCtor, val)
 			if err != nil {
-				return nil, fmt.Errorf("pbssr: resolve thenable: %w", err)
+				return nil, fmt.Errorf("pbssr: resolve thenable: %w", jsException(v.vm, err))
 			}
 			if resolved != nil && resolved.ExportType() == reflect.TypeFor[*goja.Promise]() {
 				promise = resolved.Export().(*goja.Promise)
@@ -321,7 +321,7 @@ func (v *VM) Await(val goja.Value) (goja.Value, error) {
 				if err := v.DrainZeroTimers(func() bool {
 					return promise.State() != goja.PromiseStatePending
 				}); err != nil {
-					return nil, fmt.Errorf("pbssr: timer error: %w", err)
+					return nil, fmt.Errorf("pbssr: timer error: %w", jsException(v.vm, err))
 				}
 				if promise.State() != goja.PromiseStatePending {
 					break
@@ -344,7 +344,7 @@ func (v *VM) Await(val goja.Value) (goja.Value, error) {
 		case goja.PromiseStateFulfilled:
 			val = promise.Result()
 		case goja.PromiseStateRejected:
-			return nil, fmt.Errorf("pbssr: render promise rejected: %v", FormatJSValue(promise.Result()))
+			return nil, fmt.Errorf("pbssr: render promise rejected: %w", jsError(v.vm, promise.Result(), true))
 		case goja.PromiseStatePending:
 			return nil, errors.New("pbssr: render promise did not settle synchronously")
 		}
@@ -365,7 +365,7 @@ func (v *VM) CallEntry(entry *goja.Object, name string, args ...goja.Value) (goj
 	}
 	val, err := fn(entry, args...)
 	if err != nil {
-		return nil, fmt.Errorf("pbssr: entry %q failed: %w", name, err)
+		return nil, fmt.Errorf("pbssr: entry %q failed: %w", name, jsException(v.vm, err))
 	}
 	return v.Await(val)
 }
@@ -426,7 +426,7 @@ func StringifyJSON(vm *goja.Runtime, val goja.Value) (json.RawMessage, error) {
 	}
 	result, err := stringify(jsonObj, val)
 	if err != nil {
-		return nil, fmt.Errorf("pbssr: stringify result: %w", err)
+		return nil, fmt.Errorf("pbssr: stringify result: %w", jsException(vm, err))
 	}
 	if result == nil || goja.IsUndefined(result) {
 		return nil, nil

@@ -95,6 +95,18 @@ Use `rt.CheckedRevision(ctx)` to check the configured source first. A cold or ch
 
 An explicit `runtime.Config.Bundle` takes precedence over all legacy source fields, including `FixedBundle`. With a zero `Bundle`, legacy selection still uses non-empty `BundleBytes` first, then `BundleFS` if supplied, otherwise disk. `BundlePath` takes precedence over the path derived from `BuildDir`. Legacy disk and FS reload still checks modification time and size unless `FixedBundle` is set.
 
+### JavaScript errors
+
+Use `var jsErr *runtime.JSError` and `errors.As(err, &jsErr)` to inspect exceptions and rejected Promises. String properties populate `Code`, `Name`, `Message` and `Stack`. Primitive failures use their string value as `Message`. The error chain preserves the original Goja exception for throws, Go binding errors and the immediate JavaScript cause when present. Use `errors.Is` for runtime sentinels.
+
+Treat the error and its fields as private. `Error()` omits the separate stack field, but a message can contain request values. The default Handler and Site send generic HTTP errors for render failures. Keep details out of custom fallbacks, responses and production logs.
+
+### Upgrading email bundles
+
+**Rebuild existing `defineEmails` bundles with the updated `pbssr/email` package for unknown names to match `errors.Is(err, email.ErrTemplateNotFound)`.** Replace the generated `server/entry-email.cjs` and rebuild the Go binary if it embeds that file. Custom bundles should throw or reject an error with `code: "PBSSR_EMAIL_TEMPLATE_NOT_FOUND"` for unknown names.
+
+Previously built bundles still render known templates. An unknown name in an unmarked bundle returns the JavaScript error without the sentinel. Component failures can use the same wording, so Go ignores message text. An empty name always returns the sentinel before JavaScript runs.
+
 ### Renderer defaults
 
 These are current `pbssr.Config` defaults. See the [security model](docs/security-model.md) for limitations and proposed changes.

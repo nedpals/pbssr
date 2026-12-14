@@ -32,7 +32,7 @@ globalThis.__PB_EMAIL__ = {
 				text: "Hi " + (props.name || "there"),
 			};
 		}
-		throw new Error("pbssr/email: unknown template: " + name);
+		throw Object.assign(new Error("no such template"), {code: "PBSSR_EMAIL_TEMPLATE_NOT_FOUND"});
 	},
 	list() {
 		return [{ name: "otp" }, { name: "no-subject" }];

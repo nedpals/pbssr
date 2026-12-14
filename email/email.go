@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/nedpals/playground/pbssr/runtime"
@@ -150,7 +149,8 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 	}
 	msg, err := runtime.CallWithOptions[Message](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "render", name, props)
 	if err != nil {
-		if strings.Contains(err.Error(), "pbssr/email: unknown template") {
+		var jsErr *runtime.JSError
+		if errors.As(err, &jsErr) && jsErr.Code == "PBSSR_EMAIL_TEMPLATE_NOT_FOUND" {
 			return Message{}, fmt.Errorf("%w: %w", ErrTemplateNotFound, err)
 		}
 		return Message{}, err
