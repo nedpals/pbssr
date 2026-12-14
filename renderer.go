@@ -62,8 +62,17 @@ func New(cfg Config) *Renderer {
 	if cfg.MaxFetchResponseBytes == 0 {
 		cfg.MaxFetchResponseBytes = defaultMaxFetchResponseBytes
 	}
+	if cfg.MaxRequestBodyBytes == 0 {
+		cfg.MaxRequestBodyBytes = defaultMaxRequestBodyBytes
+	}
 	if cfg.MaxResponseBodyBytes == 0 {
 		cfg.MaxResponseBodyBytes = defaultMaxResponseBodyBytes
+	}
+	if cfg.MaxRequestHeaderBytes == 0 {
+		cfg.MaxRequestHeaderBytes = defaultMaxHeaderBytes
+	}
+	if cfg.MaxResponseHeaderBytes == 0 {
+		cfg.MaxResponseHeaderBytes = defaultMaxHeaderBytes
 	}
 
 	fetchMod := fetch.New(fetch.Config{

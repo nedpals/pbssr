@@ -232,11 +232,21 @@ func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.Req
 	if errors.As(err, &apiErr) {
 		return apiErr
 	}
+	if errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
+		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
+		return router.NewApiError(http.StatusRequestHeaderFieldsTooLarge, "", nil)
+	}
 	if fallback != nil {
 		return fallback(re, err)
 	}
 	if errors.Is(err, pbssr.ErrBundleNotFound) {
 		return router.NewNotFoundError("", err)
+	}
+	switch {
+	case errors.Is(err, pbssr.ErrRequestBodyTooLarge):
+		return router.NewApiError(http.StatusRequestEntityTooLarge, "", nil)
+	case errors.Is(err, pbssr.ErrResponseHeadersTooLarge), errors.Is(err, pbssr.ErrResponseBodyTooLarge):
+		return router.NewApiError(http.StatusBadGateway, "", nil)
 	}
 	return router.NewInternalServerError("", err)
 }

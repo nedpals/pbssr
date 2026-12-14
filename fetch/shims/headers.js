@@ -78,6 +78,15 @@ if (typeof Headers === 'undefined') {
     getSetCookie() {
       return this._cookies.slice();
     }
+    _forEachRaw(cb) {
+      for (const [k, v] of this._map) {
+        if (k === 'set-cookie') {
+          for (const cookie of this._cookies) cb(cookie, k);
+        } else {
+          cb(v, k);
+        }
+      }
+    }
     _sortedEntries() {
       const keys = Array.from(this._map.keys()).sort();
       const out = [];

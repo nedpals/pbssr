@@ -46,7 +46,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				writeProxyOriginError(w)
 				return
 			}
-			if opts.Fallback != nil {
+			if opts.Fallback != nil && !errors.Is(err, ErrRequestHeadersTooLarge) {
 				opts.Fallback(w, req, err)
 				return
 			}
@@ -54,11 +54,14 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			switch {
 			case errors.Is(err, ErrBusy), errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound):
 				code = http.StatusServiceUnavailable
+			case errors.Is(err, ErrRequestHeadersTooLarge):
+				RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+				code = http.StatusRequestHeaderFieldsTooLarge
 			case errors.Is(err, ErrRequestBodyTooLarge):
 				code = http.StatusRequestEntityTooLarge
 			case errors.Is(err, context.DeadlineExceeded):
 				code = http.StatusGatewayTimeout
-			case errors.Is(err, ErrResponseBodyTooLarge):
+			case errors.Is(err, ErrResponseBodyTooLarge), errors.Is(err, ErrResponseHeadersTooLarge):
 				code = http.StatusBadGateway
 			}
 			http.Error(w, http.StatusText(code), code)

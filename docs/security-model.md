@@ -121,7 +121,9 @@ The [origin tests](../origin_test.go) cover verified direct peers, spoofed autho
 
 The [Fetch tests](../fetch/budget_test.go) and [renderer test](../renderer_budget_test.go) check admission, incremental body charges across redirects and parallel calls, stream cancellation, and worker retention. The provisional limits are four active calls, 32 attempts, 1 MiB per request body, 8 MiB per response body and 32 MiB of combined Fetch bodies per run. See the [accounting rules](../DOCS.md#fetch-budgets).
 
-Verify incoming SSR headers and bodies, output and bundle limits separately in [HTTP tests](../http_test.go). Measure these limits under sustained load before publishing tuned defaults in [compatibility](../COMPATIBILITY.md).
+The [SSR HTTP I/O tests](../http_limits_test.go) cover parsed and selected request headers, bounded request reads, and response headers and bodies in buffered and streaming paths. PBSSR checks parsed headers after Go accepts the request, and charges stream chunks before copying or writing them. Hosts configure transport header caps and read/write deadlines. See the [SSR HTTP I/O limits](../DOCS.md#ssr-http-io-limits).
+
+Standalone bundle-size limits and sustained workload measurements for the provisional defaults remain under [#127](https://github.com/nedpals/playground/issues/127). Evaluate a shared application limiter if measurements show the need.
 
 ### Response headers and errors (#124, #128)
 

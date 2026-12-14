@@ -165,7 +165,7 @@ func hasCacheDirective(header http.Header, names ...string) bool {
 
 func containsCacheDirective(values, names []string) bool {
 	for _, value := range values {
-		for _, part := range strings.Split(value, ",") {
+		for part := range strings.SplitSeq(value, ",") {
 			token, _, _ := strings.Cut(part, "=")
 			for _, name := range names {
 				if strings.EqualFold(strings.TrimSpace(token), name) {
@@ -301,6 +301,9 @@ func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
 func (c *ResponseCache) Key(req *http.Request, opts FetchOptions) (string, bool) {
 	var proxy *TrustedProxyPolicy
 	if c.renderer != nil {
+		if c.renderer.checkFetchHeaders(req, opts) != nil {
+			return "", false
+		}
 		proxy = c.renderer.cfg.TrustedProxy
 	}
 	resolved, err := resolveFetchOptions(req, opts, proxy)
@@ -341,7 +344,7 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, options FetchOptions,
 	if c.renderer == nil {
 		return nil, "", errors.New("pbssr: response cache has nil renderer")
 	}
-	opts, err := resolveFetchOptions(req, options, c.renderer.cfg.TrustedProxy)
+	opts, err := c.renderer.resolveFetchOptions(req, options)
 	if err != nil {
 		return nil, "", err
 	}

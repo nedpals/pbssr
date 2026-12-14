@@ -385,7 +385,7 @@ func (s *Site) resolveFetchOptions(req *http.Request, opts FetchOptions) (resolv
 	if opts.Origin == "" {
 		opts.Origin = s.cfg.Origin
 	}
-	return resolveFetchOptions(req, opts, s.renderer.cfg.TrustedProxy)
+	return s.renderer.resolveFetchOptions(req, opts)
 }
 
 func (s *Site) fetch(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
@@ -461,7 +461,7 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error) 
 	if responseCommitted(w) {
 		return true
 	}
-	if errors.Is(err, ErrInvalidProxyOrigin) {
+	if errors.Is(err, ErrInvalidProxyOrigin) || errors.Is(err, ErrRequestHeadersTooLarge) {
 		return false
 	}
 	if s.cfg.Fallback != nil {
@@ -484,11 +484,14 @@ func writeSiteError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrBusy), errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound), errors.Is(err, fs.ErrNotExist):
 		code = http.StatusServiceUnavailable
+	case errors.Is(err, ErrRequestHeadersTooLarge):
+		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+		code = http.StatusRequestHeaderFieldsTooLarge
 	case errors.Is(err, ErrRequestBodyTooLarge):
 		code = http.StatusRequestEntityTooLarge
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout
-	case errors.Is(err, ErrResponseBodyTooLarge):
+	case errors.Is(err, ErrResponseBodyTooLarge), errors.Is(err, ErrResponseHeadersTooLarge):
 		code = http.StatusBadGateway
 	}
 	http.Error(w, http.StatusText(code), code)
@@ -602,6 +605,23 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 		opts.Origin = s.cfg.Origin
 	}
 
+	// Forward Content-Type only on body-bearing methods. Check the resulting
+	// header set before making a copy or loading the template.
+	if req != nil && isBodyBearingMethod(req.Method) && opts.RequestHeaders.Get("Content-Type") == "" {
+		if ct := req.Header.Get("Content-Type"); ct != "" {
+			left := byteLimit(s.renderer.cfg.MaxRequestHeaderBytes)
+			if !left.takeHeaders(opts.RequestHeaders, "Content-Type") || !left.takeHeader("Content-Type", ct) {
+				return opts, rejectRequestBody(req, ErrRequestHeadersTooLarge)
+			}
+			headers := opts.RequestHeaders.Clone()
+			if headers == nil {
+				headers = make(http.Header, 1)
+			}
+			headers.Set("Content-Type", ct)
+			opts.RequestHeaders = headers
+		}
+	}
+
 	tpl, err := s.Template()
 	if err != nil {
 		return opts, err
@@ -632,19 +652,6 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 		opts.Context = cloned
 	}
 
-	// Forward Content-Type only on body-bearing methods so GET/HEAD cache keys are never polluted.
-	if req != nil && isBodyBearingMethod(req.Method) {
-		if ct := req.Header.Get("Content-Type"); ct != "" {
-			headers := opts.RequestHeaders.Clone()
-			if headers == nil {
-				headers = make(http.Header, 1)
-			}
-			if headers.Get("Content-Type") == "" {
-				headers.Set("Content-Type", ct)
-			}
-			opts.RequestHeaders = headers
-		}
-	}
 	return opts, nil
 }
 

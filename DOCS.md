@@ -146,11 +146,23 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | `MaxTotalFetchBytes` | `32 MiB` | Combined JS fetch request and response bodies per render |
 | `MaxFetchResponseBytes` | `8 MiB` | Max buffered bytes per subrequest response |
 | `MaxRequestBodyBytes` | `1 MiB` | Max bytes per JS fetch request and per incoming HTTP body for `Fetch`/`ServeFetch` |
+| `MaxRequestHeaderBytes` | `64 KiB` | Max bytes per parsed or host-selected SSR request header set |
 | `MaxResponseBodyBytes` | `8 MiB` | Max SSR response body size |
+| `MaxResponseHeaderBytes` | `64 KiB` | Max frontend SSR header bytes before merging with host headers |
 | `AllowFetch` | `nil` | Denies in-process subrequests until the host grants specific routes and methods |
 | `AllowOutboundFetch` | `nil` | Denies outbound subrequests until the host grants specific destinations |
 | `AllowJSCredentials` | `false` | Rejects JS-supplied `Cookie`, `Cookie2`, and `Authorization` on in-process subrequests |
 | `ExposeWindow` | `false` | Keeps `typeof window === 'undefined'` so libraries detect SSR properly |
+
+### SSR HTTP I/O limits
+
+The request header limit applies separately to `req.Header`, `RequestHeaders` and `SubrequestHeaders`. PBSSR checks them before cache lookup or VM execution. Site also checks the resulting header set when it adds Content-Type. Each field costs its name and value in bytes plus four bytes for the separator and line ending. Repeated values each count as a field. The response limit counts the frontend headers before filtering or merging, including separate Set-Cookie values. The host owns its own response headers and framing.
+
+PBSSR skips request bodies for GET and HEAD. For other supported methods it rejects an oversized declared length before reading, then enforces the limit while buffering regardless of the declared length. A one-byte overflow probe never reaches JavaScript. PBSSR closes the request body on an I/O limit rejection or body read failure. Buffered responses also check returned ReadableStream chunks before accumulating them. Streaming responses check each chunk before writing or flushing it and try to cancel the reader on failure. HEAD and bodyless statuses keep their header and framing rules without draining the output body.
+
+HTTP adapters report oversized request headers as 431. The default error responses for oversized request bodies and pre-commit oversized SSR output are 413 and 502 respectively. Pre-commit render errors can use the configured fallback. A stream that already committed keeps its status and any chunks sent so far, and the adapter reports the error through its normal error handling. A negative limit disables that check.
+
+Configure `http.Server.MaxHeaderBytes`, `ReadHeaderTimeout`, `ReadTimeout`, and `WriteTimeout` (or equivalent proxy/server controls) in the host. Go parses the request line and headers before PBSSR runs. The host also owns transport deadlines and limits for work done by middleware before SSR. The renderer's timeout covers the render, and socket reads and writes need host deadlines. These provisional limits bound data crossing the SSR HTTP boundary. JavaScript can already have allocated the body or headers it returns, and PBSSR shares the Go process heap.
 
 ### Executing renders
 

@@ -1,6 +1,7 @@
 package pbssr
 
 import (
+	"errors"
 	"io/fs"
 	"net/http"
 	"time"
@@ -11,8 +12,9 @@ import (
 )
 
 const (
-	defaultMaxRequestBodyBytes  int64 = 1 << 20 // 1 MiB
-	defaultMaxResponseBodyBytes int64 = 8 << 20 // 8 MiB
+	defaultMaxRequestBodyBytes  int64 = 1 << 20  // 1 MiB
+	defaultMaxResponseBodyBytes int64 = 8 << 20  // 8 MiB
+	defaultMaxHeaderBytes       int64 = 64 << 10 // 64 KiB
 )
 
 // ErrBundleNotFound is returned when the configured SSR bundle file does not exist on disk or in BundleFS.
@@ -29,6 +31,12 @@ var ErrRequestBodyTooLarge = fetch.ErrRequestBodyTooLarge
 
 // ErrResponseBodyTooLarge is returned when an SSR response body exceeds MaxResponseBodyBytes.
 var ErrResponseBodyTooLarge = fetch.ErrResponseBodyTooLarge
+
+// ErrRequestHeadersTooLarge indicates that parsed or host-selected SSR request headers exceeded MaxRequestHeaderBytes.
+var ErrRequestHeadersTooLarge = errors.New("pbssr: request headers too large")
+
+// ErrResponseHeadersTooLarge indicates that frontend SSR response headers exceeded MaxResponseHeaderBytes.
+var ErrResponseHeadersTooLarge = errors.New("pbssr: response headers too large")
 
 // ErrFetchLimitExceeded is returned when an SSR render exceeds MaxFetchCount subrequests.
 var ErrFetchLimitExceeded = fetch.ErrFetchLimitExceeded
@@ -100,9 +108,15 @@ type Config struct {
 	// MaxRequestBodyBytes limits incoming Fetch()/ServeFetch() bodies and each JS fetch() request body.
 	// Zero defaults to 1 MiB. Negative disables the limit.
 	MaxRequestBodyBytes int64
+	// MaxRequestHeaderBytes limits each set of parsed or host-selected SSR request headers.
+	// Zero defaults to 64 KiB. Negative disables the limit.
+	MaxRequestHeaderBytes int64
 	// MaxResponseBodyBytes limits response body bytes returned from Fetch()/ServeFetch().
 	// Zero defaults to 8 MiB; negative is unlimited.
 	MaxResponseBodyBytes int64
+	// MaxResponseHeaderBytes limits frontend SSR headers before merging with host headers.
+	// Zero defaults to 64 KiB. Negative disables the limit.
+	MaxResponseHeaderBytes int64
 	// MaxPendingAsync bounds unsettled tasks per run. Nonpositive defaults to 32.
 	MaxPendingAsync int
 	// MaxAsyncWorkers bounds workers across this runtime, including canceled

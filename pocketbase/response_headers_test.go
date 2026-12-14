@@ -175,3 +175,54 @@ func setFixtureHostHeaders(h http.Header) {
 	h.Set("Vary", "Accept-Language")
 	h.Add("Set-Cookie", "host=1; Path=/")
 }
+
+func TestPocketBaseSSRHTTPLimits(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+	renderer := pbssr.New(pbssr.Config{
+		BundleBytes: []byte(`globalThis.__PB_SSR__ = {fetch(req) {
+			const path = new URL(req.url).pathname;
+			if (path.endsWith("/headers")) return new Response(null, {headers: {"X": "1234567890123456"}});
+			const body = new ReadableStream({start(c) { c.enqueue("AB"); c.enqueue("éé"); c.close(); }});
+			return new Response(body, {status: 201});
+		}};`),
+		MaxRequestHeaderBytes: 20, MaxResponseHeaderBytes: 20, MaxRequestBodyBytes: 4, MaxResponseBodyBytes: 4,
+	})
+	t.Cleanup(func() { _ = renderer.Close() })
+	var observed error
+	onError := func(_ *core.RequestEvent, err error) { observed = err }
+	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
+		e.Router.Any("/buffer/{path}", pbadapter.Handler(renderer, pbadapter.HandlerOptions{OnError: onError}))
+		e.Router.Any("/stream/{path}", pbadapter.Handler(renderer, pbadapter.HandlerOptions{Stream: true, OnError: onError}))
+		return e.Next()
+	})
+	mux := buildTestMux(t, app)
+	for _, tc := range []struct {
+		path, method, header, input string
+		status                      int
+		err                         error
+	}{
+		{"/buffer/body", "GET", "", "", 502, pbssr.ErrResponseBodyTooLarge},
+		{"/stream/body", "GET", "", "", 201, pbssr.ErrResponseBodyTooLarge},
+		{"/stream/headers", "GET", "", "", 502, pbssr.ErrResponseHeadersTooLarge},
+		{"/buffer/body", "GET", "1234567890123456", "", 431, pbssr.ErrRequestHeadersTooLarge},
+		{"/stream/headers", "POST", "", "12345", 413, pbssr.ErrRequestBodyTooLarge},
+	} {
+		observed = nil
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.input))
+		if tc.header != "" {
+			req.Header.Set("X", tc.header)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != tc.status || !errors.Is(observed, tc.err) || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("%s %s: got %d %q (%v), headers=%v", tc.method, tc.path, w.Code, w.Body.String(), observed, w.Header())
+		}
+		if tc.status == 201 && w.Body.String() != "AB" {
+			t.Fatalf("stream output = %q", w.Body.String())
+		}
+	}
+}

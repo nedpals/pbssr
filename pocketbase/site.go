@@ -171,7 +171,7 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error) (bool, error) {
 	if re.Written() {
 		return true, nil
 	}
-	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
+	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) || errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
 		return false, nil
 	}
 	var apiErr *router.ApiError
