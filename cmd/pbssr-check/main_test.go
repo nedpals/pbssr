@@ -338,6 +338,18 @@ func TestCheckCompileOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
+	t.Run("missing callable", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		if err := os.WriteFile(bundle, []byte(`globalThis.__PB_SSR__ = { default: { fetch: true } };`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundle, compileOnly: true, output: &out})
+		if err == nil || !strings.Contains(err.Error(), "fetch") || out.Len() != 0 {
+			t.Fatalf("compile-only: err=%v output=%q", err, out.String())
+		}
+	})
+
 	t.Run("valid bundle skips fetch", func(t *testing.T) {
 		bundle := filepath.Join(t.TempDir(), "entry.js")
 		src := `globalThis.__PB_SSR__ = {

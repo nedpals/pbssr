@@ -33,7 +33,7 @@ var (
 	ErrBundleNotFound = runtime.ErrBundleNotFound
 	// ErrBusy indicates that all configured email render slots are in use.
 	ErrBusy = runtime.ErrBusy
-	// ErrClosed is returned when Render, Templates, or Warmup is called on a closed Renderer.
+	// ErrClosed is returned when Render, Templates, Validate, or Warmup is called on a closed Renderer.
 	ErrClosed = runtime.ErrClosed
 )
 
@@ -164,6 +164,12 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 // Templates lists the templates exposed by the email bundle.
 func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
 	return runtime.CallWithOptions[[]TemplateInfo](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "list")
+}
+
+// Validate checks both email exports in one fresh VM without listing
+// templates, rendering a message or warming the pool.
+func (r *Renderer) Validate(ctx context.Context) error {
+	return r.rt.ValidateEntry(ctx, []string{"render"}, []string{"list"})
 }
 
 // Warmup pre-initializes up to min(n, poolSize) VMs in the underlying runtime.

@@ -787,3 +787,112 @@ func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
 		t.Fatalf("site served a URL outside its mount: %d", w.Code)
 	}
 }
+
+func TestSiteValidateAssets(t *testing.T) {
+	const manifest = `{"version":1,"entry":"server/app.js","globalName":"App","template":"server/page.html","clientDir":"public"}`
+	const bundle = `var App = {fetch(req, ctx) { return new Response(ctx.template) }}`
+	for _, tc := range []struct {
+		name, want string
+		fallback   bool
+	}{
+		{"valid", "", true},
+		{"optional shell", "", false},
+		{"missing shell", "shell", true},
+		{"blank shell", "shell", true},
+		{"blank template", "page.html", false},
+		{"invalid template", "page.html", false},
+		{"missing template", "page.html", false},
+		{"missing client", "public", false},
+		{"client file", "directory", false},
+		{"missing export", "fetch", false},
+		{"bad bundle", "compile", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := fstest.MapFS{
+				BuildManifestPath:   {Data: []byte(manifest)},
+				"server/app.js":     {Data: []byte(bundle)},
+				"server/page.html":  {Data: []byte("page template")},
+				"public/index.html": {Data: []byte("shell")},
+				"public/app.js":     {Data: []byte("client")},
+			}
+			switch tc.name {
+			case "missing shell", "optional shell":
+				delete(files, "public/index.html")
+			case "blank shell":
+				files["public/index.html"].Data = nil
+			case "blank template":
+				files["server/page.html"].Data = []byte(" \n")
+			case "invalid template":
+				files["server/page.html"].Data = []byte{0xff}
+			case "missing template":
+				delete(files, "server/page.html")
+			case "client file", "missing client":
+				delete(files, "public/index.html")
+				delete(files, "public/app.js")
+				if tc.name == "client file" {
+					files["public"] = &fstest.MapFile{}
+				}
+			case "missing export":
+				files["server/app.js"].Data = []byte("var App = {}")
+			case "bad bundle":
+				files["server/app.js"].Data = []byte("var App =")
+			}
+			site, err := NewSite(SiteConfig{PublicFS: files, AllowMissingBuild: true, FallbackToShell: tc.fallback,
+				Options: func(*http.Request) (FetchOptions, error) {
+					t.Fatal("unexpected route")
+					return FetchOptions{}, nil
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer site.Close()
+			err = site.Validate(t.Context())
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || site.Renderer().Runtime().Revision() != 0 {
+					t.Fatalf("Validate = %v, stats=%+v", err, site.Renderer().Stats())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st := site.Renderer().Stats(); st.VMCreations != 1 || st.TotalRenders != 0 {
+				t.Fatalf("Validate stats=%+v", st)
+			}
+			w := httptest.NewRecorder()
+			err = site.ServePage(w, httptest.NewRequest("GET", "/", nil), FetchOptions{})
+			if err != nil || w.Body.String() != "page template" {
+				t.Fatalf("page: %q, %v", w.Body.String(), err)
+			}
+		})
+	}
+}
+
+func TestSiteValidateDevTemplate(t *testing.T) {
+	dir := t.TempDir()
+	writeSiteFiles(t, dir, true)
+	template := filepath.Join(dir, "index.html")
+	if err := os.Remove(template); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewSite(SiteConfig{PublicDir: dir, Dev: true, AllowMissingBuild: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Validate(t.Context()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(template, []byte("restored"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Validate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(template); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Validate(t.Context()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+}

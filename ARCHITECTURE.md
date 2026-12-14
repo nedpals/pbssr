@@ -49,6 +49,8 @@ PBSSR converts initialization, run and hook panics to errors. After a cleanup pa
 
 The runtime serializes source checks and compilation. Concurrent owners can initialize separate VMs from the same candidate program. The first successful owner publishes it after resolving the configured global, before any run hook or callback. A later source observation can supersede a pending candidate, even when the source returns to the active bytes. Superseded candidates cannot publish. A superseded warmup stops quietly, while a run or validation that loses publication reports an error.
 
+[Startup validation](DOCS.md#startup-validation) checks callable exports in the same VM before that owner can publish. `Runtime.ValidateEntry` resolves names using the call path and keeps the requirements local to the validating owner. A failed entry check cannot replace the current revision or drain its pool. Concurrent owners, later reloads, `Warmup` and `CheckedRevision` retain their own checks. Run startup validation before other operations if the first publication must satisfy the application contract.
+
 Publication and close use the same lock as pool transfers. Initialization and disposal run outside both the load and pool locks. The publishing owner drains the detached pool after the swap. A cleanup failure is reported to that owner and leaves the new revision active. See the [revision tests](runtime/revision_test.go) and [shutdown barriers](runtime/shutdown_test.go).
 
 ### Async extensions

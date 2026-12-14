@@ -26,7 +26,7 @@ var ErrBundleTooLarge = runtime.ErrBundleTooLarge
 // ErrBusy indicates that all configured render slots are in use.
 var ErrBusy = runtime.ErrBusy
 
-// ErrClosed is returned when Fetch, ServeFetch, or Warmup is called on a closed Renderer.
+// ErrClosed is returned when Fetch, ServeFetch, Validate, or Warmup is called on a closed Renderer.
 var ErrClosed = runtime.ErrClosed
 
 // ErrRequestBodyTooLarge is returned when an incoming HTTP request body exceeds MaxRequestBodyBytes.

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // SiteConfig configures a framework-agnostic net/http Site hosting a built frontend.
@@ -79,6 +80,7 @@ type Site struct {
 	cache         *ResponseCache
 	files         fs.FS
 	staticFS      fs.FS
+	clientDir     string
 	staticRoot    *os.Root
 	closeOnce     sync.Once
 	closeErr      error
@@ -92,7 +94,7 @@ type Site struct {
 	allowMethods  []string
 	fallbackOn5xx bool
 
-	shellUsesTemplate bool
+	shellSubstitutionErr error
 }
 
 // NewSite constructs a Site from a built frontend directory or fs.FS.
@@ -184,11 +186,11 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 	var shellBytes []byte
 	shellErr := fs.ErrNotExist
-	shellUsesTemplate := false
+	var shellSubstitutionErr error
 	if files != nil {
 		shellBytes, shellErr = fs.ReadFile(files, shellPath)
 		if shellErr != nil && templateErr == nil {
-			shellUsesTemplate = true
+			shellSubstitutionErr = shellErr
 			shellBytes = templateBytes
 			shellErr = nil
 			shellPath = templatePath
@@ -302,6 +304,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		cache:         cache,
 		files:         files,
 		staticFS:      staticFS,
+		clientDir:     clientDir,
 		staticRoot:    staticRoot,
 		template:      string(templateBytes),
 		templateErr:   templateErr,
@@ -313,10 +316,54 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		allowMethods:  allowMethods,
 		fallbackOn5xx: fallbackOn5xx,
 
-		shellUsesTemplate: shellUsesTemplate,
+		shellSubstitutionErr: shellSubstitutionErr,
 	}
 	staticRoot = nil // ownership transferred to Site
 	return site, nil
+}
+
+// Validate checks the configured page assets and SSR entry without making
+// a request. AllowMissingBuild defers missing files at construction only.
+func (s *Site) Validate(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	template, err := s.Template()
+	if err != nil {
+		return fmt.Errorf("pbssr: template %q: %w", s.templatePath, err)
+	}
+	if !utf8.ValidString(template) || strings.TrimSpace(template) == "" {
+		return fmt.Errorf("pbssr: template %q must contain non-empty UTF-8 text", s.templatePath)
+	}
+	if s.clientDir != "" {
+		if s.staticFS == nil {
+			return fmt.Errorf("pbssr: client directory %q: %w", s.clientDir, fs.ErrNotExist)
+		}
+		info, err := fs.Stat(s.staticFS, ".")
+		if s.staticRoot != nil && errors.Is(err, fs.ErrClosed) {
+			return ErrClosed
+		}
+		if err != nil {
+			return fmt.Errorf("pbssr: client directory %q: %w", s.clientDir, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("pbssr: client path %q is not a directory", s.clientDir)
+		}
+	}
+	if s.cfg.FallbackToShell && s.cfg.Fallback == nil {
+		// TryServeFallbackShell cannot serve a substituted SSR template.
+		if s.shellSubstitutionErr != nil {
+			return fmt.Errorf("pbssr: fallback shell %q: %w", path.Join(s.clientDir, "index.html"), s.shellSubstitutionErr)
+		}
+		shell, err := s.Shell()
+		if err != nil {
+			return fmt.Errorf("pbssr: fallback shell %q: %w", s.shellPath, err)
+		}
+		if !utf8.ValidString(shell) || strings.TrimSpace(shell) == "" {
+			return fmt.Errorf("pbssr: fallback shell %q must contain non-empty UTF-8 text", s.shellPath)
+		}
+	}
+	return s.renderer.Validate(ctx)
 }
 
 // Renderer returns the underlying SSR Renderer.
@@ -456,7 +503,7 @@ func (s *Site) TryServeFallbackShell(w http.ResponseWriter, req *http.Request) (
 	if responseCommitted(w) {
 		return false, errResponseCommitted
 	}
-	if !s.cfg.FallbackToShell || s.shellUsesTemplate || req == nil || IsSubrequest(req) ||
+	if !s.cfg.FallbackToShell || s.shellSubstitutionErr != nil || req == nil || IsSubrequest(req) ||
 		(req.Method != http.MethodGet && req.Method != http.MethodHead) {
 		return false, nil
 	}

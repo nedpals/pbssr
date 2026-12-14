@@ -86,7 +86,7 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := site.Renderer().Warmup(ctx, 1); err != nil {
+	if err := site.Validate(ctx); err != nil {
 		site.Close()
 		return nil, nil, err
 	}

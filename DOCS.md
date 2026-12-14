@@ -68,6 +68,22 @@ renderer := pbssr.New(pbssr.Config{
 defer renderer.Close()
 ```
 
+### Startup validation
+
+Call `Validate(ctx)` on the instance you will serve with, before accepting requests or warming the pool. For example, after constructing a Site and arranging to close it on exit, run the following check.
+
+```go
+if err := site.Validate(ctx); err != nil {
+	return fmt.Errorf("validate site: %w", err)
+}
+```
+
+- `pbssr.Renderer` accepts a function or a callable `fetch` method on the configured global or its default export.
+- `pbssr.Site` checks the template used for page requests, the configured split client directory and the SSR entry. When the built-in shell fallback is active, it also requires the actual shell. Templates and shells must contain nonblank UTF-8 text. The check uses the same snapshots or development reads as requests. `AllowMissingBuild` still permits construction before a build exists. Explicit validation reports missing files.
+- `email.Renderer` requires both `render` and `list` using the same default and named export lookup as email calls. Legacy render-only bundles can still use `Render` alone.
+
+Each explicit check uses one fresh VM from the instance's runtime. Setup, bundle evaluation and property getters can execute trusted code. Validation skips request handlers, render hooks and email calls. It cannot verify route behavior, template markers, linked assets, registered email names or return types. Test those with application fixtures. Use `Warmup` separately if you need idle VMs for pooled calls.
+
 ### Standalone runtime bundle sources
 
 Pass a trusted application bundle to `runtime.New` from `github.com/nedpals/playground/pbssr/runtime`.
@@ -798,7 +814,7 @@ Smoke-test any built `dist/` directory inside real Goja before shipping:
 go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health -fixture ./fixtures.json
 ```
 
-`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes one or more `GET` requests in Goja (repeatable or comma-separated `-url`), and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`). Pass `-compile-only` to validate the manifest and initialize the bundle in Goja without rendering a route.
+`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes one or more `GET` requests in Goja (repeatable or comma-separated `-url`), and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`). Pass `-compile-only` to validate the manifest, initialize the bundle in Goja and check the callable SSR entry without rendering a route.
 
 `pbssr-check` reports:
 

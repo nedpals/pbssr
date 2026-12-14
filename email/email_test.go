@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -262,6 +263,9 @@ func TestFSAndEmbedLoading(t *testing.T) {
 		BundlePath: "testdata/bundle/server/entry-email.cjs",
 	})
 	defer r2.Close()
+	if err := r2.Validate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if msg, err := r2.Render(ctx, "welcome", map[string]any{"name": "Embed"}); err != nil || msg.HTML != "<h1>Hello Embed</h1>" {
 		t.Fatalf("embed.FS render: %+v, err=%v", msg, err)
 	}
@@ -286,6 +290,9 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 	defer r.Close()
 	ctx := context.Background()
 	if err := r.Warmup(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	// Poison the idle VM through the explicitly exposed raw runtime.
@@ -319,6 +326,9 @@ func TestViteEmailBundle(t *testing.T) {
 	}
 	r := email.New(email.Config{Dir: dir})
 	defer r.Close()
+	if err := r.Validate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	msg, err := r.Render(t.Context(), "ping", map[string]string{"msg": "standalone-ok"})
 	if err != nil || msg.Subject != "Ping" || msg.Text != "standalone-ok" {
 		t.Fatalf("ping: %+v, %v", msg, err)
@@ -327,5 +337,37 @@ func TestViteEmailBundle(t *testing.T) {
 	var js *runtime.JSError
 	if !errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &js) || js.Code != "PBSSR_EMAIL_TEMPLATE_NOT_FOUND" {
 		t.Fatalf("missing template: %v", err)
+	}
+}
+
+func TestValidateEmailEntry(t *testing.T) {
+	files := fstest.MapFS{}
+	r := email.New(email.Config{FS: files, GlobalName: "Mail"})
+	defer r.Close()
+	if err := r.Validate(t.Context()); !errors.Is(err, email.ErrBundleNotFound) {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{"var Mail =", "compile"},
+		{"throw Error('bad setup')", "bad setup"},
+		{"var Mail = {list() {}}", "render"},
+		{"var Mail = {render() {}}", "list"},
+		{"var Mail = {default: {render() {}, list: 1}}", "list"},
+	} {
+		files["server/entry-email.cjs"] = &fstest.MapFile{Data: []byte(tc.src)}
+		if err := r.Validate(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) || r.Runtime().Revision() != 0 {
+			t.Fatalf("Validate(%s) = %v, stats=%+v", tc.src, err, r.Stats())
+		}
+	}
+	files["server/entry-email.cjs"] = &fstest.MapFile{Data: []byte(`var Mail = {
+		default: {render() {throw Error("unexpected render")}},
+		list() {throw Error("unexpected list")}
+	}`)}
+	before := r.Stats()
+	if err := r.Validate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.Stats(); st.VMCreations != before.VMCreations+1 || st.BundleReloads != 1 || st.IdleVMs != 0 || st.TotalRenders != 0 {
+		t.Fatalf("Validate stats=%+v", st)
 	}
 }

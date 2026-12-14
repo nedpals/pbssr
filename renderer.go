@@ -126,6 +126,12 @@ func (r *Renderer) Runtime() *runtime.Runtime {
 	return r.rt
 }
 
+// Validate initializes a fresh VM and checks for a callable HTTP entry
+// without rendering a request or warming the pool.
+func (r *Renderer) Validate(ctx context.Context) error {
+	return r.rt.ValidateEntry(ctx, []string{"", "fetch"})
+}
+
 // Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize) VMs into the idle pool.
 // If n <= 0, it defaults to poolSize.
 func (r *Renderer) Warmup(ctx context.Context, n int) error {

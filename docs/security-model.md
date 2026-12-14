@@ -155,7 +155,7 @@ and [fallback configuration](../DOCS.md#page-fallback).
 
 Keep source immutable by default. Validate its size, the manifest, entry point, templates and mount. Keep public and private roots separate and prevent symlinks from taking file reads outside the allowed root. Never let a request select code to run.
 
-Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization and global resolution before atomic publication. Renderer, template and manifest checks remain separate. Document deployment in [architecture](../ARCHITECTURE.md).
+Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization and global resolution before atomic publication. Explicit [startup validation](../DOCS.md#startup-validation) checks [HTTP](../renderer_validate_test.go) and [email](../email/email_test.go) exports before publishing a candidate. Site also checks its page template, configured client directory and active built-in fallback shell. Manifest syntax and path checks run during Site construction. These checks establish the entry shape and asset availability. Application tests must still exercise real requests and output encoding. Document deployment in [architecture](../ARCHITECTURE.md).
 
 ### Browser output (#128, #134)
 

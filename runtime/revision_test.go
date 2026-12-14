@@ -289,3 +289,67 @@ func TestCheckedRevision(t *testing.T) {
 		t.Fatalf("closed: %d %v", rev, err)
 	}
 }
+
+func TestValidateEntryBeforePublication(t *testing.T) {
+	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
+	var disposed int
+	r := runtime.New(runtime.Config{
+		Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+		Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
+			v.OnDispose(func() { disposed++ })
+			return nil
+		})},
+	})
+	defer r.Close()
+	assertBundleVersion(t, r, 1)
+	for i, src := range []string{
+		"var __PB_SSR__ = { version() {}, other: false }",
+		"var __PB_SSR__ = { version() {}, get other() { throw Error('bad getter') } }",
+	} {
+		files["entry"] = &fstest.MapFile{Data: []byte(src)}
+		if err := r.ValidateEntry(t.Context(), []string{"version"}, []string{"other"}); err == nil {
+			t.Fatal("accepted invalid entry")
+		}
+		if st := r.Stats(); st.IdleVMs != 1 || st.BundleReloads != 1 || disposed != i+1 {
+			t.Fatalf("rejected entry: %+v disposed=%d", st, disposed)
+		}
+	}
+	files["entry"] = &fstest.MapFile{Data: []byte(bundleV1)}
+	assertBundleVersion(t, r, 1)
+	if err := r.ValidateEntry(t.Context(), []string{"missing"}); err == nil {
+		t.Fatal("skipped check on published revision")
+	}
+	if err := r.ValidateEntry(t.Context(), []string{"", "version"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidateEntryConcurrentRequirements(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var initialized atomic.Int32
+	r := runtime.New(runtime.Config{
+		Bundle: runtime.BundleBytes("entry.js", []byte(bundleV1)),
+		OnInitVM: func(*goja.Runtime) error {
+			if initialized.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return nil
+		},
+	})
+	defer r.Close()
+	done := make(chan error, 1)
+	go func() { done <- r.ValidateEntry(t.Context(), []string{"missing"}) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("validation ended before initialization: %v", err)
+	}
+	// The other owner can publish the same candidate under its own contract.
+	err := r.ValidateEntry(t.Context(), []string{"version"})
+	close(release)
+	firstErr := <-done
+	if err != nil || firstErr == nil || !strings.Contains(firstErr.Error(), "missing") || r.Revision() != 1 {
+		t.Fatalf("version=%v missing=%v revision=%d", err, firstErr, r.Revision())
+	}
+}

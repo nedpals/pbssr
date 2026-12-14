@@ -312,14 +312,14 @@ func check(ctx context.Context, opts checkOptions) error {
 	renderer := pbssr.New(rcfg)
 	defer renderer.Close()
 
-	warmStart := time.Now()
-	if err := renderer.Warmup(ctx, 1); err != nil {
+	validationStart := time.Now()
+	if err := renderer.Validate(ctx); err != nil {
 		return fmt.Errorf("bundle: %w", err)
 	}
-	warmElapsed := time.Since(warmStart)
+	validationElapsed := time.Since(validationStart)
 
 	if opts.compileOnly {
-		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized bundle (%.1fms)\n", float64(warmElapsed.Microseconds())/1000.0)
+		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized bundle (%.1fms)\n", float64(validationElapsed.Microseconds())/1000.0)
 		return nil
 	}
 
@@ -348,7 +348,7 @@ func main() {
 	fixture := flag.String("fixture", "", "JSON file mapping URL paths to fixture responses for in-process fetch()")
 	var requestURLs urlListFlag
 	flag.Var(&requestURLs, "url", "GET URL for a route that does not need backend subrequests (repeatable or comma-separated; defaults to http://127.0.0.1/)")
-	compileOnly := flag.Bool("compile-only", false, "validate manifest and compile/initialize bundle in Goja without rendering a URL")
+	compileOnly := flag.Bool("compile-only", false, "validate manifest and callable SSR entry in Goja without rendering a URL")
 	status := flag.Int("status", 200, "expected response status")
 	timeout := flag.Duration("timeout", 3*time.Second, "maximum render duration")
 	flag.Parse()
