@@ -29,6 +29,11 @@ export function escapeHtml(value: string): string {
   })[character]!);
 }
 
+function escapeDocumentId(value: string): string {
+  // The HTML parser normalizes literal carriage returns before reading attributes.
+  return escapeHtml(value).replace(/\r/g, '&#13;');
+}
+
 /** Serialize JSON that can be embedded in an application/json script safely. */
 export function serializeBootstrap(value: unknown): string {
   const json = JSON.stringify(value);
@@ -114,8 +119,9 @@ function splitDocumentTemplate<T>(
   page: Pick<DocumentPage<T>, 'headHtml' | 'bootstrap'>,
   options: DocumentOptions = {},
 ): { prefix: string; suffix: string } {
-  const rootId = escapeHtml(options.rootId ?? 'root');
-  const emptyRoot = `<div id="${rootId}"></div>`;
+  const rootId = options.rootId ?? 'root';
+  // Match the existing template spelling, then encode the ID when emitting the root.
+  const emptyRoot = `<div id="${escapeHtml(rootId)}"></div>`;
   const outlet = options.outlet ?? '<!--ssr-outlet-->';
   const usingOutlet = options.outlet !== undefined || template.includes(outlet);
   const root = usingOutlet ? outlet : emptyRoot;
@@ -123,7 +129,7 @@ function splitDocumentTemplate<T>(
     throw new Error('pbssr: document template requires exactly one root/outlet');
   }
   const bootstrap = page.bootstrap === undefined ? '' :
-    `\n<script id="${escapeHtml(options.bootstrapId ?? '__PB_SSR_DATA__')}" type="application/json">${serializeBootstrap(page.bootstrap)}</script>`;
+    `\n<script id="${escapeDocumentId(options.bootstrapId ?? '__PB_SSR_DATA__')}" type="application/json">${serializeBootstrap(page.bootstrap)}</script>`;
 
   const rootIndex = template.indexOf(root);
   const afterRootOffset = rootIndex + root.length;
@@ -162,7 +168,7 @@ function splitDocumentTemplate<T>(
 
   return usingOutlet
     ? { prefix: resolvedBefore, suffix: resolvedAfter }
-    : { prefix: `${resolvedBefore}<div id="${rootId}">`, suffix: `</div>${bootstrap}${resolvedAfter}` };
+    : { prefix: `${resolvedBefore}<div id="${escapeDocumentId(rootId)}">`, suffix: `</div>${bootstrap}${resolvedAfter}` };
 }
 
 function buildDocumentHeaders(initHeaders?: HeadersInit): Headers {

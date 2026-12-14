@@ -1,6 +1,37 @@
+import { escapeHtml, renderDocument, renderDocumentStream } from '../../../js/server.js';
+import documentValues from '../testdata/document-values.json';
+
 export default {
   async fetch(request: Request, _ctx?: unknown): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname === '/buffered' || url.pathname === '/streamed') {
+      const { rootId, bootstrapId, bootstrap } = documentValues;
+      const root = url.searchParams.get('template') === 'outlet'
+        ? '<div id="outlet-root"><!--ssr-outlet--></div>'
+        : `<div id="${escapeHtml(rootId)}"></div>`;
+      const template = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+        '<!--pbssr-head--><title>Fallback title</title><!--/pbssr-head--></head>' +
+        `<body>${root}<footer>End of fixture</footer></body></html>`;
+      const page = {
+        headHtml: '<title>Document fixture</title>',
+        bootstrap,
+        headers: { 'content-security-policy': "default-src 'self'" },
+      };
+      const options = { rootId, bootstrapId };
+      const chunks = ['<main><p>First chunk</p>', '<p>Second chunk</p></main>'];
+      if (url.pathname === '/buffered') {
+        return renderDocument(template, { ...page, html: chunks.join('') }, options);
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+          controller.close();
+        },
+      });
+      return renderDocumentStream(template, { ...page, stream }, options);
+    }
 
     if (url.pathname === '/binary') {
       const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);

@@ -39,6 +39,19 @@ cd pbssr && pnpm install --frozen-lockfile && pnpm run typecheck && pnpm run bui
 cd pbssr/examples/ssr-fixtures && pnpm install --frozen-lockfile && pnpm run build && PBSSR_REQUIRE_FIXTURES=1 go test -race ./...
 ```
 
+From the repository root, run the document browser fixture with the TanStack
+example's Playwright installation. It opens buffered and streamed Goja responses
+in Chromium over loopback.
+
+```sh
+pnpm --dir pbssr install --frozen-lockfile
+pnpm --dir pbssr/examples/tanstack-router/web install --frozen-lockfile
+pnpm --dir pbssr/examples/tanstack-router/web exec playwright install chromium
+cd pbssr/examples/ssr-fixtures
+pnpm install --frozen-lockfile && pnpm run build
+PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -race -run '^TestDocumentBrowser$' -v
+```
+
 ## Guidelines
 
 1. Test JS shims and Vite build changes in real Goja in addition to Node or JSDOM. `pbssr/js-test/vite.test.ts` runs `go run ./cmd/pbssr-check -dir <dist>` to catch Goja ES2020 and runtime regressions.

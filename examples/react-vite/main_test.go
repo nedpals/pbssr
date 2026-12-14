@@ -82,4 +82,26 @@ func TestReactViteSSR(t *testing.T) {
 	if strings.Contains(shell, "Server-rendered in Goja") {
 		t.Fatalf("GET /index.html: expected bare SPA shell without SSR content, got:\n%s", shell)
 	}
+
+	// 4. The production HTML uses built assets, and dev URLs serve no dev files.
+	for _, devPath := range []string{"/@vite/client", "/@react-refresh", "/__vite_ping", "/src/main.tsx"} {
+		if strings.Contains(body, devPath) || strings.Contains(shell, devPath) {
+			t.Errorf("production HTML references %s", devPath)
+		}
+		devRes, err := client.Get(srv.URL + devPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		devBody, err := io.ReadAll(devRes.Body)
+		devRes.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Extensionless paths may be handled by the application's SSR routing.
+		if devRes.StatusCode != http.StatusNotFound &&
+			!(devRes.StatusCode == http.StatusOK && string(devBody) == body) {
+			t.Errorf("GET %s: expected 404 or SSR HTML, got status %d and Content-Type %q",
+				devPath, devRes.StatusCode, devRes.Header.Get("Content-Type"))
+		}
+	}
 }

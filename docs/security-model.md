@@ -159,7 +159,11 @@ Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Che
 
 ### Browser output (#128, #134)
 
-Check HTML attribute escaping separately from how PBSSR embeds bootstrap JSON in a script. Extend the [document tests](../js-test/document.test.ts) with browser checks that data can't end a script early or break out of an attribute, and that it survives a round trip on buffered and streamed pages. Explain who sanitizes raw HTML in the [web docs](../WEB.md).
+The [document tests](../js-test/document.test.ts) cover the JS helpers. The
+[Goja browser fixture](../examples/ssr-fixtures/document_browser_test.go) checks
+exact bootstrap JSON and generated ID values, element and attribute shape, and host
+CSP in Chromium for buffered and streamed pages. The [web docs](../WEB.md)
+describe the application's responsibility for raw HTML, URLs, and bootstrap data.
 
 ### Native permissions and logs (#129, #130, #131, #132, #134)
 

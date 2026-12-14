@@ -26,8 +26,12 @@ export default {
 replacement tokens in content, and rejects missing/duplicate roots or markers. For
 streaming responses, `renderDocumentStream` and `StreamDocumentPage` stream a
 `ReadableStream<Uint8Array>` directly into the split template (and `createRequestHandler`
-handles `StreamDocumentPage` automatically). Rendered HTML
-is trusted renderer output; escape application values before constructing raw HTML.
+handles `StreamDocumentPage` automatically).
+PBSSR encodes generated IDs as HTML attributes and serializes bootstrap data for
+the JSON script context. Include only data the reader is authorized to see.
+The application owns the template, `html`, `headHtml`, and streamed HTML chunks.
+Escape application values for their output context, validate URLs, and sanitize
+any untrusted HTML before passing it to the helpers. The host owns CSP.
 `rootId`, `bootstrapId`, `outlet`, and `headMarker` are configurable. Head extraction marks
 leading title/meta/link tags with `data-pbssr-head` for removal before browser mounting.
 

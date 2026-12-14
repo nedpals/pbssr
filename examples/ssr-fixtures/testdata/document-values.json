@@ -1,0 +1,11 @@
+{
+  "rootId": "root \" data-fixture-marker='literal' &amp; < > 雪 🧪\r\nline",
+  "bootstrapId": "state ' \" data-fixture-marker='literal' &quot; < > café 🧪\rline",
+  "bootstrap": {
+    "message": "</ScRiPt ><span data-fixture-marker>synthetic text</span> &quot; \" ' \\",
+    "nested": [
+      { "<&\"'": "café 雪 🧪\u2028line\u2029paragraph\r\nnext" },
+      "<!--pbssr-head--> <!--ssr-outlet--> $&"
+    ]
+  }
+}
