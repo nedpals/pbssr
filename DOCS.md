@@ -95,6 +95,16 @@ Use `rt.CheckedRevision(ctx)` to check the configured source first. A cold or ch
 
 An explicit `runtime.Config.Bundle` takes precedence over all legacy source fields, including `FixedBundle`. With a zero `Bundle`, legacy selection still uses non-empty `BundleBytes` first, then `BundleFS` if supplied, otherwise disk. `BundlePath` takes precedence over the path derived from `BuildDir`. Legacy disk and FS reload still checks modification time and size unless `FixedBundle` is set.
 
+### Bundle byte limits
+
+The runtime accepts JavaScript entries up to **16 MiB (16,777,216 bytes)**, including inline source maps. This provisional first cap is fixed across file, `fs.FS` and byte sources, including legacy fields used by the renderer and email. `BundleBytes` takes its immutable snapshot before a runtime config exists. A single fixed limit lets it reject larger inputs without copying or retaining them. Legacy byte fields get the same check at construction.
+
+The error surfaces on load. Check `errors.Is(err, runtime.ErrBundleTooLarge)`. An oversized candidate never reaches compilation. `CheckedRevision` returns zero and the error, and the last validated revision and pool stay intact. Cache lookup reports the error even on a would-be hit.
+
+Each external source map gets a separate 16 MiB allowance during entry compilation. An oversized or unreadable map leaves generated locations in stack traces. `BundleFile` and all legacy fields (even legacy FS and bytes) retain Goja’s disk lookup. `BundleFS` resolves maps within its own filesystem. `BundleBytes` ignores external maps.
+
+PBSSR uses `Open` and bounded reads for entries and external maps. It can reject a large reported size immediately and reads at most one byte beyond the cap to detect overflow. Hosts control their filesystem implementations and read deadlines. These limits exclude manifests, templates, public assets and additional code loaded by the application. They provide no hard heap limit.
+
 ### Calling JavaScript from Go
 
 Choose the call by what Go needs back. All four forms JSON-encode arguments, invoke the entry function once and await its returned Promise or thenable. An empty method name selects the default function.
@@ -228,6 +238,7 @@ own JavaScript heap. Go memory, resources and services remain shared.
 Check errors with `errors.Is`:
 
 - `pbssr.ErrBundleNotFound`: bundle file missing on disk or in `BundleFS`.
+- `pbssr.ErrBundleTooLarge` signals an entry over the [bundle limit](#bundle-byte-limits).
 - `pbssr.ErrBusy`: all `MaxConcurrent` render slots are in use (and `AcquireTimeout` elapsed).
 - `pbssr.ErrClosed`: renderer was closed via `Close()`.
 - `pbssr.ErrRequestBodyTooLarge` / `pbssr.ErrResponseBodyTooLarge`: body limit exceeded.

@@ -58,6 +58,12 @@ func TestCacheRevisionLookup(t *testing.T) {
 	if r.Stats().VMCreations != before.VMCreations {
 		t.Fatal("unchanged hit initialized a VM")
 	}
+	if err := os.Truncate(path, (16<<20)+1); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-startCacheFetch(c, t.Context(), "/page"); !errors.Is(got.err, ErrBundleTooLarge) || got.res != nil || r.Runtime().Revision() != 1 || c.Stats().Entries != 1 {
+		t.Fatalf("oversized reload: %+v, %+v", got, c.Stats())
+	}
 	writeCacheBundle(t, path, "broken")
 	if got := <-startCacheFetch(c, t.Context(), "/page"); got.err == nil || !strings.Contains(got.err.Error(), "bad candidate") || got.res != nil || r.Runtime().Revision() != 1 || c.Stats().Entries != 1 {
 		t.Fatalf("rejected reload: %+v, %+v", got, c.Stats())

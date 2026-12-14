@@ -123,7 +123,16 @@ The [Fetch tests](../fetch/budget_test.go) and [renderer test](../renderer_budge
 
 The [SSR HTTP I/O tests](../http_limits_test.go) cover parsed and selected request headers, bounded request reads, and response headers and bodies in buffered and streaming paths. PBSSR checks parsed headers after Go accepts the request, and charges stream chunks before copying or writing them. Hosts configure transport header caps and read/write deadlines. See the [SSR HTTP I/O limits](../DOCS.md#ssr-http-io-limits).
 
-Standalone bundle-size limits and sustained workload measurements for the provisional defaults remain under [#127](https://github.com/nedpals/playground/issues/127). Evaluate a shared application limiter if measurements show the need.
+The [bundle tests](../runtime/bundle_limit_test.go) cover the fixed [16 MiB entry limit](../DOCS.md#bundle-byte-limits), independent external map reads, misleading metadata, close on failure and recovery of the previous pool. The [cache tests](../cache_revision_test.go) check rejection before a hit. The bound applies per source read. Custom filesystem internals, parser allocations and VM memory remain outside it.
+
+Local production builds from `82a9c1ce` on 2026-12-14 used Node 24.18.0 and pnpm 10.28.0 with frozen lockfiles. After `pnpm run build` in each consumer’s `web/`, `wc -c dist/server/entry*.cjs` gave these uncompressed sizes.
+
+| Consumer | SSR entry (bytes) | Email entry (bytes) |
+| --- | ---: | ---: |
+| Place App | 1,999,881 | 954,124 |
+| WebDavao | 479,266 | 967,121 |
+
+With runtime changes at `34517a70`, both SSR entries passed `pbssr-check -compile-only` and both email entries listed templates. These samples establish compatibility with those builds. Sustained workload calibration of the provisional defaults remains under [#127](https://github.com/nedpals/playground/issues/127). Evaluate a shared application limiter if measurements show the need.
 
 ### Response headers and errors (#124, #128)
 

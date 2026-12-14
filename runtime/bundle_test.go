@@ -223,12 +223,12 @@ type blockingBundleFS struct {
 	release chan struct{}
 }
 
-func (f *blockingBundleFS) ReadFile(name string) ([]byte, error) {
+func (f *blockingBundleFS) Open(name string) (fs.File, error) {
 	if f.reads.Add(1) == 2 {
 		close(f.reading)
 		<-f.release
 	}
-	return fs.ReadFile(f.FS, name)
+	return f.FS.Open(name)
 }
 
 func TestBundleCloseDuringRead(t *testing.T) {

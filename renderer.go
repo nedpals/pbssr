@@ -1,7 +1,6 @@
 package pbssr
 
 import (
-	"bytes"
 	"context"
 	"path/filepath"
 	goruntime "runtime"
@@ -28,9 +27,6 @@ type Renderer struct {
 
 // New creates a new SSR Renderer with the provided configuration.
 func New(cfg Config) *Renderer {
-	if len(cfg.BundleBytes) > 0 {
-		cfg.BundleBytes = bytes.Clone(cfg.BundleBytes)
-	}
 	if cfg.BundlePath == "" && cfg.BuildDir != "" {
 		cfg.BundlePath = filepath.Join(cfg.BuildDir, "server", "entry-server.cjs")
 	}
@@ -118,6 +114,7 @@ func New(cfg Config) *Renderer {
 		Logger:               cfg.Logger,
 	})
 
+	cfg.BundleBytes = nil // runtime.New owns the checked snapshot.
 	return &Renderer{
 		cfg: cfg,
 		rt:  rt,

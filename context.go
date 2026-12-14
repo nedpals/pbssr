@@ -20,6 +20,9 @@ const (
 // ErrBundleNotFound is returned when the configured SSR bundle file does not exist on disk or in BundleFS.
 var ErrBundleNotFound = runtime.ErrBundleNotFound
 
+// ErrBundleTooLarge indicates that the SSR bundle exceeds 16 MiB.
+var ErrBundleTooLarge = runtime.ErrBundleTooLarge
+
 // ErrBusy indicates that all configured render slots are in use.
 var ErrBusy = runtime.ErrBusy
 

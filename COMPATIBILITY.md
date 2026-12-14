@@ -128,6 +128,9 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   returns an error even on a would-be hit. The renderer detects changes by
   modification time or size. Set `FixedBundle` to skip checks after publication.
   A new revision retires previous entries, misses and refreshes together.
+- [Runtime entries](DOCS.md#bundle-byte-limits) over 16 MiB fail to load.
+  External maps over 16 MiB lose diagnostic mapping. Custom filesystems
+  must support reading through `Open`, even if they implement `ReadFile`.
 - `PoolSize` bounds idle retention. Set `MaxConcurrent` to bound active VM creation.
   `MaxIdleTime` evicts on later acquisition, not through a background reaper.
 - On both `runtime.Config` and renderer `Config`, nonpositive values select

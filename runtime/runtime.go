@@ -288,6 +288,9 @@ func (r *Runtime) loadState() (bundleLoad, error) {
 		if err != nil {
 			return bundleLoad{}, bundleIOError("stat", err)
 		}
+		if info.Size() > maxBundleBytes {
+			return bundleLoad{}, ErrBundleTooLarge
+		}
 		if old.matches(info) {
 			return bundleLoad{state: old}, nil
 		}
