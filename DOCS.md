@@ -42,13 +42,15 @@ dist/
 
 When a request hits `pbssr.Site` or `pocketbase.RegisterSite`:
 
-1. Static files are served from `fs.Sub(rootFS, "client")`, so `dist/server/` is physically outside the static filesystem and cannot be served publicly.
+1. Static files are served from the client directory. Site opens it as an `os.Root` for disk builds and uses `fs.Sub` for caller-supplied filesystems.
 2. Page requests (default `GET` and `HEAD` for `/` or unmatched non-file paths) enter the SSR renderer.
 3. PBSSR resolves [request privacy](#request-privacy) before adding the page template, checking the shared cache, or running the bundle. It renders in a single-use Goja VM by default.
 4. Any `fetch()` calls made during rendering run concurrently on Go goroutines while Goja stays single-threaded on the render goroutine.
 5. PBSSR discards single-use VMs after each render and cleans up eligible VMs before returning them to the pool. If the host enables the built-in shell fallback, the shell is served with `no-store` and retains `private, no-store` for classified private renders.
 
-Legacy flat builds without `clientDir` remain supported, with `/server`, `/.vite`, and configured bundle/sourcemap paths blocked from static serving.
+Legacy flat builds (omitted `clientDir` or `clientDir: "."`) serve disk assets through a root opened on the build directory. HTTP static routes and `StaticFS()` hide the top-level `server` and `.vite` paths, the manifest entry, the configured disk bundle and their conventional `.map` sidecars. Public assets such as client maps and web app manifests remain available. Disk-backed flat builds reject symbolic links within asset paths, including links to public files in the same build. Directory reads through `StaticFS()` show only entries allowed by the asset policy.
+
+Keep the build tree and any filesystems mounted within it under operator control. A Site closes its owned static root on `Close`. Create a new Site to adopt a replacement build root or a build directory that was absent at startup with `AllowMissingBuild`. Caller-supplied `PublicFS` is trusted and its owner controls what direct filesystem reads expose. See the [asset containment contract](docs/security-model.md#disk-static-asset-containment).
 
 ## Go runtime API
 

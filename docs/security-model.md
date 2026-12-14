@@ -20,7 +20,7 @@ The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with updates for [#1
 - The optional [ResponseCache](../cache.go) applies request privacy before its key callback. FreshVM and BypassCache skip lookup, sharing, storage and revalidation. Streaming skips the cache. Only stored responses can reach waiting callers. Other waiters render independently.
 - [Fetch](../fetch/transport.go) requires an explicit method and route grant plus a handler for in-process dispatch. The host selects which headers the handler receives and runs its normal authorization middleware. The internal marker lets adapters stop recursive renders. JS-supplied Cookie and Authorization are rejected by default on in-process calls.
 - Outbound Fetch requires an explicit destination grant and is subject to `DisableOutboundFetch`. PBSSR rechecks each followed redirect and discards selected headers and context values on origin changes. The [built-in transport](../fetch/outbound.go) ignores ambient proxies and transport hooks and connects only to eligible resolved addresses. A custom transport is trusted and owns the connection-level checks.
-- PBSSR checks the [manifest](../manifest.go) version and path syntax. Site can limit the files it serves with `fs.Sub`. The HTTP and PocketBase adapters share response header validation, host header precedence and framing rules. The [document helpers](../js/server.ts) escape IDs and serialize bootstrap JSON separately from raw HTML.
+- PBSSR checks the [manifest](../manifest.go) version and path syntax. Disk-backed Sites use [rooted static access](#disk-static-asset-containment). The HTTP and PocketBase adapters share response header validation, host header precedence and framing rules. The [document helpers](../js/server.ts) escape IDs and serialize bootstrap JSON separately from raw HTML.
 - [Renderer options](../context.go) set deadlines and limit concurrent renders, Fetch calls and individual body sizes. You can disable some limits. The default [Node registry](../nodejs/nodejs.go) blocks file loading. If you supply a registry, you control its loaders. Native hooks and log callbacks run as trusted Go code.
 
 ## Proposed contract
@@ -179,12 +179,41 @@ Maintainers must review this contract before finalizing the runtime and security
 
 When a guarantee changes, update this contract, the linked tests, the results and the user docs together.
 
+## Disk static asset containment
+
 For disk-backed builds with an explicit split `clientDir`, static asset access is
 rooted at the resolved client directory, which must be a strict descendant of
 the resolved build directory. When the renderer reads its bundle from disk,
 the bundle path cannot resolve inside the client root. Symlinks in that
-directory cannot be used to serve files outside it, and construction rejects overlaps with the
-resolved private manifest and entry directories. The operator must control the
-provenance of build files and write access to the build tree, including during
-site construction and operation. Caller-supplied filesystems are trusted. Legacy
-flat builds do not receive this split-directory symlink containment.
+directory are subject to the client root boundary. Construction rejects overlaps
+with the resolved private manifest and entry directories.
+
+Flat disk builds use the build directory as their static root. The asset policy
+covers the top-level `server` and `.vite` paths, the PBSSR descriptor, the default
+and manifest bundle entries, any configured disk bundle, and conventional
+`<bundle>.map` sidecars. It checks path spelling without regard to case, and
+compares filesystem identity against the known private paths and directories.
+This covers hard links to known artifacts and files or directories reached by
+following an alias from a known private path. Site also records resolved bundle
+paths and their sidecars at construction. Recreate the Site after changing the
+manifest or retargeting private aliases.
+
+Flat asset paths must use regular files and real directories. The static view
+rejects symbolic links at any component, including public-to-public links,
+and filters directory listings through the same checks. The policy governs
+HTTP static reads and callers of `StaticFS()`. Template, shell and runtime
+bundle sources are trusted operator inputs. Caller-supplied filesystems are
+trusted as provided.
+
+Operators must control the provenance and write access of the whole build tree.
+Keep the tree stable during lookups and keep private artifacts out of public
+locations, including copies, untracked hard links and custom-named source maps.
+`os.Root` allows crossing filesystem mount points, including bind mounts.
+Operators control what is mounted under the static root. Close the Site to
+release its owned root. On platforms with directory-handle roots, renaming the
+build root keeps static reads tied to the original directory until Close.
+
+The [legacy static tests](../legacy_static_test.go) cover rooted reads, known
+artifact aliases, filtered directory iteration, root lifetime and absent builds.
+The [PocketBase Site tests](../pocketbase/site_test.go) exercise the same asset
+policy through the normal mounted catch-all.

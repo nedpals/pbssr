@@ -28,7 +28,7 @@ type SiteConfig struct {
 	// PublicDir is the directory containing the built client/server assets.
 	// Used when PublicFS is nil.
 	PublicDir string
-	// PublicFS optionally supplies an fs.FS (such as embed.FS) instead of reading from disk.
+	// PublicFS optionally supplies a trusted fs.FS (such as embed.FS) instead of reading from disk.
 	PublicFS fs.FS
 	// Dev enables development mode: reloads bundles/templates from disk on each request
 	// (when PublicFS is nil) and disables response caching.
@@ -255,6 +255,22 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		}
 	}
 
+	if cfg.PublicFS == nil && files != nil && clientDir == "" {
+		dir, err := filepath.Abs(cfg.PublicDir)
+		if err != nil {
+			return nil, fmt.Errorf("pbssr: public directory: %w", err)
+		}
+		staticRoot, err = os.OpenRoot(dir)
+		if err != nil {
+			if !cfg.AllowMissingBuild || !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("pbssr: public directory: %w", err)
+			}
+			staticFS = nil
+		} else {
+			staticFS = newLegacyStaticFS(staticRoot, manifest, rcfg)
+		}
+	}
+
 	renderer := New(rcfg)
 	if cfg.Warmup > 0 && !cfg.Dev {
 		warmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -318,7 +334,7 @@ func (s *Site) StaticFS() fs.FS {
 	return s.staticFS
 }
 
-// Close cancels cached work and closes the underlying Renderer.
+// Close cancels cached work and closes the underlying Renderer and any owned static root.
 func (s *Site) Close() error {
 	s.closeOnce.Do(func() {
 		if s.cache != nil {
@@ -539,6 +555,9 @@ func (s *Site) SitePath(req *http.Request) (string, bool) {
 // IsPrivatePath reports whether a cleaned URL path targets private server/build artifacts or API routes.
 func (s *Site) IsPrivatePath(cleanPath string) bool {
 	relative := strings.TrimPrefix(cleanPath, "/")
+	if legacy, ok := s.staticFS.(*legacyStaticFS); ok && legacy.privatePath(relative) {
+		return true
+	}
 	first, _, _ := strings.Cut(relative, "/")
 	return strings.EqualFold(first, "server") || first == "api" || first == "_" || first == ".vite" ||
 		(s.privateBundle != "" && (relative == s.privateBundle || relative == s.privateBundle+".map"))
@@ -573,7 +592,11 @@ func (s *Site) ResolveRequest(req *http.Request) SiteRoute {
 	route := SiteRoute{Path: clean, Status: http.StatusOK}
 	relative := strings.TrimPrefix(clean, "/")
 	if s.staticFS != nil && relative != "" && fs.ValidPath(relative) {
-		if info, err := fs.Stat(s.staticFS, relative); err == nil && !info.IsDir() {
+		info, err := fs.Stat(s.staticFS, relative)
+		if errors.Is(err, errLegacyStaticDenied) {
+			return SiteRoute{Status: http.StatusNotFound}
+		}
+		if err == nil && !info.IsDir() {
 			if req.Method != http.MethodGet && req.Method != http.MethodHead {
 				route.Status = http.StatusMethodNotAllowed
 				return route

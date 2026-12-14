@@ -220,6 +220,56 @@ func TestSiteProtectsCustomBundleAndPartialBuild(t *testing.T) {
 	}
 }
 
+func TestSiteLegacyStaticContainmentAtMount(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	dir := writeSite(t)
+	if err := os.Symlink("../server/entry-server.cjs", filepath.Join(dir, "assets", "alias.js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("assets", filepath.Join(dir, "alias-dir")); err != nil {
+		t.Fatal(err)
+	}
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		MountPath: "/console", PublicDir: dir,
+		Page: func(re *core.RequestEvent, _ *pbadapter.Site) error {
+			return re.String(http.StatusOK, "frontend page")
+		},
+	})
+	mux := buildTestMux(t, app)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html")
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	if w := get("/console/assets/app.js"); w.Code != http.StatusOK || w.Body.String() != "console.log('client');" ||
+		!strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("public asset: %d %q, headers %v", w.Code, w.Body.String(), w.Header())
+	}
+	if w := get("/console/index.html"); w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("public index: %d %q, headers %v", w.Code, w.Body.String(), w.Header())
+	}
+	if w := get("/console/articles"); w.Code != http.StatusOK || w.Body.String() != "frontend page" {
+		t.Fatalf("frontend page: %d %q", w.Code, w.Body.String())
+	}
+	if err := os.Remove(filepath.Join(dir, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("server/entry-server.cjs", filepath.Join(dir, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/console/index.html", "/console/assets/alias.js", "/console/alias-dir/app.js", "/console/server/entry-server.cjs"} {
+		if w := get(path); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, w.Code)
+		}
+	}
+}
+
 func TestSiteUsesBuildDescriptorWithoutDuplicatingBuildPaths(t *testing.T) {
 	app, err := tests.NewTestApp()
 	if err != nil {
