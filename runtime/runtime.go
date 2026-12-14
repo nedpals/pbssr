@@ -1,12 +1,14 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"reflect"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -124,7 +126,7 @@ type RunOptions struct {
 	Timeout time.Duration
 }
 
-// CallOptions configures a single Runtime.CallWithOptions invocation.
+// CallOptions configures a single Call, Invoke, or CallBytes invocation.
 type CallOptions struct {
 	FreshVM bool
 	Timeout time.Duration
@@ -830,10 +832,56 @@ func (r *Runtime) Call(ctx context.Context, method string, args ...any) (json.Ra
 // CallWithOptions invokes a JS function on the bundle's entry object with custom CallOptions.
 func (r *Runtime) CallWithOptions(ctx context.Context, opts CallOptions, method string, args ...any) (json.RawMessage, error) {
 	var out json.RawMessage
-	err := r.Run(ctx, RunOptions{
-		FreshVM: opts.FreshVM,
-		Timeout: opts.Timeout,
-	}, func(_ context.Context, v *VM) error {
+	err := r.call(ctx, opts, method, args, func(vm *goja.Runtime, val goja.Value) error {
+		var err error
+		out, err = StringifyJSON(vm, val)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Invoke calls an entry function for its side effects. It awaits the result
+// and reports failures without serializing the return value.
+func (r *Runtime) Invoke(ctx context.Context, method string, args ...any) error {
+	return r.InvokeWithOptions(ctx, CallOptions{}, method, args...)
+}
+
+// InvokeWithOptions is Invoke with per-call VM and timeout options.
+func (r *Runtime) InvokeWithOptions(ctx context.Context, opts CallOptions, method string, args ...any) error {
+	return r.call(ctx, opts, method, args, nil)
+}
+
+// CallBytes awaits an entry function and returns a Go-owned copy of its
+// ArrayBuffer or the visible bytes of its typed array or DataView.
+// Arguments use the same JSON conversion as Call.
+func (r *Runtime) CallBytes(ctx context.Context, method string, args ...any) ([]byte, error) {
+	return r.CallBytesWithOptions(ctx, CallOptions{}, method, args...)
+}
+
+// CallBytesWithOptions is CallBytes with per-call VM and timeout options.
+func (r *Runtime) CallBytesWithOptions(ctx context.Context, opts CallOptions, method string, args ...any) ([]byte, error) {
+	var out []byte
+	err := r.call(ctx, opts, method, args, func(vm *goja.Runtime, val goja.Value) error {
+		raw, err := borrowBytes(vm, val, false)
+		if err != nil {
+			return fmt.Errorf("pbssr: decode %q result: %w", method, err)
+		}
+		out = make([]byte, len(raw))
+		copy(out, raw)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Consume the settled result while this run still owns the VM.
+func (r *Runtime) call(ctx context.Context, opts CallOptions, method string, args []any, consume func(*goja.Runtime, goja.Value) error) error {
+	return r.Run(ctx, RunOptions(opts), func(_ context.Context, v *VM) error {
 		gojaVM := v.Goja()
 		jsArgs := make([]goja.Value, len(args))
 		for i, arg := range args {
@@ -857,20 +905,11 @@ func (r *Runtime) CallWithOptions(ctx context.Context, opts CallOptions, method 
 			return fmt.Errorf("pbssr: entry %q failed: %w", method, err)
 		}
 		val, err = v.Await(val)
-		if err != nil {
+		if err != nil || consume == nil {
 			return err
 		}
-		encoded, err := StringifyJSON(gojaVM, val)
-		if err != nil {
-			return err
-		}
-		out = encoded
-		return nil
+		return consume(gojaVM, val)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func resolveEntryCallable(entry *goja.Object, method string) (goja.Callable, goja.Value, error) {
@@ -902,7 +941,9 @@ func resolveEntryCallable(entry *goja.Object, method string) (goja.Callable, goj
 	return nil, nil, fmt.Errorf("pbssr: entry %q is not a function", method)
 }
 
-// Call invokes a JS function on the bundle's entry object and JSON-unmarshals the result into Out.
+// Call awaits an entry function and JSON-decodes its result into Out.
+// A missing JSON result (including undefined) is an error. Top-level null
+// requires a nil-capable Out. Use Runtime.Call to inspect the raw JSON.
 func Call[Out any](r *Runtime, ctx context.Context, method string, args ...any) (Out, error) {
 	return CallWithOptions[Out](r, ctx, CallOptions{}, method, args...)
 }
@@ -915,8 +956,18 @@ func CallWithOptions[Out any](r *Runtime, ctx context.Context, opts CallOptions,
 	if err != nil {
 		return zero, err
 	}
-	if len(raw) == 0 {
-		return zero, nil
+	if raw == nil {
+		return zero, fmt.Errorf("pbssr: decode %q result: undefined or no JSON representation", method)
+	}
+	if bytes.Equal(bytes.Trim(raw, " \t\r\n"), []byte("null")) {
+		// encoding/json silently accepts null even for scalars and structs.
+		typ := reflect.TypeFor[Out]()
+		switch typ.Kind() {
+		case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+			return zero, nil
+		default:
+			return zero, fmt.Errorf("pbssr: decode %q result: cannot decode null into %s", method, typ)
+		}
 	}
 	var out Out
 	if err := json.Unmarshal(raw, &out); err != nil {

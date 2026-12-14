@@ -83,7 +83,7 @@ defer rt.Close()
 
 `Bundle.Name()` identifies the generated source in diagnostics. A source map can replace generated locations with original ones. The name stays stable as the source changes. `runtime.New` does no bundle I/O or compilation. By default, the runtime keeps the first revision that successfully initializes a VM. A failed first attempt allows a later retry.
 
-For a startup check, call `rt.Validate(ctx)`. Each check initializes a fresh VM, runs modules and `OnInitVM`, evaluates the bundle and resolves `GlobalName` (default `__PB_SSR__`). The global must exist and be neither null nor undefined. Validation applies `RenderTimeout` and disposes the VM without invoking exports, running render hooks or filling the pool. Use `Warmup(ctx, n)` to prepare idle VMs. Both operations can publish a new revision. Only `Call` checks the requested callable. A missing method or a failed render leaves the validated revision in place.
+For a startup check, call `rt.Validate(ctx)`. Each check initializes a fresh VM, runs modules and `OnInitVM`, evaluates the bundle and resolves `GlobalName` (default `__PB_SSR__`). The global must exist and be neither null nor undefined. Validation applies `RenderTimeout` and disposes the VM without invoking exports, running render hooks or filling the pool. Use `Warmup(ctx, n)` to prepare idle VMs. Both operations can publish a new revision. The runtime checks the requested callable at invocation. A missing method or a failed render leaves the validated revision in place.
 
 Use `BundleFile(path).WithDevReload()` or `BundleFS(files, path).WithDevReload()` to compare entry bytes on each run, validation or warmup. Timestamp-only and external-map-only changes keep the current revision. Replace complete files on disk and synchronize mutable filesystems with readers.
 
@@ -94,6 +94,29 @@ A failed read, compilation or VM initialization returns an error and leaves the 
 Use `rt.CheckedRevision(ctx)` to check the configured source first. A cold or changed bundle requires a fresh validation VM. An unchanged source skips VM initialization. Concurrent checks serialize within a runtime, so avoid calling this method recursively from validation hooks. On failure it returns zero and an error. Like `Revision`, a successful check cannot pin a later run.
 
 An explicit `runtime.Config.Bundle` takes precedence over all legacy source fields, including `FixedBundle`. With a zero `Bundle`, legacy selection still uses non-empty `BundleBytes` first, then `BundleFS` if supplied, otherwise disk. `BundlePath` takes precedence over the path derived from `BuildDir`. Legacy disk and FS reload still checks modification time and size unless `FixedBundle` is set.
+
+### Calling JavaScript from Go
+
+Choose the call by what Go needs back. All four forms JSON-encode arguments, invoke the entry function once and await its returned Promise or thenable. An empty method name selects the default function.
+
+| Call | Result |
+| --- | --- |
+| `runtime.Call[int](rt, ctx, "add", 2, 3)` | Decodes JSON into the requested Go type. Zero is a valid result. |
+| `rt.Call(ctx, "lookup", id)` | Returns `json.RawMessage`. JavaScript `undefined` gives a nil slice and `null` gives the four bytes `null`. |
+| `rt.Invoke(ctx, "notify", event)` | Returns only an error. Skips result serialization, even for cyclic objects. |
+| `rt.CallBytes(ctx, "thumbnail", id)` | Returns a Go-owned `[]byte` copied before the VM can be reused. |
+
+Direct calls reuse VMs by default. For sensitive or unclassified data, set `opts := runtime.CallOptions{FreshVM: true}`. Pass it immediately after `ctx` to `runtime.CallWithOptions[T]`, `rt.CallWithOptions`, `rt.InvokeWithOptions` or `rt.CallBytesWithOptions`. Set `Timeout` to override the runtime deadline. A fresh VM separates JavaScript state only. Go services remain shared.
+
+**Typed results.** A missing JSON result, including `undefined`, is an error even for pointers. Top-level JSON `null` returns nil for a nil-capable type such as `*int`, a slice, a map or an interface. It fails for an `int`, struct or array. Other results follow Go's `encoding/json` rules, including nested nulls and missing fields. A decode failure returns the zero value and an error. Use `Invoke` for functions that return nothing.
+
+**JSON limits.** JavaScript numbers can lose integer precision outside ±(2⁵³ − 1). Send large IDs and exact decimals as strings in both directions. Go decodes numbers into `float64` for `any`. A Go `[]byte` argument becomes a base64 string. Unsupported Go arguments such as functions and non-finite floats fail before invocation.
+
+On return, `JSON.stringify` can run getters and `toJSON`. Functions, symbols and `undefined` yield no JSON at the top level, disappear from objects and become `null` in arrays. Non-finite numbers become `null`. Cycles and unconverted BigInts can throw. Raw calls retain the same JSON limitations.
+
+**Side effects.** Return a Promise for any work the call must wait for. A rejection, timeout or result conversion failure can occur after the function has changed external state. Check whether retrying is safe.
+
+**Binary results.** Return an `ArrayBuffer`, typed array (including Node Buffer) or `DataView`. For a view, only its visible byte range is copied, with no element conversion. Empty views succeed. Plain arrays, strings and lookalike objects fail. The low-level `runtime.ExtractBytes` helper instead borrows writable VM memory and also accepts legacy descriptors with an ArrayBuffer and valid numeric `byteOffset` and `byteLength`. Check the length and copy any bytes you need to retain before leaving the VM callback.
 
 ### JavaScript errors
 

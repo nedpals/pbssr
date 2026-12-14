@@ -370,28 +370,89 @@ func (v *VM) CallEntry(entry *goja.Object, name string, args ...goja.Value) (goj
 	return v.Await(val)
 }
 
-// ExtractBytes extracts raw bytes from a Goja ArrayBuffer or TypedArray view.
+// ExtractBytes borrows the visible bytes of an ArrayBuffer, typed array or
+// DataView. Writes affect the backing buffer. Use only on the owning goroutine
+// during the current VM callback and copy before retaining the bytes.
+// Legacy inputs with buffer, byteOffset and byteLength are also accepted.
 func ExtractBytes(vm *goja.Runtime, val goja.Value) ([]byte, error) {
-	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
-		return nil, fmt.Errorf("expected ArrayBuffer or TypedArray")
-	}
-	if ab, ok := val.Export().(goja.ArrayBuffer); ok {
-		return ab.Bytes(), nil
-	}
-	obj := val.ToObject(vm)
-	bufVal := obj.Get("buffer")
-	if bufVal != nil && !goja.IsUndefined(bufVal) {
-		if ab, ok := bufVal.Export().(goja.ArrayBuffer); ok {
-			offset := int(obj.Get("byteOffset").ToInteger())
-			length := int(obj.Get("byteLength").ToInteger())
-			raw := ab.Bytes()
-			if offset >= 0 && length >= 0 && offset+length <= len(raw) {
-				return raw[offset : offset+length], nil
-			}
-		}
-	}
-	return nil, fmt.Errorf("expected ArrayBuffer or TypedArray")
+	return borrowBytes(vm, val, true)
 }
+
+func borrowBytes(vm *goja.Runtime, val goja.Value, allowDescriptor bool) ([]byte, error) {
+	obj, ok := val.(*goja.Object)
+	if !ok {
+		return nil, errExpectedBytes
+	}
+	if obj.ExportType() == reflect.TypeFor[goja.ArrayBuffer]() {
+		ab := obj.Export().(goja.ArrayBuffer)
+		if ab.Detached() {
+			return nil, errExpectedBytes
+		}
+		b := ab.Bytes()
+		return b[:len(b):len(b)], nil
+	}
+
+	var raw []byte
+	var err error
+	// Property access on malformed inputs can throw.
+	if ex := vm.Try(func() {
+		raw, err = viewBytes(vm, obj, allowDescriptor)
+	}); ex != nil {
+		return nil, jsException(vm, ex)
+	}
+	if err != nil {
+		return nil, jsException(vm, err)
+	}
+	return raw[:len(raw):len(raw)], nil
+}
+
+func viewBytes(vm *goja.Runtime, obj *goja.Object, allowDescriptor bool) ([]byte, error) {
+	ctor, ok := vm.Get("ArrayBuffer").(*goja.Object)
+	if !ok {
+		return nil, errExpectedBytes
+	}
+	isView, ok := goja.AssertFunction(ctor.Get("isView"))
+	if !ok {
+		return nil, errExpectedBytes
+	}
+	view, err := isView(ctor, obj)
+	if err != nil {
+		return nil, err
+	}
+	if !view.ToBoolean() && !allowDescriptor {
+		return nil, errExpectedBytes
+	}
+	buf := obj.Get("buffer")
+	if buf == nil || buf.ExportType() != reflect.TypeFor[goja.ArrayBuffer]() {
+		return nil, errExpectedBytes
+	}
+	ab := buf.Export().(goja.ArrayBuffer)
+	if view.ToBoolean() {
+		if ab.Detached() {
+			return nil, errExpectedBytes
+		}
+		// Goja uses internal bounds and element size even if own properties
+		// shadow byteOffset or byteLength. ExportTo also accepts plain arrays,
+		// so check ArrayBuffer.isView first.
+		var raw []byte
+		err := vm.ExportTo(obj, &raw)
+		return raw, err
+	}
+
+	offset, length := obj.Get("byteOffset"), obj.Get("byteLength")
+	if !goja.IsNumber(offset) || !goja.IsNumber(length) || ab.Detached() {
+		return nil, errExpectedBytes
+	}
+	i, n := int(offset.ToInteger()), int(length.ToInteger())
+	b := ab.Bytes()
+	if i < 0 || n < 0 || i > len(b) || n > len(b)-i ||
+		float64(i) != offset.ToFloat() || float64(n) != length.ToFloat() {
+		return nil, errExpectedBytes
+	}
+	return b[i : i+n], nil
+}
+
+var errExpectedBytes = errors.New("expected ArrayBuffer, typed array or DataView")
 
 // ParseJSON marshals a Go value to JSON and parses it into a Goja value via JSON.parse.
 func ParseJSON(vm *goja.Runtime, value any) (goja.Value, error) {
