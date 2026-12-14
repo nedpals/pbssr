@@ -127,12 +127,8 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	if pbssr.IsSubrequest(re.Request) {
 		return router.NewNotFoundError("", nil)
 	}
-	if opts.Origin == "" {
-		if s.origin != "" {
-			opts.Origin = s.origin
-		} else {
-			opts.Origin = resolveAppOrigin(re.App)
-		}
+	if opts.Origin == "" && s.origin == "" {
+		opts.Origin = resolveAppOrigin(re.App)
 	}
 
 	opts.Sensitive = opts.Sensitive || re.Auth != nil
@@ -174,6 +170,9 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error) (bool, error) {
 	s.reportPageError(re, err)
 	if re.Written() {
 		return true, nil
+	}
+	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
+		return false, nil
 	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
@@ -227,17 +226,12 @@ func resolveAppOrigin(app core.App) string {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return ""
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		// Keep invalid host configuration visible to the renderer's origin validation.
+		return raw
 	}
 	return u.Scheme + "://" + u.Host
-}
-
-func resolveOrigin(configured string, app core.App) string {
-	if configured != "" {
-		return configured
-	}
-	return resolveAppOrigin(app)
 }
 
 // RegisterSite installs static/document routing and owns shutdown and cache invalidation.
@@ -305,9 +299,12 @@ func RegisterSite(app core.App, config SiteConfig) {
 			rcfg.BuildDir = ""
 		}
 
-		origin := resolveOrigin(config.Origin, app)
+		origin := config.Origin
 		if origin == "" {
 			origin = config.Handler.Origin
+		}
+		if origin == "" {
+			origin = resolveAppOrigin(app)
 		}
 
 		coreSite, err := pbssr.NewSite(pbssr.SiteConfig{
@@ -407,7 +404,7 @@ func bindSiteCatchAll(routes *router.RouterGroup[*core.RequestEvent], site *Site
 
 func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.RequestEvent) error {
 	return func(re *core.RequestEvent) error {
-		fetchOpts := pbssr.FetchOptions{Origin: site.origin}
+		var fetchOpts pbssr.FetchOptions
 		if opts.Options != nil {
 			var err error
 			fetchOpts, err = opts.Options(re)
@@ -422,9 +419,6 @@ func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.Request
 					return nil
 				}
 				return handleRenderError(re, err, nil)
-			}
-			if fetchOpts.Origin == "" {
-				fetchOpts.Origin = site.origin
 			}
 		}
 		return site.ServePage(re, fetchOpts)

@@ -16,8 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/nedpals/playground/pbssr/fetch"
 )
 
 const (
@@ -55,7 +53,8 @@ type CacheConfig struct {
 	// Single responses larger than MaxBytes/4 are served without caching.
 	MaxBytes int64
 	// KeyFunc can reject a request or add a variant to the mandatory key.
-	// Empty keys bypass the cache. Treat callback inputs as read-only.
+	// Empty keys bypass the cache. opts.Origin is resolved and normalized.
+	// Treat callback inputs as read-only.
 	KeyFunc func(req *http.Request, opts FetchOptions) (key string, cacheable bool)
 	// StatusCodes restricts sharing and storage to a subset of 200, 301 and 308.
 	// Nil allows all three. An empty slice disables sharing and storage.
@@ -80,22 +79,24 @@ type CacheStats struct {
 
 // DefaultCacheKey returns the mandatory key within one renderer/site cache.
 // The host owns the classification and partition of public application data.
+// It uses opts.Origin or the local default. Use ResponseCache.Key to apply
+// the renderer's trusted proxy policy.
 func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
-	return requestCacheKey(req, opts, EvaluateRequestPrivacy(req, opts))
+	resolved, err := resolveFetchOptions(req, opts, nil)
+	if err != nil {
+		return "", false
+	}
+	return requestCacheKey(req, resolved, EvaluateRequestPrivacy(req, opts))
 }
 
-func requestCacheKey(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (string, bool) {
+func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool) {
 	if !decision.SharedCacheEligible || req.URL.Opaque != "" {
 		return "", false
 	}
 	if len(opts.RequestHeaders) > 0 || len(opts.SubrequestHeaders) > 0 {
 		return "", false
 	}
-	origin, err := fetch.ParseOrigin(opts.Origin)
-	if err != nil {
-		return "", false
-	}
-	authority := origin.Scheme + "://" + origin.Host
+	authority := opts.Origin
 	// Preserve the default-origin invalidation prefix.
 	if authority == "http://127.0.0.1" {
 		authority = ""
@@ -298,15 +299,23 @@ func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
 // Key returns the complete key for Invalidate, including the custom variant.
 // Use prepared options for Site pages.
 func (c *ResponseCache) Key(req *http.Request, opts FetchOptions) (string, bool) {
-	return c.key(req, opts, EvaluateRequestPrivacy(req, opts))
+	var proxy *TrustedProxyPolicy
+	if c.renderer != nil {
+		proxy = c.renderer.cfg.TrustedProxy
+	}
+	resolved, err := resolveFetchOptions(req, opts, proxy)
+	if err != nil {
+		return "", false
+	}
+	return c.key(req, resolved, EvaluateRequestPrivacy(req, opts))
 }
 
-func (c *ResponseCache) key(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (string, bool) {
+func (c *ResponseCache) key(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool) {
 	key, ok := requestCacheKey(req, opts, decision)
 	if !ok || c.cfg.KeyFunc == nil {
 		return key, ok
 	}
-	variant, ok := c.cfg.KeyFunc(req.Clone(req.Context()), opts)
+	variant, ok := c.cfg.KeyFunc(req.Clone(req.Context()), opts.FetchOptions)
 	if !ok || variant == "" {
 		return "", false
 	}
@@ -325,17 +334,28 @@ func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*
 	return c.fetchWithStatus(req, opts, EvaluateRequestPrivacy(req, opts))
 }
 
-func (c *ResponseCache) fetchWithStatus(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
+func (c *ResponseCache) fetchWithStatus(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
 	if c.closed.Load() {
 		return nil, "", ErrClosed
 	}
 	if c.renderer == nil {
 		return nil, "", errors.New("pbssr: response cache has nil renderer")
 	}
+	opts, err := resolveFetchOptions(req, options, c.renderer.cfg.TrustedProxy)
+	if err != nil {
+		return nil, "", err
+	}
+	return c.fetchResolvedWithStatus(req, opts, decision)
+}
+
+func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
+	if c.closed.Load() {
+		return nil, "", ErrClosed
+	}
 	key, cacheable := c.key(req, opts, decision)
 	if !cacheable {
 		c.bypasses.Add(1)
-		res, err := c.renderer.fetch(req, opts, decision)
+		res, err := c.renderer.fetchResolved(req, opts, decision)
 		return res, CacheBypass, err
 	}
 
@@ -435,7 +455,7 @@ func cacheRequest(req *http.Request, ctx context.Context) *http.Request {
 	return (&http.Request{Method: req.Method, URL: &u}).WithContext(ctx)
 }
 
-func (c *ResponseCache) renderIndependent(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
+func (c *ResponseCache) renderIndependent(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
 	c.mu.Lock()
 	if c.closed.Load() {
 		c.mu.Unlock()
@@ -450,7 +470,7 @@ func (c *ResponseCache) renderIndependent(req *http.Request, opts FetchOptions, 
 	defer stop()
 	c.bypasses.Add(1)
 	decision.FreshVM = true
-	res, err := c.renderer.fetch(cacheRequest(req, ctx), opts, decision)
+	res, err := c.renderer.fetchResolved(cacheRequest(req, ctx), opts, decision)
 	if res != nil {
 		res.Request = req
 	}
@@ -469,7 +489,7 @@ func readAndCloseBody(res *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-func (c *ResponseCache) startLocked(key string, req *http.Request, opts FetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) *inflightCall {
+func (c *ResponseCache) startLocked(key string, req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) *inflightCall {
 	call := &inflightCall{done: make(chan struct{})}
 	work[key] = call
 	c.active++
@@ -478,7 +498,7 @@ func (c *ResponseCache) startLocked(key string, req *http.Request, opts FetchOpt
 	return call
 }
 
-func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request, opts FetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) {
+func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) {
 	defer c.bgWg.Done()
 	defer close(call.done)
 	approved := false
@@ -488,7 +508,7 @@ func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request
 		}
 		c.finish(key, call, work, approved)
 	}()
-	res, err := c.renderer.fetch(req, opts, decision)
+	res, err := c.renderer.fetchResolved(req, opts, decision)
 	if err != nil {
 		call.err = err
 		return

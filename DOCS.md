@@ -230,6 +230,55 @@ Treat `Config.Transport` as trusted Go code. PBSSR still checks permission befor
 
 Permissions and redirect behavior are exercised through Goja with fake handlers and transports. The transport tests use simulated DNS answers and verify direct dialing, special-use filtering, and isolation from ambient proxy, dial and TLS settings. Renderer and PocketBase tests cover recursion and the configured origin.
 
+### Canonical origin and trusted proxies
+
+Set `FetchOptions.Origin` from host configuration when the application has a
+canonical URL. A per-request host option takes precedence over the Handler or
+Site origin. PocketBase Site uses its own origin, then `Handler.Origin`, then
+the scheme and authority of PocketBase's Application URL. A path in the
+Application URL is allowed. User information, queries and fragments are
+rejected. Place App and WebDavao supply their existing canonical origins
+through these options.
+
+PBSSR validates and normalizes the selected origin before rendering or cache
+lookup. It uses that same origin for the JS request URL, `location`, relative
+Fetch targets and the mandatory cache key. Origins must be HTTP(S) with an
+unambiguous authority and an optional trailing slash. The local default is
+`http://127.0.0.1`. Incoming `Host`, the request URL's authority, TLS and
+forwarding headers have no effect by default.
+
+Use `Config.TrustedProxy` when a directly connected proxy must select among
+several approved origins and the host hasn't supplied a canonical origin.
+For a Site, set the policy on its `Renderer` config. For PocketBase Site,
+the Application URL also takes precedence over the policy when it is set.
+
+```go
+proxy, err := pbssr.NewTrustedProxyPolicy(
+    []netip.Addr{netip.MustParseAddr("192.0.2.10")},
+    []string{"https://www.example.com", "https://docs.example.com"},
+)
+if err != nil {
+    return err
+}
+renderer := pbssr.New(pbssr.Config{TrustedProxy: proxy})
+```
+
+- Keep `Request.RemoteAddr` set to the actual socket peer. The policy matches
+  exact IPs, with IPv4-mapped peers treated as IPv4. A request from an unlisted
+  peer uses the local default when there is no configured origin.
+- The trusted edge must overwrite `X-Forwarded-Host` and `X-Forwarded-Proto`
+  with one authority and one HTTP(S) scheme based on its own validated routing.
+  It must remove `Forwarded` and `X-Forwarded-Port`. Put a non-default port in
+  `X-Forwarded-Host`. PBSSR ignores client-IP metadata such as `X-Forwarded-For`
+  and accepts only a single origin assertion from the direct peer.
+- Missing, repeated, conflicting, malformed or unapproved origin metadata from
+  a trusted peer returns `ErrInvalidProxyOrigin` before cache lookup or SSR.
+  The net/http and PocketBase route adapters return HTTP 400 with
+  `Cache-Control: private, no-store` and skip fallback.
+- The proxy policy selects an origin. `AllowFetch` still controls dispatch,
+  the host handler still authorizes each subrequest, and
+  `SubrequestHeaders` still controls which host credentials are forwarded.
+
 ### Fetch budgets
 
 The five Fetch limits in the [defaults table](#renderer-defaults) are provisional. Both `fetch.Config` and renderer `Config` use zero for the default and negative values to disable an individual Fetch limit. The host should also set HTTP read and write deadlines. These limits bound I/O and work. They cannot enforce a hard heap quota.
@@ -381,7 +430,7 @@ res, status, err := cache.FetchWithStatus(req, opts) // HIT, STALE, MISS, COALES
 Each Site owns a separate cache. Use a separate cache per renderer and site when composing handlers yourself.
 
 1. PBSSR checks request privacy and host response headers before lookup. Only buffered public GET and HEAD requests qualify. Explicit `RequestHeaders`, `SubrequestHeaders`, a per-request handler, `FreshVM` or `BypassCache` skip the cache. Classify public context separately and choose a partition that distinguishes every public data variant.
-2. The key includes method, normalized configured origin, path and query, partition and all Accept-Encoding values. `KeyFunc` can add a variant or veto caching by returning false or an empty key. Treat callback inputs as read-only. Use `cache.Key(req, opts)` with prepared options for exact invalidation. URL prefix invalidation covers encoding and custom variants.
+2. The key includes method, resolved canonical origin, path and query, partition and all Accept-Encoding values. `KeyFunc` receives the normalized origin in `opts.Origin` and can add a variant or veto caching by returning false or an empty key. Treat callback inputs as read-only. Use `cache.Key(req, opts)` with prepared options for exact invalidation. It uses the renderer's proxy policy. The standalone `DefaultCacheKey` uses the supplied origin or the local default. URL prefix invalidation covers encoding and custom variants.
 3. Only 200, 301 and 308 can be shared. Set `StatusCodes: []int{http.StatusOK}` to restrict this to 200. A nil slice keeps the defaults and an empty slice denies all statuses. PBSSR rejects cookies, restrictive or unknown cache directives, Pragma and unsupported Vary fields. Cookie and Authorization are always absent on eligible requests. Accept-Encoding is keyed.
 4. Responses larger than a quarter of `MaxBytes` skip storage. The optional `CacheableResponse` predicate can veto remaining candidates. Only a stored response reaches coalesced callers. Otherwise each waiter renders independently in a fresh VM and reports BYPASS. The initiating caller can still receive its own response.
 

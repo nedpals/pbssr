@@ -28,7 +28,8 @@ type FetchOptions struct {
 	// buffered call. PBSSR reads these for privacy policy. Writer-based paths
 	// also consider the headers on their ResponseWriter.
 	HostResponseHeaders http.Header
-	// Origin is the configured public origin. Empty uses the in-memory http://127.0.0.1 origin.
+	// Origin is the host-configured public origin and takes precedence over
+	// trusted proxy metadata. With neither source, PBSSR uses http://127.0.0.1.
 	Origin string
 	// Context is JSON data passed as the second argument to fetch.
 	Context any
@@ -92,16 +93,12 @@ func readBoundedRequestBody(req *http.Request, maxBytes int64) ([]byte, error) {
 	return body, nil
 }
 
-func (r *Renderer) prepareFetch(req *http.Request, options FetchOptions) (*url.URL, []byte, error) {
+func (r *Renderer) prepareFetch(req *http.Request, location url.URL) (*url.URL, []byte, error) {
 	if req == nil || req.URL == nil {
 		return nil, nil, errors.New("pbssr: fetch requires an HTTP request with a URL")
 	}
 	if !isSupportedDocumentMethod(req.Method) {
 		return nil, nil, fmt.Errorf("pbssr: unsupported document request method %q", req.Method)
-	}
-	location, err := fetch.ParseOrigin(options.Origin)
-	if err != nil {
-		return nil, nil, err
 	}
 	if req.URL.Path != "" {
 		location.Path, location.RawPath = req.URL.Path, req.URL.RawPath
@@ -112,7 +109,7 @@ func (r *Renderer) prepareFetch(req *http.Request, options FetchOptions) (*url.U
 	if err != nil {
 		return nil, nil, err
 	}
-	return location, reqBody, nil
+	return &location, reqBody, nil
 }
 
 // Fetch calls the bundle's fetch(Request, context) entry and returns a buffered
@@ -122,11 +119,20 @@ func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Respons
 }
 
 func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
-	location, reqBody, err := r.prepareFetch(req, options)
+	resolved, err := resolveFetchOptions(req, options, r.cfg.TrustedProxy)
+	if err != nil {
+		return nil, err
+	}
+	return r.fetchResolved(req, resolved, decision)
+}
+
+func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+	location, reqBody, err := r.prepareFetch(req, resolved.origin)
 	if err != nil {
 		return nil, err
 	}
 
+	options := resolved.FetchOptions
 	handler := options.Handler
 	if handler == nil {
 		handler = r.cfg.Handler
@@ -166,12 +172,22 @@ func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options 
 	if responseCommitted(w) {
 		return errResponseCommitted
 	}
+	resolved, err := resolveFetchOptions(req, options, r.cfg.TrustedProxy)
+	if err != nil {
+		decision.ApplyResponseHeaders(w.Header())
+		return err
+	}
+	return r.serveFetchResolved(w, req, resolved, decision)
+}
+
+func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) error {
 	decision.ApplyResponseHeaders(w.Header())
-	location, reqBody, err := r.prepareFetch(req, options)
+	location, reqBody, err := r.prepareFetch(req, resolved.origin)
 	if err != nil {
 		return err
 	}
 
+	options := resolved.FetchOptions
 	handler := options.Handler
 	if handler == nil {
 		handler = r.cfg.Handler

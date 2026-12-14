@@ -224,6 +224,10 @@ func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
 }
 
 func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.RequestEvent, error) error) error {
+	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
+		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
+		return router.NewBadRequestError("", nil)
+	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
 		return apiErr

@@ -374,15 +374,26 @@ func writeShell(w http.ResponseWriter, req *http.Request, status int, shell stri
 
 // Fetch executes an SSR fetch through the site's cache (if enabled) or renderer directly.
 func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, error) {
-	return s.fetch(req, opts, EvaluateRequestPrivacy(req, opts))
+	resolved, err := s.resolveFetchOptions(req, opts)
+	if err != nil {
+		return nil, err
+	}
+	return s.fetch(req, resolved, EvaluateRequestPrivacy(req, opts))
 }
 
-func (s *Site) fetch(req *http.Request, opts FetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+func (s *Site) resolveFetchOptions(req *http.Request, opts FetchOptions) (resolvedFetchOptions, error) {
+	if opts.Origin == "" {
+		opts.Origin = s.cfg.Origin
+	}
+	return resolveFetchOptions(req, opts, s.renderer.cfg.TrustedProxy)
+}
+
+func (s *Site) fetch(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
 	if s.cache != nil {
-		res, _, err := s.cache.fetchWithStatus(req, opts, decision)
+		res, _, err := s.cache.fetchResolvedWithStatus(req, opts, decision)
 		return res, err
 	}
-	return s.renderer.fetch(req, opts, decision)
+	return s.renderer.fetchResolved(req, opts, decision)
 }
 
 func (s *Site) isMethodAllowed(method string) bool {
@@ -450,6 +461,9 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error) 
 	if responseCommitted(w) {
 		return true
 	}
+	if errors.Is(err, ErrInvalidProxyOrigin) {
+		return false
+	}
 	if s.cfg.Fallback != nil {
 		s.cfg.Fallback(w, req, err)
 		return true
@@ -462,6 +476,10 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error) 
 }
 
 func writeSiteError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrInvalidProxyOrigin) {
+		writeProxyOriginError(w)
+		return
+	}
 	code := http.StatusInternalServerError
 	switch {
 	case errors.Is(err, ErrBusy), errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound), errors.Is(err, fs.ErrNotExist):
@@ -688,18 +706,22 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	}
 	decision := evaluateRequestPrivacy(req, opts, hostHeaders)
 	decision.ApplyResponseHeaders(hostHeaders)
-	opts, err = s.PreparePageOptions(req, opts)
+	resolved, err := s.resolveFetchOptions(req, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	resolved.FetchOptions, err = s.PreparePageOptions(req, resolved.FetchOptions)
 	if err != nil {
 		return nil, false, err
 	}
 
 	if s.cfg.Stream {
 		tracked := &responseTracker{ResponseWriter: w}
-		err := s.renderer.serveFetch(tracked, req, opts, decision)
+		err := s.renderer.serveFetchResolved(tracked, req, resolved, decision)
 		return nil, tracked.committed, err
 	}
 
-	res, err = s.fetch(req, opts, decision)
+	res, err = s.fetch(req, resolved, decision)
 	return res, false, err
 }
 

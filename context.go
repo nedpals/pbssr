@@ -53,6 +53,9 @@ type Config struct {
 	GlobalName string
 	// Handler handles same-origin HTTP requests issued via fetch() during SSR.
 	Handler http.Handler
+	// TrustedProxy allows a configured direct peer to select an allowed origin
+	// when the host hasn't supplied one. A nil policy ignores proxy headers.
+	TrustedProxy *TrustedProxyPolicy
 	// AllowFetch grants access to specific in-process routes and methods. The
 	// callback should treat the request as read-only. A nil policy denies dispatch.
 	AllowFetch func(*http.Request) bool

@@ -611,15 +611,7 @@ func TestSiteAllowMethods(t *testing.T) {
 	})
 }
 
-func TestSiteDefaultOriginFromAppURL(t *testing.T) {
-	app, err := tests.NewTestApp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Cleanup()
-
-	app.Settings().Meta.AppURL = "https://myplace.example.com/subpath"
-
+func TestSiteCanonicalOriginPrecedence(t *testing.T) {
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>shell</html>")},
 		"server/entry-server.cjs": {Data: []byte(`
@@ -633,13 +625,44 @@ globalThis.__PB_SSR__ = {
 `)},
 	}
 
-	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
-	mux := buildTestMux(t, app)
+	for _, tc := range []struct {
+		name, perRequest, site, handler, want string
+	}{
+		{name: "Application URL", want: "https://myplace.example.com"},
+		{name: "handler config", handler: "https://handler.example", want: "https://handler.example"},
+		{name: "site config", handler: "https://handler.example", site: "https://site.example", want: "https://site.example"},
+		{name: "request options", handler: "https://handler.example", site: "https://site.example", perRequest: "https://options.example", want: "https://options.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := tests.NewTestApp()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Cleanup()
+			app.Settings().Meta.AppURL = "https://myplace.example.com/subpath"
 
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
-	if w.Code != 200 || w.Body.String() != "origin=https://myplace.example.com" {
-		t.Fatalf("GET /: %d %s", w.Code, w.Body.String())
+			pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+				PublicFS: files,
+				Origin:   tc.site,
+				Handler: pbadapter.HandlerOptions{
+					Origin: tc.handler,
+					Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
+						return pbssr.FetchOptions{Origin: tc.perRequest}, nil
+					},
+				},
+			})
+			mux := buildTestMux(t, app)
+
+			req := httptest.NewRequest(http.MethodGet, "http://spoof.example/", nil)
+			req.Header.Set("Forwarded", "host=spoof.example;proto=https")
+			req.Header.Set("X-Forwarded-Host", "spoof.example")
+			req.Header.Set("X-Forwarded-Proto", "https")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != http.StatusOK || w.Body.String() != "origin="+tc.want {
+				t.Fatalf("GET /: %d %s, want origin=%s", w.Code, w.Body.String(), tc.want)
+			}
+		})
 	}
 }
 

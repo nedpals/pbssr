@@ -42,6 +42,10 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			if committed || responseCommitted(w) {
 				return
 			}
+			if errors.Is(err, ErrInvalidProxyOrigin) {
+				writeProxyOriginError(w)
+				return
+			}
 			if opts.Fallback != nil {
 				opts.Fallback(w, req, err)
 				return
@@ -105,6 +109,11 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			fail(err, true)
 		}
 	})
+}
+
+func writeProxyOriginError(w http.ResponseWriter) {
+	RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+	http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 }
 
 type responseTracker struct {

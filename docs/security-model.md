@@ -16,6 +16,7 @@ The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with updates for [#1
 
 - [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Email Render and Templates use fresh VMs and leave Fetch out by default. Direct runtime calls still reuse VMs by default.
 - Incoming credentials, credentials selected by the host for JS or subrequests, unclassified application context, PocketBase authentication, and restrictive host response headers force private rendering. Private responses use `Cache-Control: private, no-store`. `ContextIsPublic` classifies application context independently of `CachePartition`. Site can classify its own template metadata.
+- HTTP rendering resolves one [canonical origin](../DOCS.md#canonical-origin-and-trusted-proxies) before cache key selection or VM execution. Host configuration takes precedence. A host may explicitly allow a directly connected proxy to select among approved origins. Requests without either source use the in-memory loopback origin.
 - The optional [ResponseCache](../cache.go) applies request privacy before its key callback. FreshVM and BypassCache skip lookup, sharing, storage and revalidation. Streaming skips the cache. Only stored responses can reach waiting callers. Other waiters render independently.
 - [Fetch](../fetch/transport.go) requires an explicit method and route grant plus a handler for in-process dispatch. The host selects which headers the handler receives and runs its normal authorization middleware. The internal marker lets adapters stop recursive renders. JS-supplied Cookie and Authorization are rejected by default on in-process calls.
 - Outbound Fetch requires an explicit destination grant and is subject to `DisableOutboundFetch`. PBSSR rechecks each followed redirect and discards selected headers and context values on origin changes. The [built-in transport](../fetch/outbound.go) ignores ambient proxies and transport hooks and connects only to eligible resolved addresses. A custom transport is trusted and owns the connection-level checks.
@@ -44,14 +45,14 @@ Operators must also limit how much work the process accepts and how often client
 
 ### How PBSSR decides what a request can do
 
-1. Apply zero-value defaults in one place for the runtime, renderer, Site and email. Reject invalid policy or build files and ambiguous origins or paths. Get the canonical origin from host configuration or a configured chain of trusted proxies. Never use untrusted Host or forwarded headers to decide which services are internal or where credentials can go.
+1. Apply zero-value defaults in one place for the runtime, renderer, Site and email. Reject invalid policy or build files and ambiguous origins or paths. Use host configuration or an origin assertion from a directly connected proxy with an explicit peer and origin allowlist. Untrusted Host and forwarded headers cannot decide which services are internal or where credentials can go.
 2. Authorize the request and decide whether it's private before adding the template or checking the cache. Direct calls, buffered and streamed responses, Site, custom pages and PocketBase must all use the same policy. Given the request, options and host headers, callers must be able to inspect the decision, its reasons, the VM choice and whether the cache may be used.
 3. Deny access unless the host has granted the specific permission. Host callbacks may mark more requests private or further restrict access and sharing. They can't waive required checks. Treat uncertainty as private. Never serve a fallback shell for a denied request.
 4. Check each request and redirect, each cache refresh, and each decision to share or store a response. Check headers before sending them. Stop sharing if a new restriction appears. By then PBSSR may already have read the cache or used a pooled VM, so the host must flag any route that could return private data up front.
 
 ### When to reuse a VM or a response
 
-The HTTP request policy implements the first slice of [#124](https://github.com/nedpals/playground/issues/124). Canonical origin and trusted-proxy configuration remain #124 substeps. Raw runtime reuse and config consolidation remain separate work.
+The HTTP request policy implements [#124](https://github.com/nedpals/playground/issues/124). Raw runtime reuse and config consolidation remain separate work.
 
 Treat a request as private if any of these apply, even when the host chose Public or supplied a cache partition.
 
@@ -114,7 +115,7 @@ The cache checks the [runtime revision](../DOCS.md#standalone-runtime-bundle-sou
 
 [#126](https://github.com/nedpals/playground/issues/126) tests normalized targets and methods, default denial, redirect authorization and credential scoping, and address checks with a controlled resolver and dialer. The renderer verifies that its explicit origin takes precedence over client Host and forwarded headers, and the route adapters verify recursion guards. See the [Fetch tests](../fetch/authorization_test.go), [transport tests](../fetch/outbound_test.go), [renderer security tests](../security_test.go), and [usage docs](../DOCS.md#fetch-routing-outbound-transport-and-security).
 
-Trusted-proxy configuration and application request classification remain under [#124](https://github.com/nedpals/playground/issues/124). The optional `fetch.AllowRoutes` predicate validates method/path patterns and rejects ambiguous path metadata; query restrictions and handler authorization remain the host’s responsibility.
+The [origin tests](../origin_test.go) cover verified direct peers, spoofed authorities, malformed metadata, canonical precedence and cache keys. The [PocketBase origin tests](../pocketbase/origin_test.go) exercise the normal router authorization with and without host-selected credentials. The optional `fetch.AllowRoutes` predicate validates method/path patterns and rejects ambiguous path metadata. Query restrictions and handler authorization remain the host’s responsibility.
 
 ### Resource limits (#123, #127)
 
