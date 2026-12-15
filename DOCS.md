@@ -253,6 +253,15 @@ Import the optional `github.com/nedpals/playground/pbssr/runtime/runtimetest` pa
   - **Pooled VMs (`CallPooled`, `CallBytesPooled`, `InvokePooled`, `RunPooled`, `ScenarioCold`, `ScenarioWarm`, `ScenarioReused`, `ScenarioConcurrent`):** use only for audited pure/public workloads and for exercising `OnReset`, global/storage cleanup, warmup, recycling, and concurrent execution. Pass `runtimetest.AllScenarios()` to `runtimetest.RunScenarios` for pure workloads, or `[]runtimetest.Scenario{runtimetest.ScenarioFresh}` for sensitive workloads.
 - **Deterministic barriers & public lifecycle observation:** Use `runtimetest.Gate` and `runtimetest.RunConcurrent` instead of `time.Sleep`, and attach `runtimetest.WithObserver(cfg)` alongside `rt.Stats()` / `runtimetest.StatsDelta` to assert lifecycle events through public contracts. See [docs/extensions.md](docs/extensions.md#8-independent-real-vm-testing) for examples.
 
+### Consumer SSR and email test utilities (`pbssrtest` and `email/emailtest`)
+
+For consumer Go tests that execute real prebuilt SSR or email bundles through standard `testing` and `net/http/httptest` (without Node, a browser, a listening HTTP server, or mail delivery), import the optional `github.com/nedpals/playground/pbssr/pbssrtest` and `github.com/nedpals/playground/pbssr/email/emailtest` packages:
+
+- **`pbssrtest`:** constructs and validates real `*pbssr.Renderer`, `*pbssr.Site`, and `*pbssr.ResponseCache` instances with deterministic `tb.Cleanup` shutdown and intact production security defaults; provides HTML5-parsed `<title>`, `<meta>`, `<script type="application/json">` bootstrap, header/privacy helpers over ordinary `httptest.ResponseRecorder` / `*http.Response`, and explicit fresh/cold/warm/pooled/concurrent scenario checks (`RunRendererScenarios`).
+- **`email/emailtest`:** constructs and validates real `*email.Renderer` instances with deterministic `tb.Cleanup`, checks required template registration (`RequireTemplates`), renders typed (`Render[P]`) or untyped (`RenderByName`) `email.Message` values in fresh Goja VMs, and provides focused HTML/text part, link, and HTML-escaping assertions.
+
+Both packages are optional and never imported by production packages. Prefer plain `testing`/`httptest` whenever it is already concise; see [docs/testing.md](docs/testing.md) for build prerequisites, testing boundaries, and examples.
+
 ### Email sources
 
 Pass `email.Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(files, "server/entry-email.cjs")}}` for an explicit source. It wins over every legacy source and keeps its own reload setting. Email's non-empty `GlobalName` overrides `Runtime.GlobalName`, then defaults to `__PB_EMAIL__`.
