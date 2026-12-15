@@ -25,7 +25,7 @@ type legacyPrivatePath struct {
 	disk     string // configured path, including private artifacts outside root
 }
 
-func newLegacyStaticFS(root *os.Root, manifest *BuildManifest, renderer Config) *legacyStaticFS {
+func newLegacyStaticFS(root *os.Root, manifest *BuildManifest, diskBundle string) *legacyStaticFS {
 	static := &legacyStaticFS{root: root}
 	dir := root.Name()
 	resolvedDir, _ := filepath.EvalSymlinks(dir)
@@ -64,8 +64,8 @@ func newLegacyStaticFS(root *os.Root, manifest *BuildManifest, renderer Config) 
 	if manifest != nil {
 		addBundle(filepath.Join(dir, filepath.FromSlash(manifest.Entry)))
 	}
-	if renderer.BundleFS == nil && len(renderer.BundleBytes) == 0 && renderer.BundlePath != "" {
-		addBundle(renderer.BundlePath)
+	if diskBundle != "" {
+		addBundle(diskBundle)
 	}
 	return static
 }

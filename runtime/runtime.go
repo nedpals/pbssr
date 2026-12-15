@@ -144,7 +144,6 @@ type bundleState struct {
 // Runtime compiles a JS bundle lazily and pools initialized Goja VMs across runs.
 type Runtime struct {
 	cfg     Config
-	bundle  Bundle
 	checks  chan struct{}
 	slots   chan struct{}
 	workers chan struct{}
@@ -171,10 +170,13 @@ type Runtime struct {
 	state   *bundleState
 }
 
-// New creates a Runtime without reading or compiling its bundle.
-func New(cfg Config) *Runtime {
-	bundle := resolveBundle(cfg)
-	cfg.BundleBytes = nil
+// Normalized returns a copy with runtime defaults and the selected Bundle.
+// It snapshots legacy bytes and clears legacy source fields without doing I/O.
+func (cfg Config) Normalized() Config {
+	cfg.Bundle = resolveBundle(cfg)
+	cfg.BundleBytes, cfg.BundleFS = nil, nil
+	cfg.BuildDir, cfg.BundlePath, cfg.BundleName = "", "", ""
+	cfg.FixedBundle = false
 	if cfg.GlobalName == "" {
 		cfg.GlobalName = "__PB_SSR__"
 	}
@@ -184,7 +186,7 @@ func New(cfg Config) *Runtime {
 	if cfg.MaxConcurrent == 0 {
 		cfg.MaxConcurrent = max(2, min(8, goruntime.GOMAXPROCS(0)))
 	}
-	if cfg.PoolSize == 0 {
+	if cfg.PoolSize <= 0 {
 		if cfg.MaxConcurrent > 0 {
 			cfg.PoolSize = cfg.MaxConcurrent
 		} else {
@@ -206,12 +208,21 @@ func New(cfg Config) *Runtime {
 	if cfg.MaxIdleTime == 0 {
 		cfg.MaxIdleTime = defaultMaxIdleTime
 	}
+	if cfg.MaxTimerTicks <= 0 {
+		cfg.MaxTimerTicks = defaultMaxTimerTicks
+	}
+	return cfg
+}
+
+// New creates a Runtime without reading or compiling its bundle.
+func New(cfg Config) *Runtime {
+	cfg = cfg.Normalized()
 	if len(cfg.Modules) > 0 {
 		cfg.Modules = append([]Module(nil), cfg.Modules...)
 	}
 	abort, cancel := context.WithCancel(context.Background())
 	r := &Runtime{
-		cfg: cfg, bundle: bundle, closing: make(chan struct{}), drained: make(chan struct{}),
+		cfg: cfg, closing: make(chan struct{}), drained: make(chan struct{}),
 		abort: abort, cancelActive: cancel,
 		workers: make(chan struct{}, cfg.MaxAsyncWorkers),
 		checks:  make(chan struct{}, 1),
@@ -220,16 +231,6 @@ func New(cfg Config) *Runtime {
 		r.slots = make(chan struct{}, cfg.MaxConcurrent)
 	}
 	return r
-}
-
-func (r *Runtime) poolSize() int {
-	if r.cfg.PoolSize > 0 {
-		return r.cfg.PoolSize
-	}
-	if r.cfg.MaxConcurrent > 0 {
-		return r.cfg.MaxConcurrent
-	}
-	return max(2, goruntime.GOMAXPROCS(0))
 }
 
 func (s *bundleState) matches(info fs.FileInfo) bool {
@@ -264,7 +265,7 @@ type bundleLoad struct {
 var errSuperseded = errors.New("pbssr: bundle revision superseded during initialization")
 
 func (r *Runtime) loadState() (bundleLoad, error) {
-	if !r.bundle.devReload {
+	if !r.cfg.Bundle.devReload {
 		if st := r.current(); st != nil {
 			return bundleLoad{state: st}, nil
 		}
@@ -275,7 +276,7 @@ func (r *Runtime) loadState() (bundleLoad, error) {
 		return bundleLoad{}, ErrClosed
 	}
 	old := r.current()
-	b := r.bundle
+	b := r.cfg.Bundle
 	if old != nil && !b.devReload {
 		return bundleLoad{state: old}, nil
 	}
@@ -313,7 +314,7 @@ func (r *Runtime) loadState() (bundleLoad, error) {
 		if err != nil {
 			return bundleLoad{}, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 		}
-		st.idle = make(chan *VM, r.poolSize())
+		st.idle = make(chan *VM, r.cfg.PoolSize)
 	}
 	if r.closed() {
 		return bundleLoad{}, ErrClosed
@@ -451,7 +452,7 @@ func (r *Runtime) ValidateEntry(ctx context.Context, required ...[]string) error
 // bundle before returning its publication number. Unchanged sources need no VM.
 // As with Revision, another run can supersede the result immediately.
 func (r *Runtime) CheckedRevision(ctx context.Context) (int64, error) {
-	if !r.bundle.devReload {
+	if !r.cfg.Bundle.devReload {
 		if rev := r.Revision(); rev != 0 {
 			return rev, nil
 		}
@@ -530,7 +531,7 @@ func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	}
 	st := load.state
 	if n <= 0 {
-		n = r.poolSize()
+		n = r.cfg.PoolSize
 	}
 	target := min(n, cap(st.idle))
 	for created := 0; created < target && len(st.idle) < target; created++ {

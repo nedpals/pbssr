@@ -1,12 +1,14 @@
 package email
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nedpals/playground/pbssr/runtime"
@@ -20,7 +22,6 @@ const (
 	defaultPoolSize        = 2
 	defaultMaxIdleTime     = time.Minute
 	defaultMaxRendersPerVM = 200
-	defaultRenderTimeout   = 3 * time.Second
 )
 
 var (
@@ -64,9 +65,9 @@ type Config struct {
 	BundleName string
 	// GlobalName is the global object exposed by the IIFE email bundle (default "__PB_EMAIL__").
 	GlobalName string
-	// Dev reloads the bundle from disk when mtime/size changes (ignored when FS != nil or len(BundleBytes) > 0).
+	// Dev checks disk entry bytes on use. Runtime.Bundle controls its own reload policy.
 	Dev bool
-	// Runtime optionally overrides bounded defaults for the underlying pbssr/runtime.Runtime.
+	// Runtime.Bundle overrides all legacy sources. GlobalName here wins over Runtime.GlobalName.
 	// Email-tuned defaults when zero: MaxConcurrent=2, PoolSize=2, MaxIdleTime=1m, MaxRendersPerVM=200, RenderTimeout=3s.
 	Runtime runtime.Config
 }
@@ -77,69 +78,54 @@ type Renderer struct {
 	rt *runtime.Runtime
 }
 
+// Preserve the email adapter's legacy selection order, including overrides
+// within each source kind. Explicit bundles carry their own name and reload mode.
+func (cfg Config) bundle() runtime.Bundle {
+	r := cfg.Runtime
+	if !r.Bundle.IsZero() {
+		return r.Bundle
+	}
+	data := cfg.BundleBytes
+	if len(data) == 0 {
+		data = r.BundleBytes
+	}
+	if len(data) != 0 {
+		return runtime.BundleBytes(cmp.Or(cfg.BundleName, r.BundleName, defaultBundleName), data)
+	}
+	files := cfg.FS
+	if files == nil {
+		files = r.BundleFS
+	}
+	if files != nil {
+		name := cmp.Or(cfg.BundlePath, r.BundlePath, defaultBundlePath)
+		return runtime.BundleFS(files, strings.TrimPrefix(filepath.ToSlash(name), "/"))
+	}
+	name := cfg.BundlePath
+	if cfg.Dir != "" && !filepath.IsAbs(name) {
+		name = filepath.Join(cfg.Dir, cmp.Or(name, defaultBundlePath))
+	}
+	if name == "" {
+		// Leave runtime-only legacy paths and BuildDir to the runtime.
+		return runtime.Bundle{}
+	}
+	b := runtime.BundleFile(name)
+	if cfg.Dev {
+		b = b.WithDevReload()
+	}
+	return b
+}
+
 // New creates a new email Renderer with lazy bundle loading.
 func New(cfg Config) *Renderer {
-	rcfg := cfg.Runtime
-
-	switch {
-	case len(cfg.BundleBytes) > 0 || len(rcfg.BundleBytes) > 0:
-		if len(cfg.BundleBytes) > 0 {
-			rcfg.BundleBytes = cfg.BundleBytes
-		}
-		rcfg.FixedBundle = true
-	case cfg.FS != nil || rcfg.BundleFS != nil:
-		if cfg.FS != nil {
-			rcfg.BundleFS = cfg.FS
-		}
-		if cfg.BundlePath != "" {
-			rcfg.BundlePath = cfg.BundlePath
-		}
-		if rcfg.BundlePath == "" {
-			rcfg.BundlePath = defaultBundlePath
-		}
-		rcfg.FixedBundle = true
-	default:
-		if cfg.BundlePath != "" {
-			if !filepath.IsAbs(cfg.BundlePath) && cfg.Dir != "" {
-				rcfg.BundlePath = filepath.Join(cfg.Dir, cfg.BundlePath)
-			} else {
-				rcfg.BundlePath = cfg.BundlePath
-			}
-		} else if cfg.Dir != "" {
-			rcfg.BundlePath = filepath.Join(cfg.Dir, "server", "entry-email.cjs")
-		}
-		rcfg.FixedBundle = !cfg.Dev
-	}
-
-	if cfg.GlobalName != "" {
-		rcfg.GlobalName = cfg.GlobalName
-	} else if rcfg.GlobalName == "" {
-		rcfg.GlobalName = defaultGlobalName
-	}
-
-	if cfg.BundleName != "" {
-		rcfg.BundleName = cfg.BundleName
-	} else if rcfg.BundleName == "" {
-		rcfg.BundleName = defaultBundleName
-	}
-
-	if rcfg.MaxConcurrent == 0 {
-		rcfg.MaxConcurrent = defaultMaxConcurrent
-	}
-	if rcfg.PoolSize == 0 {
-		rcfg.PoolSize = defaultPoolSize
-	}
-	if rcfg.MaxIdleTime == 0 {
-		rcfg.MaxIdleTime = defaultMaxIdleTime
-	}
-	if rcfg.MaxRendersPerVM == 0 {
-		rcfg.MaxRendersPerVM = defaultMaxRendersPerVM
-	}
-	if rcfg.RenderTimeout == 0 {
-		rcfg.RenderTimeout = defaultRenderTimeout
-	}
-
-	return &Renderer{rt: runtime.New(rcfg)}
+	r := cfg.Runtime
+	r.Bundle = cfg.bundle()
+	r.FixedBundle = !cfg.Dev
+	r.GlobalName = cmp.Or(cfg.GlobalName, r.GlobalName, defaultGlobalName)
+	r.MaxConcurrent = cmp.Or(r.MaxConcurrent, defaultMaxConcurrent)
+	r.PoolSize = cmp.Or(r.PoolSize, defaultPoolSize)
+	r.MaxIdleTime = cmp.Or(r.MaxIdleTime, defaultMaxIdleTime)
+	r.MaxRendersPerVM = cmp.Or(r.MaxRendersPerVM, defaultMaxRendersPerVM)
+	return &Renderer{rt: runtime.New(r)}
 }
 
 // Render renders the named email template with the provided props.

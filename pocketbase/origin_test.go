@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/fetch"
 	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
@@ -67,7 +68,7 @@ func TestPocketBaseTrustedProxyPreservesRouteAuth(t *testing.T) {
 		},
 		Renderer: pbssr.Config{
 			TrustedProxy: proxy,
-			AllowFetch:   allowFixtureRoutes("GET /api/private-origin"),
+			Fetch:        fetch.Config{AllowFetch: allowFixtureRoutes("GET /api/private-origin")},
 		},
 		Cache:           &pbssr.CacheConfig{},
 		FallbackToShell: true,

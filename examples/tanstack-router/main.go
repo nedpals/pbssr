@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/fetch"
 )
 
 type Note struct {
@@ -53,10 +54,12 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		Handler:           apiMux,
 		Warmup:            1,
 		Renderer: pbssr.Config{
-			AllowFetch: func(req *http.Request) bool {
-				return req.Method == http.MethodGet && (req.URL.Path == "/api/notes" || strings.HasPrefix(req.URL.Path, "/api/notes/"))
+			Fetch: fetch.Config{
+				AllowFetch: func(req *http.Request) bool {
+					return req.Method == http.MethodGet && (req.URL.Path == "/api/notes" || strings.HasPrefix(req.URL.Path, "/api/notes/"))
+				},
+				MaxFetchCount: 4,
 			},
-			MaxFetchCount: 4,
 		},
 		OnError: func(req *http.Request, err error) {
 			log.Printf("SSR %s: %v", req.URL.Path, err)

@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 // SiteConfig configures a framework-agnostic net/http Site hosting a built frontend.
@@ -39,11 +41,12 @@ type SiteConfig struct {
 	// Warmup pre-initializes up to Warmup VMs in NewSite when Warmup > 0 and Dev is false.
 	Warmup int
 	// Renderer overrides bounded defaults for the underlying SSR Renderer.
-	// FixedBundle is forced to PublicFS != nil || !Dev, and BuildDir is never set when PublicFS != nil.
-	// If Renderer.Handler is non-nil, it takes precedence over SiteConfig.Handler.
+	// Runtime.Bundle retains its own reload policy. Site fixes legacy sources
+	// when PublicFS is set or Dev is false. The selected Fetch policy
+	// uses SiteConfig.Handler if it has no handler of its own.
 	Renderer Config
 	// Handler handles in-process same-origin API subrequests issued via fetch() during SSR.
-	// Used when Renderer.Handler is nil.
+	// Used when the selected Fetch policy has no handler.
 	Handler http.Handler
 	// Stream enables incremental streaming via Renderer.ServeFetch, flushing ReadableStream
 	// chunks as they arrive. Streaming bypasses ResponseCache and FallbackOn5xx.
@@ -95,6 +98,42 @@ type Site struct {
 	fallbackOn5xx bool
 
 	shellSubstitutionErr error
+}
+
+func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
+	c := cfg.Renderer
+	if cfg.PublicFS != nil {
+		c.BuildDir = "" // Legacy disk default does not apply to embedded Sites.
+	}
+	r := c.runtimeConfig()
+	if !hasSource(r) {
+		entry := "server/entry-server.cjs"
+		if manifest != nil {
+			entry = manifest.Entry
+			if r.GlobalName == "" {
+				r.GlobalName = manifest.GlobalName
+			}
+		}
+		if cfg.PublicFS != nil {
+			r.Bundle = runtime.BundleFS(cfg.PublicFS, entry)
+		} else if cfg.PublicDir != "" {
+			r.Bundle = runtime.BundleFile(filepath.Join(cfg.PublicDir, filepath.FromSlash(entry)))
+			if cfg.Dev {
+				r.Bundle = r.Bundle.WithDevReload()
+			}
+		}
+	} else if r.Bundle.IsZero() {
+		// Preserve Site's legacy path and metadata reload conventions.
+		if cfg.PublicFS == nil && r.BuildDir == "" {
+			r.BuildDir = cfg.PublicDir
+		}
+		r.FixedBundle = cfg.PublicFS != nil || !cfg.Dev
+	}
+	effective := c.normalize(r)
+	if effective.Fetch.Handler == nil {
+		effective.Fetch.Handler = cfg.Handler
+	}
+	return effective
 }
 
 // NewSite constructs a Site from a built frontend directory or fs.FS.
@@ -197,42 +236,10 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		}
 	}
 
-	rcfg := cfg.Renderer
-	if rcfg.Handler == nil && cfg.Handler != nil {
-		rcfg.Handler = cfg.Handler
-	}
-	useManifestEntry := rcfg.BundlePath == "" && rcfg.BuildDir == "" && rcfg.BundleFS == nil && len(rcfg.BundleBytes) == 0
-	if cfg.PublicFS != nil {
-		// Never set BuildDir when PublicFS is provided.
-		rcfg.BuildDir = ""
-		if useManifestEntry {
-			rcfg.BundleFS = files
-			if manifest != nil {
-				rcfg.BundlePath = manifest.Entry
-			} else {
-				rcfg.BundlePath = "server/entry-server.cjs"
-			}
-		}
-	} else {
-		if rcfg.BuildDir == "" && cfg.PublicDir != "" {
-			rcfg.BuildDir = cfg.PublicDir
-		}
-		if rcfg.BundlePath == "" {
-			if manifest != nil && useManifestEntry && cfg.PublicDir != "" {
-				rcfg.BundlePath = filepath.Join(cfg.PublicDir, filepath.FromSlash(manifest.Entry))
-			} else if rcfg.BuildDir != "" {
-				rcfg.BundlePath = filepath.Join(rcfg.BuildDir, "server", "entry-server.cjs")
-			}
-		}
-	}
-	if manifest != nil && useManifestEntry && rcfg.GlobalName == "" {
-		rcfg.GlobalName = manifest.GlobalName
-	}
-	rcfg.FixedBundle = cfg.PublicFS != nil || !cfg.Dev
-	// BundleFS and BundleBytes are trusted caller inputs; only a disk bundle
-	// can overlap the disk-backed public root.
-	if staticRoot != nil && rcfg.BundleFS == nil && len(rcfg.BundleBytes) == 0 && rcfg.BundlePath != "" {
-		bundle, err := resolveBuildPath(rcfg.BundlePath)
+	effective := cfg.rendererConfig(manifest)
+	diskBundle := effective.Runtime.Bundle.FilePath()
+	if staticRoot != nil && diskBundle != "" {
+		bundle, err := resolveBuildPath(diskBundle)
 		if err != nil {
 			return nil, fmt.Errorf("pbssr: resolve renderer bundle: %w", err)
 		}
@@ -245,16 +252,9 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		}
 	}
 
-	privateBundle := ""
-	if cfg.PublicFS != nil && useManifestEntry {
-		privateBundle = strings.TrimPrefix(filepath.ToSlash(rcfg.BundlePath), "/")
-	} else if cfg.PublicDir != "" && rcfg.BundlePath != "" {
-		if rel, err := filepath.Rel(cfg.PublicDir, rcfg.BundlePath); err == nil {
-			relSlash := filepath.ToSlash(rel)
-			if fs.ValidPath(relSlash) {
-				privateBundle = relSlash
-			}
-		}
+	privateBundle := effective.Runtime.Bundle.FSPath()
+	if clientDir != "" {
+		privateBundle = strings.TrimPrefix(privateBundle, clientDir+"/")
 	}
 
 	if cfg.PublicFS == nil && files != nil && clientDir == "" {
@@ -269,11 +269,12 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 			}
 			staticFS = nil
 		} else {
-			staticFS = newLegacyStaticFS(staticRoot, manifest, rcfg)
+			staticFS = newLegacyStaticFS(staticRoot, manifest, diskBundle)
 		}
 	}
 
-	renderer := New(rcfg)
+	renderer := newRenderer(effective)
+	cfg.Renderer = Config{} // Do not retain shadowed sources or caller-owned byte slices.
 	if cfg.Warmup > 0 && !cfg.Dev {
 		warmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		warmErr := renderer.Warmup(warmCtx, cfg.Warmup)
@@ -489,8 +490,8 @@ func (s *Site) reportError(req *http.Request, err error) {
 	if req != nil && req.URL != nil {
 		reqPath = req.URL.Path
 	}
-	if s.renderer != nil && s.renderer.cfg.Logger != nil {
-		s.renderer.cfg.Logger("error", "pbssr dev SSR error", "path", reqPath, "error", err)
+	if s.renderer != nil && s.renderer.cfg.Runtime.Logger != nil {
+		s.renderer.cfg.Runtime.Logger("error", "pbssr dev SSR error", "path", reqPath, "error", err)
 		return
 	}
 	slog.Default().Error("pbssr dev SSR error", "path", reqPath, "error", err)

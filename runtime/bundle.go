@@ -74,6 +74,26 @@ func BundleBytes(name string, data []byte) Bundle {
 	return Bundle{kind: bundleBytes, name: name, data: bytes.Clone(data)}
 }
 
+// IsZero reports whether no source was selected, even distinguishing an
+// explicitly invalid source such as BundleFile("") from an absent one.
+func (b Bundle) IsZero() bool { return b.kind == bundleUnset }
+
+// FilePath returns the OS path for disk-backed bundles, or "" for other sources.
+func (b Bundle) FilePath() string {
+	if b.kind == bundleFile {
+		return b.name
+	}
+	return ""
+}
+
+// FSPath returns the path within a supplied filesystem, or "" for other sources.
+func (b Bundle) FSPath() string {
+	if b.kind == bundleFS {
+		return b.name
+	}
+	return ""
+}
+
 // Name returns the generated filename, which is stable across reloads.
 func (b Bundle) Name() string { return b.name }
 
@@ -98,6 +118,9 @@ func resolveBundle(cfg Config) Bundle {
 	if path == "" && cfg.BuildDir != "" {
 		path = filepath.Join(cfg.BuildDir, "server", defaultBundleName)
 	}
+	if path == "" && cfg.BundleFS == nil {
+		return Bundle{}
+	}
 	b := BundleFile(path)
 	if cfg.BundleFS != nil {
 		b = BundleFS(cfg.BundleFS, strings.TrimPrefix(filepath.ToSlash(path), "/"))
@@ -118,6 +141,8 @@ func (b Bundle) read() ([]byte, error) {
 	var data []byte
 	var err error
 	switch b.kind {
+	case bundleUnset:
+		return nil, bundleIOError("read", fs.ErrNotExist)
 	case bundleBytes:
 		if b.tooLarge {
 			return nil, ErrBundleTooLarge

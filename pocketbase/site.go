@@ -47,7 +47,7 @@ type SiteConfig struct {
 	// Handler configures the default page handler. When Handler.Options is nil,
 	// PocketBase authentication remains private even when Options returns Public.
 	// Precedence & policy:
-	//   - Renderer.Handler (if non-nil) takes precedence over the default NewRouterHandler(app, e).
+	//   - The selected renderer Fetch handler (if non-nil) takes precedence over the default NewRouterHandler(app, e).
 	//   - When Handler.Stream is true, streaming bypasses Cache and FallbackOn5xx.
 	//   - Handler.FallbackOn5xx enables status fallback for buffered 5xx and non-HTML 2xx pages.
 	Handler HandlerOptions
@@ -282,10 +282,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 		}
 
 		rcfg := config.Renderer
-		if rcfg.Handler == nil {
-			rcfg.Handler = NewRouterHandler(app, e)
-		}
-		if rcfg.Logger == nil && app != nil {
+		if rcfg.Logger == nil && rcfg.Runtime.Logger == nil && app != nil {
 			rcfg.Logger = func(level string, args ...any) {
 				switch level {
 				case "error":
@@ -294,9 +291,6 @@ func RegisterSite(app core.App, config SiteConfig) {
 					app.Logger().Warn("pbssr", "args", args)
 				}
 			}
-		}
-		if config.PublicFS != nil {
-			rcfg.BuildDir = ""
 		}
 
 		origin := config.Origin
@@ -315,6 +309,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 			AllowMissingBuild: config.AllowMissingBuild,
 			Warmup:            config.Warmup,
 			Renderer:          rcfg,
+			Handler:           NewRouterHandler(app, e),
 			Cache:             config.Cache,
 			Origin:            origin,
 			Stream:            config.Handler.Stream,

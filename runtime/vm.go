@@ -59,17 +59,13 @@ type VM struct {
 
 func (r *Runtime) newVMState() *VM {
 	cfg := r.cfg
-	maxTicks := cfg.MaxTimerTicks
-	if maxTicks <= 0 {
-		maxTicks = defaultMaxTimerTicks
-	}
 	return &VM{
 		vm:                   goja.New(),
 		activity:             &r.activity,
 		workers:              r.workers,
 		maxPendingAsync:      cfg.MaxPendingAsync,
 		start:                time.Now(),
-		maxTimerTicks:        maxTicks,
+		maxTimerTicks:        cfg.MaxTimerTicks,
 		maxPendingTimers:     cfg.MaxPendingTimers,
 		exposeWindow:         cfg.ExposeWindow,
 		disableGlobalCleanup: cfg.DisableGlobalCleanup,

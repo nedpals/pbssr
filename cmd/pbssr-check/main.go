@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 type checkOptions struct {
@@ -284,16 +286,19 @@ func check(ctx context.Context, opts checkOptions) error {
 	}
 
 	rcfg := pbssr.Config{
-		BundlePath:           bundlePath,
-		GlobalName:           globalName,
-		FixedBundle:          true,
-		MaxConcurrent:        1,
-		PoolSize:             1,
+		Runtime: runtime.Config{
+			Bundle:        runtime.BundleFile(bundlePath),
+			GlobalName:    globalName,
+			MaxConcurrent: 1,
+			PoolSize:      1,
+		},
 		MaxResponseBodyBytes: 1 << 20,
-		MaxFetchCount:        4,
-		Handler:              fixtureHandler,
-		AllowFetch:           allowFixture,
-		DisableOutboundFetch: fixtureHandler != nil,
+		Fetch: fetch.Config{
+			MaxFetchCount:        4,
+			Handler:              fixtureHandler,
+			AllowFetch:           allowFixture,
+			DisableOutboundFetch: fixtureHandler != nil,
+		},
 		Logger: func(level string, args ...any) {
 			if opts.errOutput == nil {
 				return

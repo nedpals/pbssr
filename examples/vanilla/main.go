@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 //go:embed web
@@ -55,12 +57,14 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		Origin:       origin,
 		AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
 		Renderer: pbssr.Config{
-			Handler: mux,
-			AllowFetch: func(req *http.Request) bool {
-				return req.URL.Path == "/api/messages" && (req.Method == "GET" || req.Method == "POST")
-			},
 			MaxRequestBodyBytes: 4096,
-			MaxFetchCount:       4,
+			Fetch: fetch.Config{
+				Handler: mux,
+				AllowFetch: func(req *http.Request) bool {
+					return req.URL.Path == "/api/messages" && (req.Method == "GET" || req.Method == "POST")
+				},
+				MaxFetchCount: 4,
+			},
 		},
 		OnError: func(req *http.Request, err error) { log.Printf("SSR %s: %v", req.URL.Path, err) },
 		Fallback: func(w http.ResponseWriter, req *http.Request, err error) {
@@ -69,15 +73,14 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 	}
 	if dev {
 		siteCfg.PublicDir = "web"
-		siteCfg.Renderer.BundlePath = filepath.Join("web", "entry-server.js")
+		siteCfg.Renderer.Runtime.Bundle = runtime.BundleFile(filepath.Join("web", "entry-server.js")).WithDevReload()
 	} else {
 		sub, err := fs.Sub(web, "web")
 		if err != nil {
 			return nil, nil, err
 		}
 		siteCfg.PublicFS = sub
-		siteCfg.Renderer.BundleFS = sub
-		siteCfg.Renderer.BundlePath = "entry-server.js"
+		siteCfg.Renderer.Runtime.Bundle = runtime.BundleFS(sub, "entry-server.js")
 	}
 
 	site, err := pbssr.NewSite(siteCfg)

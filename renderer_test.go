@@ -1065,31 +1065,31 @@ func TestProductionSafeDefaultsAndNegativeOverrides(t *testing.T) {
 	defer r.Close()
 
 	wantConcurrent := max(2, min(8, runtime.GOMAXPROCS(0)))
-	if r.cfg.RenderTimeout != 3*time.Second {
-		t.Fatalf("RenderTimeout = %v, want 3s", r.cfg.RenderTimeout)
+	if r.cfg.Runtime.RenderTimeout != 3*time.Second {
+		t.Fatalf("RenderTimeout = %v, want 3s", r.cfg.Runtime.RenderTimeout)
 	}
-	if r.cfg.MaxConcurrent != wantConcurrent {
-		t.Fatalf("MaxConcurrent = %d, want %d", r.cfg.MaxConcurrent, wantConcurrent)
+	if r.cfg.Runtime.MaxConcurrent != wantConcurrent {
+		t.Fatalf("MaxConcurrent = %d, want %d", r.cfg.Runtime.MaxConcurrent, wantConcurrent)
 	}
-	if r.cfg.PoolSize != wantConcurrent {
-		t.Fatalf("PoolSize = %d, want %d", r.cfg.PoolSize, wantConcurrent)
+	if r.cfg.Runtime.PoolSize != wantConcurrent {
+		t.Fatalf("PoolSize = %d, want %d", r.cfg.Runtime.PoolSize, wantConcurrent)
 	}
-	if r.cfg.MaxRendersPerVM != 500 {
-		t.Fatalf("MaxRendersPerVM = %d, want 500", r.cfg.MaxRendersPerVM)
+	if r.cfg.Runtime.MaxRendersPerVM != 500 {
+		t.Fatalf("MaxRendersPerVM = %d, want 500", r.cfg.Runtime.MaxRendersPerVM)
 	}
-	if r.cfg.MaxIdleTime != 5*time.Minute {
-		t.Fatalf("MaxIdleTime = %v, want 5m", r.cfg.MaxIdleTime)
+	if r.cfg.Runtime.MaxIdleTime != 5*time.Minute {
+		t.Fatalf("MaxIdleTime = %v, want 5m", r.cfg.Runtime.MaxIdleTime)
 	}
-	if r.cfg.MaxFetchCount != 32 {
-		t.Fatalf("MaxFetchCount = %d, want 32", r.cfg.MaxFetchCount)
+	if r.cfg.Fetch.MaxFetchCount != 32 {
+		t.Fatalf("MaxFetchCount = %d, want 32", r.cfg.Fetch.MaxFetchCount)
 	}
-	if r.cfg.MaxFetchResponseBytes != 8<<20 {
-		t.Fatalf("MaxFetchResponseBytes = %d, want %d", r.cfg.MaxFetchResponseBytes, 8<<20)
+	if r.cfg.Fetch.MaxFetchResponseBytes != 8<<20 {
+		t.Fatalf("MaxFetchResponseBytes = %d, want %d", r.cfg.Fetch.MaxFetchResponseBytes, 8<<20)
 	}
 	if r.cfg.MaxResponseBodyBytes != 8<<20 {
 		t.Fatalf("MaxResponseBodyBytes = %d, want %d", r.cfg.MaxResponseBodyBytes, 8<<20)
 	}
-	if r.cfg.AllowJSCredentials {
+	if r.cfg.Fetch.AllowJSCredentials {
 		t.Fatal("AllowJSCredentials = true, want false")
 	}
 
@@ -1118,11 +1118,11 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rUnlimited.Close()
 
-	if rUnlimited.cfg.MaxConcurrent >= 0 {
-		t.Fatalf("expected negative MaxConcurrent, got %d", rUnlimited.cfg.MaxConcurrent)
+	if rUnlimited.cfg.Runtime.MaxConcurrent >= 0 {
+		t.Fatalf("expected negative MaxConcurrent, got %d", rUnlimited.cfg.Runtime.MaxConcurrent)
 	}
-	if rUnlimited.cfg.PoolSize != max(2, runtime.GOMAXPROCS(0)) {
-		t.Fatalf("PoolSize = %d, want %d", rUnlimited.cfg.PoolSize, max(2, runtime.GOMAXPROCS(0)))
+	if rUnlimited.cfg.Runtime.PoolSize != max(2, runtime.GOMAXPROCS(0)) {
+		t.Fatalf("PoolSize = %d, want %d", rUnlimited.cfg.Runtime.PoolSize, max(2, runtime.GOMAXPROCS(0)))
 	}
 	if status, body, err := fetchText(rUnlimited, "/", FetchOptions{}); err != nil || status != 200 || body != "ok" {
 		t.Fatalf("unlimited fetch: got %d, %q, %v", status, body, err)

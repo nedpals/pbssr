@@ -211,7 +211,7 @@ func TestTemplatesListAndWarmup(t *testing.T) {
 
 func TestDevReloadVsFixedBundle(t *testing.T) {
 	v1 := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>v1</p>", text: "v1" }; }, list() { return []; } };`
-	v2 := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>v2-reloaded</p>", text: "v2" }; }, list() { return []; } };`
+	v2 := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>v2</p>", text: "v2" }; }, list() { return []; } };`
 
 	dir := t.TempDir()
 	bundlePath := writeEmailBundle(t, dir, v1)
@@ -229,16 +229,19 @@ func TestDevReloadVsFixedBundle(t *testing.T) {
 		t.Fatalf("prod v1: %+v, err=%v", msg, err)
 	}
 
-	// Update file with a bumped mtime and different size.
+	// Replace the entry without changing size or modification time.
+	info, err := os.Stat(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(bundlePath, []byte(v2), 0600); err != nil {
 		t.Fatal(err)
 	}
-	future := time.Now().Add(2 * time.Second)
-	if err := os.Chtimes(bundlePath, future, future); err != nil {
+	if err := os.Chtimes(bundlePath, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 
-	if msg, err := devR.Render(ctx, "x", nil); err != nil || msg.HTML != "<p>v2-reloaded</p>" {
+	if msg, err := devR.Render(ctx, "x", nil); err != nil || msg.HTML != "<p>v2</p>" {
 		t.Fatalf("dev v2 expected reload, got %+v, err=%v", msg, err)
 	}
 	if msg, err := prodR.Render(ctx, "x", nil); err != nil || msg.HTML != "<p>v1</p>" {
@@ -369,5 +372,40 @@ func TestValidateEmailEntry(t *testing.T) {
 	}
 	if st := r.Stats(); st.VMCreations != before.VMCreations+1 || st.BundleReloads != 1 || st.IdleVMs != 0 || st.TotalRenders != 0 {
 		t.Fatalf("Validate stats=%+v", st)
+	}
+}
+
+func TestEmailExplicitBundle(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		files := fstest.MapFS{"custom.js": {Data: []byte(sampleEmailBundle)}}
+		source := runtime.BundleFS(files, "custom.js")
+		if reload {
+			source = source.WithDevReload()
+		}
+		r := email.New(email.Config{
+			Runtime:    runtime.Config{Bundle: source, GlobalName: "ignored"},
+			GlobalName: "__PB_EMAIL__", Dev: !reload, BundleBytes: []byte("invalid("),
+		})
+		defer r.Close()
+		if err := r.Validate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Warmup(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.Stats(); st.IdleVMs != 2 {
+			t.Fatalf("email defaults: %+v", st)
+		}
+		files["custom.js"].Data = []byte(strings.ReplaceAll(sampleEmailBundle, "Hello", "Howdy"))
+		want := "Hello world"
+		if reload {
+			want = "Howdy world"
+		}
+		if got, err := r.Render(t.Context(), "welcome", nil); err != nil || got.Text != want {
+			t.Fatalf("reload=%v got %+v %v", reload, got, err)
+		}
+		if got, err := r.Render(t.Context(), "check-fetch", nil); err != nil || got.Text != "fetch=undefined" {
+			t.Fatalf("unexpected Fetch access: %+v %v", got, err)
+		}
 	}
 }

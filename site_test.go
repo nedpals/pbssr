@@ -189,11 +189,8 @@ func TestSitePublicFSNeverSetsBuildDirAndPreservesHeaders(t *testing.T) {
 	}
 	defer site.Close()
 
-	if site.Renderer().cfg.BuildDir != "" {
-		t.Fatalf("BuildDir = %q, want empty when PublicFS is set", site.Renderer().cfg.BuildDir)
-	}
-	if !site.Renderer().cfg.FixedBundle {
-		t.Fatal("FixedBundle = false, want true when PublicFS != nil")
+	if got := site.Renderer().cfg.Runtime.Bundle.FSPath(); got != "server/entry-server.cjs" {
+		t.Fatalf("unexpected embedded source %q", got)
 	}
 	if site.Cache() != nil {
 		t.Fatal("Cache should be nil in Dev mode")

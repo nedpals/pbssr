@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 func TestDiskClientRootContainment(t *testing.T) {
@@ -134,6 +136,7 @@ func TestDiskClientRootRendererBundle(t *testing.T) {
 		reject   bool
 	}{
 		{"public disk bundle", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs")}, true},
+		{"explicit alias", Config{Runtime: runtime.Config{Bundle: runtime.BundleFile(alias)}, BundleBytes: []byte("ignored")}, true},
 		{"aliased disk bundle", Config{BundlePath: alias}, true},
 		{"private disk bundle", Config{BundlePath: filepath.Join(dir, "server", "app.cjs")}, false},
 		{"trusted bytes", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs"), BundleBytes: []byte("bundle")}, false},

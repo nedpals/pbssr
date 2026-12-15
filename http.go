@@ -118,7 +118,7 @@ func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOption
 	options := resolved.FetchOptions
 	handler := options.Handler
 	if handler == nil {
-		handler = r.cfg.Handler
+		handler = r.cfg.Fetch.Handler
 	}
 	runCtx := fetch.WithRequest(req.Context(), fetch.RequestScope{
 		Location:          location,
@@ -173,7 +173,7 @@ func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, 
 	options := resolved.FetchOptions
 	handler := options.Handler
 	if handler == nil {
-		handler = r.cfg.Handler
+		handler = r.cfg.Fetch.Handler
 	}
 	runCtx := fetch.WithRequest(req.Context(), fetch.RequestScope{
 		Location:          location,

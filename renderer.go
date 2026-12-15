@@ -2,123 +2,27 @@ package pbssr
 
 import (
 	"context"
-	"path/filepath"
-	goruntime "runtime"
-	"time"
 
 	"github.com/nedpals/playground/pbssr/fetch"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-const (
-	defaultRenderTimeout         = 3 * time.Second
-	defaultMaxRendersPerVM       = 500
-	defaultMaxIdleTime           = 5 * time.Minute
-	defaultMaxFetchCount         = 32
-	defaultMaxFetchResponseBytes = 8 << 20 // 8 MiB
-)
-
-// Renderer compiles an SSR bundle once and pools initialized Goja VMs across requests.
-// It automatically reloads the bundle if the file's modification time or size changes.
+// Renderer lazily loads an SSR bundle and pools initialized Goja VMs for
+// requests that explicitly permit reuse.
 type Renderer struct {
-	cfg Config
+	cfg rendererConfig
 	rt  *runtime.Runtime
 }
 
-// New creates a new SSR Renderer with the provided configuration.
+// New creates a new SSR Renderer without loading its bundle.
 func New(cfg Config) *Renderer {
-	if cfg.BundlePath == "" && cfg.BuildDir != "" {
-		cfg.BundlePath = filepath.Join(cfg.BuildDir, "server", "entry-server.cjs")
-	}
-	if cfg.GlobalName == "" {
-		cfg.GlobalName = "__PB_SSR__"
-	}
-	if cfg.RenderTimeout == 0 {
-		cfg.RenderTimeout = defaultRenderTimeout
-	}
-	if cfg.MaxConcurrent == 0 {
-		cfg.MaxConcurrent = max(2, min(8, goruntime.GOMAXPROCS(0)))
-	}
-	if cfg.PoolSize == 0 {
-		if cfg.MaxConcurrent > 0 {
-			cfg.PoolSize = cfg.MaxConcurrent
-		} else {
-			cfg.PoolSize = max(2, goruntime.GOMAXPROCS(0))
-		}
-	}
-	if cfg.MaxRendersPerVM == 0 {
-		cfg.MaxRendersPerVM = defaultMaxRendersPerVM
-	}
-	if cfg.MaxIdleTime == 0 {
-		cfg.MaxIdleTime = defaultMaxIdleTime
-	}
-	if cfg.MaxFetchCount == 0 {
-		cfg.MaxFetchCount = defaultMaxFetchCount
-	}
-	if cfg.MaxFetchResponseBytes == 0 {
-		cfg.MaxFetchResponseBytes = defaultMaxFetchResponseBytes
-	}
-	if cfg.MaxRequestBodyBytes == 0 {
-		cfg.MaxRequestBodyBytes = defaultMaxRequestBodyBytes
-	}
-	if cfg.MaxResponseBodyBytes == 0 {
-		cfg.MaxResponseBodyBytes = defaultMaxResponseBodyBytes
-	}
-	if cfg.MaxRequestHeaderBytes == 0 {
-		cfg.MaxRequestHeaderBytes = defaultMaxHeaderBytes
-	}
-	if cfg.MaxResponseHeaderBytes == 0 {
-		cfg.MaxResponseHeaderBytes = defaultMaxHeaderBytes
-	}
+	return newRenderer(cfg.normalize(cfg.runtimeConfig()))
+}
 
-	fetchMod := fetch.New(fetch.Config{
-		Handler:               cfg.Handler,
-		AllowFetch:            cfg.AllowFetch,
-		AllowJSCredentials:    cfg.AllowJSCredentials,
-		Transport:             cfg.Transport,
-		DisableOutboundFetch:  cfg.DisableOutboundFetch,
-		AllowOutboundFetch:    cfg.AllowOutboundFetch,
-		MaxFetchCount:         cfg.MaxFetchCount,
-		MaxConcurrentFetches:  cfg.MaxConcurrentFetches,
-		MaxTotalFetchBytes:    cfg.MaxTotalFetchBytes,
-		MaxFetchResponseBytes: cfg.MaxFetchResponseBytes,
-		MaxRequestBodyBytes:   cfg.MaxRequestBodyBytes,
-	})
-
-	modules := make([]runtime.Module, 0, 1+len(cfg.Modules))
-	modules = append(modules, fetchMod)
-	modules = append(modules, cfg.Modules...)
-
-	rt := runtime.New(runtime.Config{
-		BuildDir:             cfg.BuildDir,
-		BundlePath:           cfg.BundlePath,
-		BundleFS:             cfg.BundleFS,
-		BundleBytes:          cfg.BundleBytes,
-		BundleName:           cfg.BundleName,
-		FixedBundle:          cfg.FixedBundle,
-		GlobalName:           cfg.GlobalName,
-		RenderTimeout:        cfg.RenderTimeout,
-		MaxConcurrent:        cfg.MaxConcurrent,
-		AcquireTimeout:       cfg.AcquireTimeout,
-		PoolSize:             cfg.PoolSize,
-		MaxRendersPerVM:      cfg.MaxRendersPerVM,
-		MaxIdleTime:          cfg.MaxIdleTime,
-		MaxPendingAsync:      cfg.MaxPendingAsync,
-		MaxAsyncWorkers:      cfg.MaxAsyncWorkers,
-		MaxPendingTimers:     cfg.MaxPendingTimers,
-		MaxTimerTicks:        cfg.MaxTimerTicks,
-		ExposeWindow:         cfg.ExposeWindow,
-		DisableGlobalCleanup: cfg.DisableGlobalCleanup,
-		Modules:              modules,
-		OnInitVM:             cfg.OnInitVM,
-		Logger:               cfg.Logger,
-	})
-
-	cfg.BundleBytes = nil // runtime.New owns the checked snapshot.
-	return &Renderer{
-		cfg: cfg,
-		rt:  rt,
-	}
+func newRenderer(effective rendererConfig) *Renderer {
+	rt := effective.Runtime
+	rt.Modules = append([]runtime.Module{fetch.New(effective.Fetch)}, rt.Modules...)
+	return &Renderer{cfg: effective, rt: runtime.New(rt)}
 }
 
 // Runtime returns the underlying pooled Goja runtime.

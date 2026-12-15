@@ -126,8 +126,8 @@ type Module struct {
 	cfg Config
 }
 
-// New creates a new fetch Module with the provided configuration.
-func New(cfg Config) *Module {
+// Normalized returns a copy with the default Fetch budgets applied.
+func (cfg Config) Normalized() Config {
 	if cfg.MaxConcurrentFetches == 0 {
 		cfg.MaxConcurrentFetches = defaultMaxConcurrentFetches
 	}
@@ -143,7 +143,12 @@ func New(cfg Config) *Module {
 	if cfg.MaxRequestBodyBytes == 0 {
 		cfg.MaxRequestBodyBytes = defaultMaxRequestBodyBytes
 	}
-	return &Module{cfg: cfg}
+	return cfg
+}
+
+// New creates a new fetch Module with the provided configuration.
+func New(cfg Config) *Module {
+	return &Module{cfg: cfg.Normalized()}
 }
 
 // Enable installs the fetch module onto v with the provided configuration.

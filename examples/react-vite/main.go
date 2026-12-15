@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/fetch"
 )
 
 type Post struct {
@@ -54,10 +55,12 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		Handler:           apiMux,
 		Warmup:            1,
 		Renderer: pbssr.Config{
-			AllowFetch: func(req *http.Request) bool {
-				return req.URL.Path == "/api/posts" && req.Method == http.MethodGet
+			Fetch: fetch.Config{
+				AllowFetch: func(req *http.Request) bool {
+					return req.URL.Path == "/api/posts" && req.Method == http.MethodGet
+				},
+				MaxFetchCount: 4,
 			},
-			MaxFetchCount: 4,
 		},
 		OnError: func(req *http.Request, err error) {
 			log.Printf("SSR %s: %v", req.URL.Path, err)

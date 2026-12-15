@@ -58,15 +58,29 @@ Create a reusable renderer with `pbssr.New(pbssr.Config{...})`:
 
 ```go
 renderer := pbssr.New(pbssr.Config{
-	BuildDir:    "dist",        // or BundlePath, BundleFS, or BundleBytes
-	FixedBundle: true,          // false in dev to reload when mtime/size changes
-	Handler:     apiMux,
-	AllowFetch: func(r *http.Request) bool {
-		return r.Method == http.MethodGet && r.URL.Path == "/api/posts"
+	Runtime: runtime.Config{
+		Bundle: runtime.BundleFile("dist/server/entry-server.cjs"),
+	},
+	Fetch: fetch.Config{
+		Handler: apiMux,
+		AllowFetch: func(r *http.Request) bool {
+			return r.Method == http.MethodGet && r.URL.Path == "/api/posts"
+		},
 	},
 })
 defer renderer.Close()
 ```
+
+### Renderer configuration precedence
+
+Use `pbssr/runtime` for VM settings and `pbssr/fetch` for subrequests. The renderer owns its runtime and installs Web Fetch before additional modules and `OnInitVM`. Existing flat fields still work. Apply the following rules before the [defaults](#renderer-defaults).
+
+- **Source.** `Runtime.Bundle` wins, including an invalid source or an explicit reload choice. Otherwise, any non-empty `Runtime.BundleBytes`, non-nil `Runtime.BundleFS`, non-empty `Runtime.BundlePath` or `Runtime.BuildDir` selects the nested legacy source fields together, including the byte name. With none of these, use the flat source fields. See [legacy selection](#standalone-runtime-bundle-sources) below. Either `FixedBundle` flag fixes a legacy renderer source.
+- **VM settings.** Nonzero nested numbers, durations and global name win, including negative limits. Non-nil nested callbacks replace their flat counterparts. A non-nil `Runtime.Modules` replaces the flat list, even when empty. Either true flag enables `ExposeWindow` or `DisableGlobalCleanup`.
+- **Fetch permissions.** Set any nested `Handler`, `AllowFetch`, `Transport`, `AllowOutboundFetch` or true `AllowJSCredentials` and all five come exclusively from `Fetch`. For example, moving only a handler leaves its routes denied. Move the grants you intend to keep with the handler and transport. With none set, all five come from the flat fields. Either `DisableOutboundFetch` blocks outbound requests. A budget or outbound block alone leaves the other permissions intact.
+- **Limits.** Nonzero nested Fetch budgets override flat budgets individually. Root `MaxRequestBodyBytes` always limits the incoming HTTP body and supplies the fallback for `Fetch.MaxRequestBodyBytes`. The nested limit affects only JS subrequests. SSR headers and response limits stay at the root.
+- **Site.** With no renderer source, Site selects the manifest entry and its global (unless overridden), falling back to `server/entry-server.cjs` and `__PB_SSR__`. Site uses a fixed `BundleFS` for `PublicFS` and a `BundleFile` for disk, with byte comparisons in development. `PublicFS` ignores the flat `BuildDir`. For legacy renderer sources, Site sets `FixedBundle` to `PublicFS != nil || !Dev`. An explicit `Runtime.Bundle` keeps its own reload policy even in development.
+- **Dispatch.** A per-call `FetchOptions.Handler` overrides the selected handler. Site fills a missing handler from `SiteConfig.Handler` (the PocketBase router in the adapter). Both use the selected route and credential policy. Set the public origin through `FetchOptions.Origin` or `SiteConfig.Origin` as described under [canonical origin](#canonical-origin-and-trusted-proxies).
 
 ### Startup validation
 
@@ -119,7 +133,7 @@ The runtime accepts JavaScript entries up to **16 MiB (16,777,216 bytes)**, incl
 
 The error surfaces on load. Check `errors.Is(err, runtime.ErrBundleTooLarge)`. An oversized candidate never reaches compilation. `CheckedRevision` returns zero and the error, and the last validated revision and pool stay intact. Cache lookup reports the error even on a would-be hit.
 
-Each external source map gets a separate 16 MiB allowance during entry compilation. An oversized or unreadable map leaves generated locations in stack traces. `BundleFile` and all legacy fields (even legacy FS and bytes) retain Goja’s disk lookup. `BundleFS` resolves maps within its own filesystem. `BundleBytes` ignores external maps.
+Each external source map gets a separate 16 MiB allowance during entry compilation. An oversized or unreadable map leaves generated locations in stack traces. `BundleFile` and legacy runtime fields (even legacy FS and bytes) retain Goja’s disk lookup. `BundleFS` resolves maps within its own filesystem. `BundleBytes` ignores external maps.
 
 PBSSR uses `Open` and bounded reads for entries and external maps. It can reject a large reported size immediately and reads at most one byte beyond the cap to detect overflow. Hosts control their filesystem implementations and read deadlines. These limits exclude manifests, templates, public assets and additional code loaded by the application. They provide no hard heap limit.
 
@@ -152,6 +166,14 @@ Use `var jsErr *runtime.JSError` and `errors.As(err, &jsErr)` to inspect excepti
 
 Treat the error and its fields as private. `Error()` omits the separate stack field, but a message can contain request values. The default Handler and Site send generic HTTP errors for render failures. Keep details out of custom fallbacks, responses and production logs.
 
+### Email sources
+
+Pass `email.Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(files, "server/entry-email.cjs")}}` for an explicit source. It wins over every legacy source and keeps its own reload setting. Email's non-empty `GlobalName` overrides `Runtime.GlobalName`, then defaults to `__PB_EMAIL__`.
+
+Without an explicit bundle, email selects non-empty bytes, then FS, then disk. Within bytes or FS, the email fields take precedence over the matching runtime fields. Byte names default to `entry-email.cjs`. FS paths use the email path, runtime path or `server/entry-email.cjs`, in order. Email wraps these in fixed `BundleBytes` and `BundleFS`, so external maps are ignored for bytes and confined to the supplied FS for embedded entries.
+
+On disk, email resolves its own relative `BundlePath` under `Dir`, using `server/entry-email.cjs` when only `Dir` is set. These files use `BundleFile` with byte comparisons when `Dev` is true. If both are empty, legacy runtime disk settings retain their path defaults and metadata checks in development. Email Render and Templates still use fresh VMs without Fetch by default.
+
 ### Upgrading email bundles
 
 **Rebuild existing `defineEmails` bundles with the updated `pbssr/email` package for unknown names to match `errors.Is(err, email.ErrTemplateNotFound)`.** Replace the generated `server/entry-email.cjs` and rebuild the Go binary if it embeds that file. Custom bundles should throw or reject an error with `code: "PBSSR_EMAIL_TEMPLATE_NOT_FOUND"` for unknown names.
@@ -173,7 +195,7 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | `MaxConcurrentFetches` | `4` | Active JS fetch calls per render, including uploads |
 | `MaxTotalFetchBytes` | `32 MiB` | Combined JS fetch request and response bodies per render |
 | `MaxFetchResponseBytes` | `8 MiB` | Max buffered bytes per subrequest response |
-| `MaxRequestBodyBytes` | `1 MiB` | Max bytes per JS fetch request and per incoming HTTP body for `Fetch`/`ServeFetch` |
+| `MaxRequestBodyBytes` | `1 MiB` | Default for JS subrequests and limit per incoming HTTP body for `Fetch`/`ServeFetch` |
 | `MaxRequestHeaderBytes` | `64 KiB` | Max bytes per parsed or host-selected SSR request header set |
 | `MaxResponseBodyBytes` | `8 MiB` | Max SSR response body size |
 | `MaxResponseHeaderBytes` | `64 KiB` | Max frontend SSR header bytes before merging with host headers |
@@ -410,7 +432,7 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
-`SiteConfig.Handler` sets the in-process `fetch()` target and `Renderer.Handler` takes precedence when supplied. Grant routes through `Renderer.AllowFetch`. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. Site reports a streamed render failure through `OnError`. It can run the configured fallback before headers are sent. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
+`SiteConfig.Handler` supplies the fallback target for the [selected Fetch policy](#renderer-configuration-precedence). Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. Site reports a streamed render failure through `OnError`. It can run the configured fallback before headers are sent. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
 
 `Site` exposes `ServeHTTP`, `Handle`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
 
@@ -498,7 +520,7 @@ Each Site owns a separate cache. Use a separate cache per renderer and site when
 3. Only 200, 301 and 308 can be shared. Set `StatusCodes: []int{http.StatusOK}` to restrict this to 200. A nil slice keeps the defaults and an empty slice denies all statuses. PBSSR rejects cookies, restrictive or unknown cache directives, Pragma and unsupported Vary fields. Cookie and Authorization are always absent on eligible requests. Accept-Encoding is keyed.
 4. Responses larger than a quarter of `MaxBytes` skip storage. The optional `CacheableResponse` predicate can veto remaining candidates. Only a stored response reaches coalesced callers. Otherwise each waiter renders independently in a fresh VM and reports BYPASS. The initiating caller can still receive its own response.
 
-The cache checks the bundle before lookup, including fresh and stale hits. Fixed and byte-backed bundles need only a revision read after publication. Reloadable renderers check file size and modification time, just as they do on a render. Ensure at least one changes when replacing a file. A failed check returns an error and leaves the last validated revision active.
+The cache checks the bundle before lookup, including fresh and stale hits. Fixed and byte-backed bundles need only a revision read after publication. Explicit dev reload compares entry bytes. Legacy reload checks file size and modification time, so ensure at least one changes when replacing a legacy file. A failed check returns an error and leaves the last validated revision active.
 
 Each revision has its own cache entries, misses and refreshes. On observing a replacement or runtime close, the cache drops the previous entries and detaches outstanding work. A render spanning a revision change can finish for its initiator alone. Exact keys and prefixes stay valid across revisions.
 

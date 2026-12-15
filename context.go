@@ -45,7 +45,17 @@ var ErrResponseHeadersTooLarge = errors.New("pbssr: response headers too large")
 var ErrFetchLimitExceeded = fetch.ErrFetchLimitExceeded
 
 // Config configures a reusable Goja SSR Renderer.
+// Nonzero runtime settings and Fetch limits override corresponding flat fields.
+// Setting a nested Handler, Transport, AllowFetch, AllowOutboundFetch or
+// AllowJSCredentials selects all five together. No flat grants carry over.
+// DisableOutboundFetch and runtime flags combine with OR. A non-nil Runtime.Modules replaces Modules.
+// Runtime.Bundle wins as a unit, including its reload policy. Otherwise any
+// runtime source (bytes, FS, path or build directory) selects the nested
+// source fields together. See DOCS.md for Site defaults and body limits.
 type Config struct {
+	Runtime runtime.Config
+	Fetch   fetch.Config
+
 	// BuildDir defaults BundlePath to BuildDir/server/entry-server.cjs.
 	BuildDir string
 	// BundlePath is the path to the compiled SSR bundle (e.g. dist/server/entry-server.cjs).
@@ -108,7 +118,7 @@ type Config struct {
 	// MaxTotalFetchBytes limits combined Fetch request and response bodies per run.
 	// Zero defaults to 32 MiB; negative is unlimited.
 	MaxTotalFetchBytes int64
-	// MaxRequestBodyBytes limits incoming Fetch()/ServeFetch() bodies and each JS fetch() request body.
+	// MaxRequestBodyBytes limits incoming Fetch()/ServeFetch() bodies and defaults Fetch.MaxRequestBodyBytes.
 	// Zero defaults to 1 MiB. Negative disables the limit.
 	MaxRequestBodyBytes int64
 	// MaxRequestHeaderBytes limits each set of parsed or host-selected SSR request headers.
