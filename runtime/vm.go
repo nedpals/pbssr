@@ -55,6 +55,7 @@ type VM struct {
 
 	renders  int
 	lastUsed time.Time
+	created  bool
 }
 
 func (r *Runtime) newVMState() *VM {

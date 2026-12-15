@@ -3,6 +3,7 @@ package fetch
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -52,6 +53,7 @@ func (m *Module) newOperation(v *runtime.VM, state *vmState) goja.Value {
 			err = op.body.writeString(chunk.String())
 		}
 		if err != nil {
+			m.emitBodyError("", err)
 			panic(vm.NewTypeError("fetch: invalid request body: %s", err))
 		}
 		return goja.Undefined()
@@ -77,6 +79,11 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 	}
 
 	if len(call.Arguments) == 0 || goja.IsUndefined(call.Argument(0)) {
+		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			Event:   runtime.EventFetchDecision,
+			Outcome: "denied",
+			Reason:  "missing_url",
+		})
 		return rejectTypeErr("fetch: URL argument is required")
 	}
 
@@ -91,18 +98,31 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 		req.hasBody, bodyErr = op.body.extractRequestBody(vm, req.reqObj, req.headers)
 	}
 	if bodyErr != nil {
+		m.emitBodyError(req.method, bodyErr)
 		return rejectTypeErr("fetch: invalid request body: " + bodyErr.Error())
 	}
 
 	switch req.redirectMode {
 	case "follow", "manual", "error":
 	default:
+		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			Event:   runtime.EventFetchDecision,
+			Outcome: "denied",
+			Reason:  "invalid_redirect_mode",
+			Method:  req.method,
+		})
 		return rejectTypeErr("fetch: invalid redirect mode: " + req.redirectMode)
 	}
 
 	sigObj := extractSignalObject(vm, req.signal)
 	if sigObj != nil {
 		if aborted := sigObj.Get("aborted"); aborted != nil && aborted.ToBoolean() {
+			runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+				Event:   runtime.EventFetchDecision,
+				Outcome: "error",
+				Reason:  "aborted",
+				Method:  req.method,
+			})
 			if err := reject(signalAbortReason(vm, sigObj)); err != nil {
 				panic(err)
 			}
@@ -117,14 +137,32 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 	}
 	canonicalBase := *base
 	if err := normalizeAuthority(&canonicalBase); err != nil {
+		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			Event:   runtime.EventFetchDecision,
+			Outcome: "denied",
+			Reason:  "invalid_origin",
+			Method:  req.method,
+		})
 		return rejectTypeErr("fetch: invalid request origin: " + err.Error())
 	}
 	ref, err := url.Parse(req.rawURL)
 	if err != nil {
+		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			Event:   runtime.EventFetchDecision,
+			Outcome: "denied",
+			Reason:  "invalid_url",
+			Method:  req.method,
+		})
 		return rejectTypeErr("fetch: invalid URL: " + req.rawURL)
 	}
 	resolved := canonicalBase.ResolveReference(ref)
 	if err := normalizeFetchURL(resolved); err != nil {
+		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			Event:   runtime.EventFetchDecision,
+			Outcome: "denied",
+			Reason:  "invalid_url",
+			Method:  req.method,
+		})
 		return rejectTypeErr("fetch: unsupported or invalid URL: " + err.Error())
 	}
 
@@ -210,6 +248,22 @@ func signalAbortReason(vm *goja.Runtime, sigObj *goja.Object) goja.Value {
 	return reason
 }
 
+func (m *Module) emitBodyError(method string, err error) {
+	outcome, reason := "error", "invalid_request_body"
+	switch {
+	case errors.Is(err, ErrRequestBodyTooLarge):
+		outcome, reason = "budget_exceeded", "request_body_too_large"
+	case errors.Is(err, ErrFetchBytesExceeded):
+		outcome, reason = "budget_exceeded", "max_total_fetch_bytes"
+	}
+	runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+		Event:   runtime.EventFetchDecision,
+		Outcome: outcome,
+		Reason:  reason,
+		Method:  method,
+	})
+}
+
 func (m *Module) dispatchFetchSubrequest(
 	v *runtime.VM,
 	state *vmState,
@@ -226,6 +280,12 @@ func (m *Module) dispatchFetchSubrequest(
 		var ok bool
 		addListener, ok = goja.AssertFunction(sigObj.Get("addEventListener"))
 		if !ok {
+			runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+				Event:   runtime.EventFetchDecision,
+				Outcome: "denied",
+				Reason:  "invalid_signal",
+				Method:  req.method,
+			})
 			return "fetch: signal must be an AbortSignal"
 		}
 	}
@@ -238,6 +298,7 @@ func (m *Module) dispatchFetchSubrequest(
 	params := subrequestParams{
 		handler:              handler,
 		budget:               op.body.budget,
+		observer:             m.cfg.Observer,
 		allowFetch:           m.cfg.AllowFetch,
 		allowJSCredentials:   m.cfg.AllowJSCredentials,
 		transport:            m.cfg.Transport,
@@ -272,6 +333,22 @@ func (m *Module) dispatchFetchSubrequest(
 		}
 	})
 	if err != nil {
+		outcome, reason := "budget_exceeded", "async_budget"
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			outcome, reason = "error", "timeout"
+		case errors.Is(err, context.Canceled):
+			outcome, reason = "error", "canceled"
+		case errors.Is(err, runtime.ErrClosed):
+			outcome, reason = "error", "closed"
+		}
+		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    outcome,
+			Reason:     reason,
+			TargetKind: fetchTargetKind(*resolved, *base),
+			Method:     req.method,
+		})
 		return "fetch: " + err.Error()
 	}
 	op.dispatched = true

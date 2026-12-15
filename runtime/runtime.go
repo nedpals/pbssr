@@ -108,6 +108,8 @@ type Config struct {
 	OnInitVM func(*goja.Runtime) error
 	// Logger receives console output from the JS runtime if non-nil.
 	Logger func(level string, args ...any)
+	// Observer receives structured lifecycle decision events outside internal locks.
+	Observer DecisionObserver
 }
 
 // Stats reports runtime counters and pool state for a Runtime.
@@ -139,7 +141,8 @@ type bundleState struct {
 	digest     [sha256.Size]byte
 	program    *goja.Program
 	idle       chan *VM
-	validators int // in-flight candidate owners, protected by loadMu
+	validators int          // in-flight candidate owners, protected by loadMu
+	revision   atomic.Int64 // publication number once published
 }
 
 // Runtime compiles a JS bundle lazily and pools initialized Goja VMs across runs.
@@ -276,21 +279,53 @@ type bundleLoad struct {
 
 var errSuperseded = errors.New("pbssr: bundle revision superseded during initialization")
 
-func (r *Runtime) loadState() (bundleLoad, error) {
+func (r *Runtime) emit(ev DecisionEvent) {
+	EmitDecision(r.cfg.Observer, ev)
+}
+
+// Observer returns the configured decision observer, if any.
+func (r *Runtime) Observer() DecisionObserver {
+	return r.cfg.Observer
+}
+
+func (r *Runtime) loadStateObserved() (bundleLoad, error) {
+	load, rejectReason, err := r.loadState()
+	if err != nil && rejectReason != "" {
+		r.emit(DecisionEvent{
+			Event:   EventLifecycle,
+			Outcome: "revision_rejected",
+			Reason:  rejectReason,
+		})
+	}
+	return load, err
+}
+
+func bundleLoadRejectReason(err error) string {
+	switch {
+	case errors.Is(err, ErrBundleNotFound):
+		return "bundle_not_found"
+	case errors.Is(err, ErrBundleTooLarge):
+		return "bundle_too_large"
+	default:
+		return "load_error"
+	}
+}
+
+func (r *Runtime) loadState() (bundleLoad, string, error) {
 	if !r.cfg.Bundle.devReload {
 		if st := r.current(); st != nil {
-			return bundleLoad{state: st}, nil
+			return bundleLoad{state: st}, "", nil
 		}
 	}
 	r.loadMu.Lock()
 	defer r.loadMu.Unlock()
 	if r.closed() {
-		return bundleLoad{}, ErrClosed
+		return bundleLoad{}, "", ErrClosed
 	}
 	old := r.current()
 	b := r.cfg.Bundle
 	if old != nil && !b.devReload {
-		return bundleLoad{state: old}, nil
+		return bundleLoad{state: old}, "", nil
 	}
 
 	// Even a failed read or a return to the published source supersedes
@@ -301,39 +336,40 @@ func (r *Runtime) loadState() (bundleLoad, error) {
 	if b.legacy && b.kind != bundleBytes {
 		info, err := b.stat()
 		if err != nil {
-			return bundleLoad{}, bundleIOError("stat", err)
+			ioErr := bundleIOError("stat", err)
+			return bundleLoad{}, bundleLoadRejectReason(ioErr), ioErr
 		}
 		if info.Size() > maxBundleBytes {
-			return bundleLoad{}, ErrBundleTooLarge
+			return bundleLoad{}, "bundle_too_large", ErrBundleTooLarge
 		}
 		if old.matches(info) {
-			return bundleLoad{state: old}, nil
+			return bundleLoad{state: old}, "", nil
 		}
 		st.modTime, st.size = info.ModTime(), info.Size()
 	}
 	src, err := b.read()
 	if err != nil {
-		return bundleLoad{}, err
+		return bundleLoad{}, bundleLoadRejectReason(err), err
 	}
 	st.digest = sha256.Sum256(src)
 	if b.devReload && !b.legacy && old != nil && old.digest == st.digest {
-		return bundleLoad{state: old}, nil
+		return bundleLoad{state: old}, "", nil
 	}
 	if pending != nil && pending.digest == st.digest && pending.modTime.Equal(st.modTime) && pending.size == st.size {
 		st = pending
 	} else {
 		st.program, err = b.compile(src)
 		if err != nil {
-			return bundleLoad{}, fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
+			return bundleLoad{}, "compile_error", fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 		}
 		st.idle = make(chan *VM, r.cfg.PoolSize)
 	}
 	if r.closed() {
-		return bundleLoad{}, ErrClosed
+		return bundleLoad{}, "", ErrClosed
 	}
 	r.pending = st
 	st.validators++
-	return bundleLoad{state: st, candidate: true}, nil
+	return bundleLoad{state: st, candidate: true}, "", nil
 }
 
 // Drop the last reference to an unsuccessful candidate so a later attempt
@@ -347,28 +383,30 @@ func (r *Runtime) finishValidation(st *bundleState) {
 	}
 }
 
-func (r *Runtime) publish(ctx context.Context, st *bundleState) (*bundleState, error) {
+func (r *Runtime) publish(ctx context.Context, st *bundleState) (*bundleState, int64, error) {
 	r.loadMu.Lock()
 	defer r.loadMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if r.closed() {
-		return nil, ErrClosed
+		return nil, 0, ErrClosed
 	}
 	if r.state == st {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if r.pending != st {
-		return nil, errSuperseded
+		return nil, 0, errSuperseded
 	}
 	old := r.state
 	r.state = st
 	r.pending = nil
 	r.bundleReloads++
-	return old, nil
+	rev := r.bundleReloads
+	st.revision.Store(rev)
+	return old, rev, nil
 }
 
 var browserOnlyGlobals = []string{"window", "document", "HTMLElement", "Element", "MutationObserver"}
@@ -386,10 +424,20 @@ func wrapBundleExecError(err error) error {
 }
 
 // drain owns the detached pool. No borrower or return can reach it now.
-func (st *bundleState) drain() (err error) {
+func (r *Runtime) drain(st *bundleState, reason string) (err error) {
+	rev := st.revision.Load()
 	for len(st.idle) > 0 {
-		if e := (<-st.idle).dispose(); e != nil {
+		v := <-st.idle
+		if e := v.dispose(); e != nil {
 			err = errors.Join(err, e)
+		}
+		if v.created {
+			r.emit(DecisionEvent{
+				Event:    EventLifecycle,
+				Outcome:  "vm_retired",
+				Reason:   reason,
+				Revision: rev,
+			})
 		}
 	}
 	return err
@@ -415,8 +463,17 @@ func (r *Runtime) checkout(fresh bool) (*bundleState, *VM, error) {
 			return st, v, nil
 		}
 		r.vmEvictions.Add(1)
-		if err := v.dispose(); err != nil {
-			return nil, nil, err
+		disposeErr := v.dispose()
+		if v.created {
+			r.emit(DecisionEvent{
+				Event:    EventLifecycle,
+				Outcome:  "vm_retired",
+				Reason:   "idle_expired",
+				Revision: st.revision.Load(),
+			})
+		}
+		if disposeErr != nil {
+			return nil, nil, disposeErr
 		}
 	}
 }
@@ -501,7 +558,7 @@ func (r *Runtime) validate(ctx context.Context, alwaysInit bool, required [][]st
 			return 0, ErrClosed
 		}
 	}
-	load, err := r.loadState()
+	load, err := r.loadStateObserved()
 	if err != nil {
 		return 0, err
 	}
@@ -539,7 +596,7 @@ func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	load, err := r.loadState()
+	load, err := r.loadStateObserved()
 	if err != nil {
 		return err
 	}
@@ -588,12 +645,20 @@ func (r *Runtime) Close() error {
 	}
 	close(r.closing)
 	st := r.state
+	rev := r.bundleReloads
 	r.state = nil
 	r.mu.Unlock()
 
+	r.emit(DecisionEvent{
+		Event:    EventLifecycle,
+		Outcome:  "closed",
+		Reason:   "close",
+		Revision: rev,
+	})
+
 	go func() {
 		if st != nil {
-			r.drainErr = st.drain()
+			r.drainErr = r.drain(st, "closed")
 		}
 		r.activity.Wait()
 		close(r.drained)
@@ -679,6 +744,7 @@ func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
 		return fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
 	}
 	v.entry = globalObj.ToObject(gojaVM)
+	v.created = true
 	r.vmCreations.Add(1)
 	return nil
 }
@@ -749,7 +815,7 @@ func (r *Runtime) run(ctx context.Context, opts RunOptions, method string, fn fu
 	if fn == nil {
 		return errors.New("pbssr: nil run callback")
 	}
-	load, err := r.loadState()
+	load, err := r.loadStateObserved()
 	if err != nil {
 		return err
 	}
@@ -771,37 +837,108 @@ func (r *Runtime) run(ctx context.Context, opts RunOptions, method string, fn fu
 	return err
 }
 
-func (r *Runtime) initialize(ctx context.Context, load bundleLoad, v *VM) error {
+func ctxLifecycleReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "canceled"
+}
+
+func (r *Runtime) initialize(ctx context.Context, load bundleLoad, v *VM, createReason string) error {
 	if load.candidate {
 		defer r.finishValidation(load.state)
 	}
 	if err := ctx.Err(); err != nil {
+		if load.candidate {
+			r.emit(DecisionEvent{
+				Event:   EventLifecycle,
+				Outcome: "revision_rejected",
+				Reason:  ctxLifecycleReason(err),
+			})
+		}
 		return err
 	}
 	if v.entry == nil {
 		if err := r.initVM(v, load.state.program); err != nil {
+			if load.candidate {
+				reason := "init_error"
+				if strings.Contains(err.Error(), "not found after executing bundle") {
+					reason = "missing_global"
+				}
+				r.emit(DecisionEvent{
+					Event:   EventLifecycle,
+					Outcome: "revision_rejected",
+					Reason:  reason,
+				})
+			}
 			return err
 		}
+		r.emit(DecisionEvent{
+			Event:    EventLifecycle,
+			Outcome:  "vm_created",
+			Reason:   createReason,
+			Revision: load.state.revision.Load(),
+		})
 	}
 	if r.checkEntry != nil && (load.candidate || load.explicit) {
 		if err := r.checkEntry(v.entry, load.method); err != nil {
+			if load.candidate {
+				r.emit(DecisionEvent{
+					Event:   EventLifecycle,
+					Outcome: "revision_rejected",
+					Reason:  "entry_invalid",
+				})
+			}
 			return err
 		}
 	}
 	for _, alternatives := range load.required {
 		if _, _, err := entry.Resolve(v.entry, alternatives...); err != nil {
+			if load.candidate {
+				r.emit(DecisionEvent{
+					Event:   EventLifecycle,
+					Outcome: "revision_rejected",
+					Reason:  "entry_invalid",
+				})
+			}
 			return err
 		}
 	}
 	if !load.candidate {
 		return nil
 	}
-	old, err := r.publish(ctx, load.state)
+	old, publishedRev, err := r.publish(ctx, load.state)
 	if err != nil {
+		if !errors.Is(err, ErrClosed) {
+			reason := "publish_error"
+			switch {
+			case errors.Is(err, errSuperseded):
+				reason = "superseded"
+			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+				reason = ctxLifecycleReason(err)
+			}
+			r.emit(DecisionEvent{
+				Event:   EventLifecycle,
+				Outcome: "revision_rejected",
+				Reason:  reason,
+			})
+		}
 		return err
 	}
+	if publishedRev > 0 {
+		reason := "initial"
+		if old != nil {
+			reason = "reloaded"
+		}
+		r.emit(DecisionEvent{
+			Event:    EventLifecycle,
+			Outcome:  "revision_published",
+			Reason:   reason,
+			Revision: publishedRev,
+		})
+	}
 	if old != nil {
-		return old.drain()
+		return r.drain(old, "revision_superseded")
 	}
 	return nil
 }
@@ -811,6 +948,19 @@ func (r *Runtime) initialize(ctx context.Context, load bundleLoad, v *VM) error 
 // A nil callback denotes initialization only (Warmup or Validate).
 func (r *Runtime) execute(ctx context.Context, load bundleLoad, v *VM, fresh bool, fn func(context.Context, *VM) error) (pooled bool, err error) {
 	st := load.state
+	createReason := "pool_miss"
+	switch {
+	case load.candidate:
+		createReason = "validation"
+	case fn == nil && load.explicit:
+		createReason = "validate"
+	case fn == nil:
+		createReason = "warmup"
+	case fresh:
+		createReason = "fresh_vm"
+	}
+	retireReason := ""
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopAbort := context.AfterFunc(r.abort, cancel)
@@ -842,8 +992,34 @@ func (r *Runtime) execute(ctx context.Context, load bundleLoad, v *VM, fresh boo
 		if cleanupErr := v.dispose(); cleanupErr != nil {
 			err = errors.Join(err, cleanupErr)
 		}
+		if v.created {
+			reason := retireReason
+			if reason == "" {
+				switch {
+				case err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
+					reason = ctxLifecycleReason(err)
+				case err != nil:
+					reason = "run_error"
+				case r.closed():
+					reason = "closed"
+				case r.current() != st:
+					reason = "revision_superseded"
+				case fresh:
+					reason = "fresh_vm"
+				default:
+					reason = "pool_full"
+				}
+			}
+			r.emit(DecisionEvent{
+				Event:    EventLifecycle,
+				Outcome:  "vm_retired",
+				Reason:   reason,
+				Revision: st.revision.Load(),
+			})
+		}
 	}()
-	if err := r.initialize(ctx, load, v); err != nil {
+	if err := r.initialize(ctx, load, v, createReason); err != nil {
+		retireReason = "init_failed"
 		return false, err
 	}
 	if fn != nil {
@@ -854,19 +1030,27 @@ func (r *Runtime) execute(ctx context.Context, load bundleLoad, v *VM, fresh boo
 			return false, err
 		}
 		if fresh || ctx.Err() != nil {
+			if fresh && ctx.Err() == nil {
+				retireReason = "fresh_vm"
+			}
 			return false, nil
 		}
 		v.renders++
 		if r.cfg.MaxRendersPerVM > 0 && v.renders >= r.cfg.MaxRendersPerVM {
 			r.vmRecycles.Add(1)
+			retireReason = "max_renders"
 			return false, nil
 		}
 		if r.current() != st {
+			retireReason = "revision_superseded"
 			return false, nil
 		}
 		if err := v.reset(); err != nil {
+			retireReason = "reset_error"
 			return false, err
 		}
+	} else if fresh {
+		retireReason = "validation_complete"
 	}
 	return !fresh, nil
 }

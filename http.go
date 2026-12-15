@@ -69,18 +69,76 @@ func isSupportedDocumentMethod(method string) bool {
 	}
 }
 
+func reqMethod(req *http.Request) string {
+	if req == nil {
+		return ""
+	}
+	return req.Method
+}
+
+func (r *Renderer) emitIsolationDenied(req *http.Request, reason string, statusCode int) {
+	r.emit(DecisionEvent{
+		Event:      EventIsolationDecision,
+		Outcome:    "denied",
+		Reason:     reason,
+		StatusCode: statusCode,
+		Method:     reqMethod(req),
+	})
+}
+
+func (r *Renderer) emitIsolationDecision(req *http.Request, decision RequestPrivacyDecision) {
+	outcome := "reusable_vm"
+	if decision.FreshVM {
+		outcome = "fresh_vm"
+	}
+	reason := "public_pooled"
+	var reasons []string
+	if len(decision.Reasons) > 0 {
+		reason = string(decision.Reasons[0])
+		reasons = make([]string, len(decision.Reasons))
+		for i, pr := range decision.Reasons {
+			reasons[i] = string(pr)
+		}
+	} else if decision.FreshVM {
+		reason = "public_fresh_default"
+	}
+	r.emit(DecisionEvent{
+		Event:   EventIsolationDecision,
+		Outcome: outcome,
+		Reason:  reason,
+		Reasons: reasons,
+		Method:  reqMethod(req),
+	})
+}
+
+func canProceedToFetch(req *http.Request) bool {
+	return req != nil && req.URL != nil && isSupportedDocumentMethod(req.Method)
+}
+
 func (r *Renderer) resolveFetchOptions(req *http.Request, opts FetchOptions) (resolvedFetchOptions, error) {
 	if err := r.checkFetchHeaders(req, opts); err != nil {
+		r.emitIsolationDenied(req, "request_headers_too_large", http.StatusRequestHeaderFieldsTooLarge)
 		return resolvedFetchOptions{}, rejectRequestBody(req, err)
 	}
-	return resolveFetchOptions(req, opts, r.cfg.TrustedProxy)
+	resolved, err := resolveFetchOptions(req, opts, r.cfg.TrustedProxy)
+	if err != nil {
+		reason := "invalid_origin"
+		if errors.Is(err, ErrInvalidProxyOrigin) {
+			reason = "invalid_proxy_origin"
+		}
+		r.emitIsolationDenied(req, reason, http.StatusBadRequest)
+		return resolvedFetchOptions{}, err
+	}
+	return resolved, nil
 }
 
 func (r *Renderer) prepareFetch(req *http.Request, location url.URL) (*url.URL, []byte, error) {
 	if req == nil || req.URL == nil {
+		r.emitIsolationDenied(req, "invalid_request", 0)
 		return nil, nil, errors.New("pbssr: fetch requires an HTTP request with a URL")
 	}
 	if !isSupportedDocumentMethod(req.Method) {
+		r.emitIsolationDenied(req, "unsupported_method", 0)
 		return nil, nil, fmt.Errorf("pbssr: unsupported document request method %q", req.Method)
 	}
 	if req.URL.Path != "" {
@@ -90,6 +148,11 @@ func (r *Renderer) prepareFetch(req *http.Request, location url.URL) (*url.URL, 
 
 	reqBody, err := readBoundedRequestBody(req, r.cfg.MaxRequestBodyBytes)
 	if err != nil {
+		if errors.Is(err, ErrRequestBodyTooLarge) {
+			r.emitIsolationDenied(req, "request_body_too_large", http.StatusRequestEntityTooLarge)
+		} else {
+			r.emitIsolationDenied(req, "request_body_error", 0)
+		}
 		return nil, nil, err
 	}
 	return &location, reqBody, nil
@@ -105,6 +168,9 @@ func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision Reque
 	resolved, err := r.resolveFetchOptions(req, options)
 	if err != nil {
 		return nil, err
+	}
+	if canProceedToFetch(req) {
+		r.emitIsolationDecision(req, decision)
 	}
 	return r.fetchResolved(req, resolved, decision)
 }
@@ -159,6 +225,9 @@ func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options 
 	if err != nil {
 		decision.ApplyResponseHeaders(w.Header())
 		return err
+	}
+	if canProceedToFetch(req) {
+		r.emitIsolationDecision(req, decision)
 	}
 	return r.serveFetchResolved(w, req, resolved, decision)
 }

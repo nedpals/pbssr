@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 const maxFetchRedirects = 5
@@ -31,6 +33,7 @@ func IsSubrequest(r *http.Request) bool {
 
 type subrequestParams struct {
 	budget               *runBudget
+	observer             runtime.DecisionObserver
 	handler              http.Handler
 	allowFetch           func(*http.Request) bool
 	allowJSCredentials   bool
@@ -46,6 +49,20 @@ type subrequestParams struct {
 	bodyBytes            []byte
 	hasBody              bool
 	redirectMode         string
+}
+
+func fetchTargetKind(resolved, base url.URL) string {
+	if sameOrigin(resolved, base) || (resolved.Scheme == "http" && resolved.Host == "127.0.0.1") {
+		return "in_process"
+	}
+	return "outbound"
+}
+
+func ctxFetchReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "canceled"
 }
 
 type subrequestResult struct {
@@ -71,19 +88,30 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 	hostHeaders := p.reqHeaders
 
 	for {
+		kind := fetchTargetKind(resolved, p.baseURL)
 		if err := subCtx.Err(); err != nil {
+			runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+				Event:      runtime.EventFetchDecision,
+				Outcome:    "error",
+				Reason:     ctxFetchReason(err),
+				TargetKind: kind,
+				Method:     method,
+			})
 			return subrequestResult{ctxErr: err}
 		}
-
-		sameSiteOrigin := sameOrigin(resolved, p.baseURL)
-		// Modules initialized before a request can retain the Goja location's in-memory origin.
-		inMemoryOrigin := resolved.Scheme == "http" && resolved.Host == "127.0.0.1"
 
 		var bodyReader io.Reader
 		if hasBody {
 			// The first upload was charged during serialization.
 			if redirects > 0 {
 				if err := p.budget.charge(len(bodyBytes)); err != nil {
+					runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+						Event:      runtime.EventFetchDecision,
+						Outcome:    "budget_exceeded",
+						Reason:     "max_total_fetch_bytes",
+						TargetKind: kind,
+						Method:     method,
+					})
 					return subrequestResult{typeErr: err.Error()}
 				}
 			}
@@ -91,7 +119,7 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 		}
 
 		var res subrequestResult
-		if sameSiteOrigin || inMemoryOrigin {
+		if kind == "in_process" {
 			res = executeSameOriginSubrequest(subCtx, p, method, resolved, hostHeaders, headers, bodyReader)
 		} else {
 			res = executeOutboundSubrequest(subCtx, p, method, resolved, headers, bodyReader)
@@ -104,6 +132,14 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 		if isRedirectStatus(res.status) && loc != "" {
 			switch p.redirectMode {
 			case "error":
+				runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+					Event:      runtime.EventFetchDecision,
+					Outcome:    "denied",
+					Reason:     "redirect_error",
+					TargetKind: kind,
+					Method:     method,
+					StatusCode: res.status,
+				})
 				return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: unexpected redirect response", method, resolved.String())}
 			case "manual":
 				res.headers.Del("Set-Cookie")
@@ -112,15 +148,39 @@ func executeSubrequest(subCtx context.Context, p subrequestParams) subrequestRes
 				return res
 			case "follow":
 				if redirects >= maxFetchRedirects {
+					runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+						Event:      runtime.EventFetchDecision,
+						Outcome:    "denied",
+						Reason:     "redirect_limit",
+						TargetKind: kind,
+						Method:     method,
+						StatusCode: res.status,
+					})
 					return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: too many redirects", method, resolved.String())}
 				}
 				nextRef, err := url.Parse(loc)
 				if err != nil {
+					runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+						Event:      runtime.EventFetchDecision,
+						Outcome:    "denied",
+						Reason:     "invalid_redirect_url",
+						TargetKind: kind,
+						Method:     method,
+						StatusCode: res.status,
+					})
 					return subrequestResult{typeErr: "fetch: invalid redirect URL: " + loc}
 				}
 				redirects++
 				next := resolved.ResolveReference(nextRef)
 				if err := normalizeFetchURL(next); err != nil {
+					runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+						Event:      runtime.EventFetchDecision,
+						Outcome:    "denied",
+						Reason:     "invalid_redirect_url",
+						TargetKind: kind,
+						Method:     method,
+						StatusCode: res.status,
+					})
 					return subrequestResult{typeErr: "fetch: invalid redirect URL: " + err.Error()}
 				}
 				if !sameOrigin(*next, resolved) {
@@ -166,16 +226,58 @@ func redirectBodyHeaders(headers http.Header, hasBody bool) http.Header {
 	return next
 }
 
+func emitFetchResponseErr(obs runtime.DecisionObserver, targetKind, method string, status int, err error) {
+	outcome, reason := "error", "response_error"
+	switch {
+	case errors.Is(err, ErrResponseBodyTooLarge):
+		outcome, reason = "budget_exceeded", "response_body_too_large"
+	case errors.Is(err, ErrFetchBytesExceeded):
+		outcome, reason = "budget_exceeded", "max_total_fetch_bytes"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		outcome, reason = "error", ctxFetchReason(err)
+	}
+	runtime.EmitDecision(obs, runtime.DecisionEvent{
+		Event:      runtime.EventFetchDecision,
+		Outcome:    outcome,
+		Reason:     reason,
+		TargetKind: targetKind,
+		Method:     method,
+		StatusCode: status,
+	})
+}
+
 func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, method string, resolved url.URL, hostHeaders, headers http.Header, bodyReader io.Reader) subrequestResult {
+	const kind = "in_process"
 	if p.handler == nil {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     "no_handler",
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: no HTTP handler configured for SSR", method, resolved.String())}
 	}
 	if !p.allowJSCredentials && (headers["Cookie"] != nil || headers["Cookie2"] != nil || headers["Authorization"] != nil) {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     "js_credentials_denied",
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: SSR credentials must come from the host request", method, resolved.String())}
 	}
 
 	req, err := newSubrequest(method, resolved.RequestURI(), bodyReader)
 	if err != nil {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     "invalid_subrequest",
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: invalid subrequest", method, resolved.String())}
 	}
 	ctx, cancel := context.WithCancel(subCtx)
@@ -191,19 +293,52 @@ func executeSameOriginSubrequest(subCtx context.Context, p subrequestParams, met
 			req.Header.Add(k, v)
 		}
 	}
-	if p.allowFetch == nil || !p.allowFetch(req) {
+	if p.allowFetch == nil {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     "no_policy",
+			TargetKind: kind,
+			Method:     method,
+		})
+		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: subrequest is not allowed during SSR", method, resolved.String())}
+	}
+	if !p.allowFetch(req) {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     "policy_denied",
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: subrequest is not allowed during SSR", method, resolved.String())}
 	}
 
 	rec := &limitedRecorder{ResponseRecorder: httptest.NewRecorder(), ctx: ctx, cancel: cancel, budget: p.budget, limit: p.maxRespBytes}
 	p.handler.ServeHTTP(rec, req)
 	if rec.err != nil {
+		emitFetchResponseErr(p.observer, kind, method, 0, rec.err)
 		return responseError(rec.err)
 	}
 	if err := subCtx.Err(); err != nil {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "error",
+			Reason:     ctxFetchReason(err),
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{ctxErr: err}
 	}
 	res := rec.Result()
+	runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+		Event:      runtime.EventFetchDecision,
+		Outcome:    "allowed",
+		Reason:     "policy_allowed",
+		TargetKind: kind,
+		Method:     method,
+		StatusCode: res.StatusCode,
+	})
 	return subrequestResult{status: res.StatusCode, headers: res.Header, body: rec.Body.Bytes()}
 }
 
@@ -219,13 +354,32 @@ func responseError(err error) subrequestResult {
 }
 
 func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, method string, resolved url.URL, headers http.Header, bodyReader io.Reader) subrequestResult {
+	const kind = "outbound"
 	if p.disableOutboundFetch || p.allowOutboundFetch == nil {
+		reason := "no_policy"
+		if p.disableOutboundFetch {
+			reason = "outbound_disabled"
+		}
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     reason,
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: external network requests are disabled during SSR", method, resolved.String())}
 	}
 	ctx, cancel := context.WithCancel(subCtx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, resolved.String(), bodyReader)
 	if err != nil {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     "invalid_request",
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: invalid outbound request", method, resolved.String())}
 	}
 	for k, vals := range headers {
@@ -234,6 +388,13 @@ func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, metho
 		}
 	}
 	if !p.allowOutboundFetch(req) {
+		runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+			Event:      runtime.EventFetchDecision,
+			Outcome:    "denied",
+			Reason:     "policy_denied",
+			TargetKind: kind,
+			Method:     method,
+		})
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: outbound request is not allowed during SSR", method, resolved.String())}
 	}
 	transport := p.transport
@@ -243,7 +404,31 @@ func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, metho
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		if subErr := subCtx.Err(); subErr != nil {
+			runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+				Event:      runtime.EventFetchDecision,
+				Outcome:    "error",
+				Reason:     ctxFetchReason(subErr),
+				TargetKind: kind,
+				Method:     method,
+			})
 			return subrequestResult{ctxErr: subErr}
+		}
+		if errors.Is(err, errSSRFBlocked) {
+			runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+				Event:      runtime.EventFetchDecision,
+				Outcome:    "denied",
+				Reason:     "ssrf_blocked",
+				TargetKind: kind,
+				Method:     method,
+			})
+		} else {
+			runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+				Event:      runtime.EventFetchDecision,
+				Outcome:    "error",
+				Reason:     "transport_error",
+				TargetKind: kind,
+				Method:     method,
+			})
 		}
 		return subrequestResult{typeErr: fmt.Sprintf("fetch: %s %s: %v", method, resolved.String(), err)}
 	}
@@ -256,10 +441,27 @@ func executeOutboundSubrequest(subCtx context.Context, p subrequestParams, metho
 	if err != nil {
 		cancel()
 		if subErr := subCtx.Err(); subErr != nil {
+			runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+				Event:      runtime.EventFetchDecision,
+				Outcome:    "error",
+				Reason:     ctxFetchReason(subErr),
+				TargetKind: kind,
+				Method:     method,
+				StatusCode: resp.StatusCode,
+			})
 			return subrequestResult{ctxErr: subErr}
 		}
+		emitFetchResponseErr(p.observer, kind, method, resp.StatusCode, err)
 		return responseError(err)
 	}
+	runtime.EmitDecision(p.observer, runtime.DecisionEvent{
+		Event:      runtime.EventFetchDecision,
+		Outcome:    "allowed",
+		Reason:     "policy_allowed",
+		TargetKind: kind,
+		Method:     method,
+		StatusCode: resp.StatusCode,
+	})
 	return subrequestResult{
 		status:  resp.StatusCode,
 		headers: resp.Header,

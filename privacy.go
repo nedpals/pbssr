@@ -141,10 +141,16 @@ func hasHostPrivacyHeaders(headers http.Header) bool {
 }
 
 func hasResponsePrivacyHeaders(headers http.Header, allowAbsentCredentials bool) bool {
+	return responsePrivacyHeaderReason(headers, allowAbsentCredentials) != ""
+}
+
+func responsePrivacyHeaderReason(headers http.Header, allowAbsentCredentials bool) string {
 	for name, values := range headers {
 		switch strings.ToLower(name) {
-		case "set-cookie", "pragma":
-			return true
+		case "set-cookie":
+			return "set_cookie"
+		case "pragma":
+			return "cache_control"
 		case "vary":
 			for _, value := range values {
 				for _, field := range strings.Split(value, ",") {
@@ -153,7 +159,7 @@ func hasResponsePrivacyHeaders(headers http.Header, allowAbsentCredentials bool)
 						continue
 					}
 					if !strings.EqualFold(field, "Accept-Encoding") {
-						return true
+						return "vary"
 					}
 				}
 			}
@@ -161,13 +167,13 @@ func hasResponsePrivacyHeaders(headers http.Header, allowAbsentCredentials bool)
 			for _, value := range values {
 				for _, directive := range strings.Split(value, ",") {
 					if !isPublicCacheDirective(directive) {
-						return true
+						return "cache_control"
 					}
 				}
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 func isPublicCacheDirective(directive string) bool {

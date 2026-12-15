@@ -74,6 +74,9 @@ type SiteConfig struct {
 	FallbackOn5xx *bool
 	// OnError observes page render errors and fallback triggers.
 	OnError func(*http.Request, error)
+	// Observer receives structured decision events across all site domains
+	// (isolation, cache, fetch, fallback, and runtime lifecycle) outside locks.
+	Observer DecisionObserver
 }
 
 // Site hosts a built frontend (static assets + SSR pages + SPA shell fallback) over net/http.
@@ -81,6 +84,7 @@ type Site struct {
 	cfg           SiteConfig
 	renderer      *Renderer
 	cache         *ResponseCache
+	observer      DecisionObserver
 	files         fs.FS
 	staticFS      fs.FS
 	clientDir     string
@@ -103,6 +107,9 @@ type Site struct {
 
 func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 	c := cfg.Renderer
+	if c.Observer == nil {
+		c.Observer = cfg.Observer
+	}
 	if cfg.PublicFS != nil {
 		c.BuildDir = "" // Legacy disk default does not apply to embedded Sites.
 	}
@@ -304,7 +311,15 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 
 	var cache *ResponseCache
 	if cfg.Cache != nil && !cfg.Dev {
-		cache = NewResponseCache(renderer, *cfg.Cache)
+		cacheCfg := *cfg.Cache
+		if cacheCfg.Observer == nil {
+			cacheCfg.Observer = renderer.Observer()
+		}
+		cache = NewResponseCache(renderer, cacheCfg)
+	}
+	observer := cfg.Observer
+	if observer == nil {
+		observer = renderer.Observer()
 	}
 
 	allowMethods := cfg.AllowMethods
@@ -320,6 +335,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		cfg:           cfg,
 		renderer:      renderer,
 		cache:         cache,
+		observer:      observer,
 		files:         files,
 		staticFS:      staticFS,
 		clientDir:     clientDir,
@@ -411,6 +427,21 @@ func (s *Site) Cache() *ResponseCache {
 	return s.cache
 }
 
+// Observer returns the site's configured decision observer, if any.
+func (s *Site) Observer() DecisionObserver {
+	if s == nil {
+		return nil
+	}
+	return s.observer
+}
+
+func (s *Site) emit(ev DecisionEvent) {
+	if s == nil {
+		return
+	}
+	runtime.EmitDecision(s.observer, ev)
+}
+
 // StaticFS returns the filesystem exposed for public static assets.
 func (s *Site) StaticFS() fs.FS {
 	return s.staticFS
@@ -476,7 +507,11 @@ func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, erro
 	if err != nil {
 		return nil, err
 	}
-	return s.fetch(req, resolved, EvaluateRequestPrivacy(req, opts))
+	decision := EvaluateRequestPrivacy(req, opts)
+	if canProceedToFetch(req) {
+		s.renderer.emitIsolationDecision(req, decision)
+	}
+	return s.fetch(req, resolved, decision)
 }
 
 func (s *Site) resolveFetchOptions(req *http.Request, opts FetchOptions) (resolvedFetchOptions, error) {
@@ -535,15 +570,58 @@ func (s *Site) reportError(req *http.Request, err error) {
 // The caller must authorize the page before attempting fallback.
 // handled reports whether the shell response was committed.
 func (s *Site) TryServeFallbackShell(w http.ResponseWriter, req *http.Request) (handled bool, err error) {
+	return s.tryServeFallbackShell(w, req, "")
+}
+
+func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, triggerReason string) (handled bool, err error) {
 	if responseCommitted(w) {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "headers_committed",
+			Method:  reqMethod(req),
+		})
 		return false, errResponseCommitted
 	}
-	if !s.cfg.FallbackToShell || s.shellSubstitutionErr != nil || req == nil || IsSubrequest(req) ||
-		(req.Method != http.MethodGet && req.Method != http.MethodHead) {
+	if !s.cfg.FallbackToShell || s.shellSubstitutionErr != nil {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "no_shell",
+			Method:  reqMethod(req),
+		})
+		return false, nil
+	}
+	if req == nil || IsSubrequest(req) {
+		reason := "invalid_request"
+		if req != nil {
+			reason = "subrequest"
+		}
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "denied",
+			Reason:  reason,
+			Method:  reqMethod(req),
+		})
+		return false, nil
+	}
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "method_not_allowed",
+			Method:  reqMethod(req),
+		})
 		return false, nil
 	}
 	shell, err := s.Shell()
 	if err != nil {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "shell_unavailable",
+			Method:  reqMethod(req),
+		})
 		return false, err
 	}
 	if s.cfg.Dev {
@@ -551,22 +629,73 @@ func (s *Site) TryServeFallbackShell(w http.ResponseWriter, req *http.Request) (
 	}
 	tracked := &responseTracker{ResponseWriter: w}
 	err = writeShell(tracked, req, http.StatusOK, shell)
+	if tracked.committed {
+		var reasons []string
+		if triggerReason != "" {
+			reasons = []string{"explicit_shell", triggerReason}
+		}
+		s.emit(DecisionEvent{
+			Event:      EventFallbackDecision,
+			Outcome:    "served",
+			Reason:     "explicit_shell",
+			Reasons:    reasons,
+			StatusCode: http.StatusOK,
+			Method:     reqMethod(req),
+		})
+	} else {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "shell_write_failed",
+			Method:  reqMethod(req),
+		})
+	}
 	return tracked.committed, err
 }
 
-func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error) bool {
+func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, triggerReason string, upstreamStatus int) bool {
 	s.reportError(req, err)
 	if responseCommitted(w) {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "headers_committed",
+			Method:  reqMethod(req),
+		})
 		return true
 	}
-	if errors.Is(err, ErrInvalidProxyOrigin) || errors.Is(err, ErrRequestHeadersTooLarge) {
+	if errors.Is(err, ErrInvalidProxyOrigin) {
+		s.emit(DecisionEvent{
+			Event:      EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     "invalid_proxy_origin",
+			StatusCode: http.StatusBadRequest,
+			Method:     reqMethod(req),
+		})
+		return false
+	}
+	if errors.Is(err, ErrRequestHeadersTooLarge) {
+		s.emit(DecisionEvent{
+			Event:      EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     "request_headers_too_large",
+			StatusCode: http.StatusRequestHeaderFieldsTooLarge,
+			Method:     reqMethod(req),
+		})
 		return false
 	}
 	if s.cfg.Fallback != nil {
+		s.emit(DecisionEvent{
+			Event:      EventFallbackDecision,
+			Outcome:    "served",
+			Reason:     triggerReason,
+			StatusCode: upstreamStatus,
+			Method:     reqMethod(req),
+		})
 		s.cfg.Fallback(w, req, err)
 		return true
 	}
-	handled, shellErr := s.TryServeFallbackShell(w, req)
+	handled, shellErr := s.tryServeFallbackShell(w, req, triggerReason)
 	if handled && shellErr != nil {
 		s.reportError(req, shellErr)
 	}
@@ -716,6 +845,7 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 		if ct := req.Header.Get("Content-Type"); ct != "" {
 			left := byteLimit(s.renderer.cfg.MaxRequestHeaderBytes)
 			if !left.takeHeaders(opts.RequestHeaders, "Content-Type") || !left.takeHeader("Content-Type", ct) {
+				s.renderer.emitIsolationDenied(req, "request_headers_too_large", http.StatusRequestHeaderFieldsTooLarge)
 				return opts, rejectRequestBody(req, ErrRequestHeadersTooLarge)
 			}
 			headers := opts.RequestHeaders.Clone()
@@ -826,6 +956,9 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	if err != nil {
 		return nil, false, err
 	}
+	if canProceedToFetch(req) {
+		s.renderer.emitIsolationDecision(req, decision)
+	}
 
 	if s.cfg.Stream {
 		tracked := &responseTracker{ResponseWriter: w}
@@ -844,7 +977,13 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	if err != nil {
 		if committed {
 			s.reportError(req, err)
-		} else if !s.tryFallback(w, req, err) {
+			s.emit(DecisionEvent{
+				Event:   EventFallbackDecision,
+				Outcome: "skipped",
+				Reason:  "headers_committed",
+				Method:  reqMethod(req),
+			})
+		} else if !s.tryFallback(w, req, err, "render_error", 0) {
 			writeSiteError(w, err)
 		}
 		return err
@@ -856,12 +995,22 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 
 	if s.ShouldFallback(res) {
 		err := &PageStatusError{StatusCode: res.StatusCode, ContentType: res.Header.Get("Content-Type")}
-		if s.tryFallback(w, req, err) {
+		triggerReason := "non_html_2xx"
+		if res.StatusCode >= http.StatusInternalServerError {
+			triggerReason = "status_5xx"
+		}
+		if s.tryFallback(w, req, err, triggerReason, res.StatusCode) {
 			return err
 		}
 	}
 	if err := WritePageResponse(w, req, res); err != nil {
 		s.reportError(req, err)
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "headers_committed",
+			Method:  reqMethod(req),
+		})
 		return err
 	}
 	return nil
@@ -894,7 +1043,20 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				evaluateRequestPrivacy(r, opts, w.Header()).ApplyResponseHeaders(w.Header())
 			}
 			s.reportError(r, err)
-			if !responseCommitted(w) {
+			if responseCommitted(w) {
+				s.emit(DecisionEvent{
+					Event:   EventFallbackDecision,
+					Outcome: "skipped",
+					Reason:  "headers_committed",
+					Method:  reqMethod(r),
+				})
+			} else {
+				s.emit(DecisionEvent{
+					Event:   EventFallbackDecision,
+					Outcome: "denied",
+					Reason:  "options_error",
+					Method:  reqMethod(r),
+				})
 				writeSiteError(w, err)
 			}
 			return

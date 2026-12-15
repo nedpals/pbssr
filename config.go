@@ -13,6 +13,7 @@ import (
 type rendererConfig struct {
 	Runtime                runtime.Config
 	Fetch                  fetch.Config
+	Observer               DecisionObserver
 	TrustedProxy           *TrustedProxyPolicy
 	MaxRequestBodyBytes    int64
 	MaxRequestHeaderBytes  int64
@@ -55,6 +56,9 @@ func (c Config) runtimeConfig() runtime.Config {
 	if r.Logger == nil {
 		r.Logger = c.Logger
 	}
+	if r.Observer == nil {
+		r.Observer = c.Observer
+	}
 	return r
 }
 
@@ -76,9 +80,13 @@ func (c Config) normalize(r runtime.Config) rendererConfig {
 	f.MaxTotalFetchBytes = cmp.Or(f.MaxTotalFetchBytes, c.MaxTotalFetchBytes)
 	f.MaxFetchResponseBytes = cmp.Or(f.MaxFetchResponseBytes, c.MaxFetchResponseBytes)
 	f.MaxRequestBodyBytes = cmp.Or(f.MaxRequestBodyBytes, c.MaxRequestBodyBytes)
+	if f.Observer == nil {
+		f.Observer = c.Observer
+	}
 	return rendererConfig{
 		Runtime:                r.Normalized(),
 		Fetch:                  f.Normalized(),
+		Observer:               c.Observer,
 		TrustedProxy:           c.TrustedProxy,
 		MaxRequestBodyBytes:    cmp.Or(c.MaxRequestBodyBytes, defaultMaxRequestBodyBytes),
 		MaxRequestHeaderBytes:  cmp.Or(c.MaxRequestHeaderBytes, defaultMaxHeaderBytes),

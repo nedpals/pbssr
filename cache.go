@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 const (
@@ -63,6 +65,9 @@ type CacheConfig struct {
 	CacheableResponse func(res *http.Response) bool
 	// Now provides the current time. Defaults to time.Now.
 	Now func() time.Time
+	// Observer receives structured cache decision events outside internal locks.
+	// Defaults to the wrapped Renderer's observer when nil.
+	Observer DecisionObserver
 }
 
 // CacheStats reports hit/miss counters and current occupancy for a ResponseCache.
@@ -90,11 +95,41 @@ func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 }
 
 func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool) {
-	if !decision.SharedCacheEligible || req.URL.Opaque != "" {
-		return "", false
+	key, ok, _ := requestCacheKeyWithReason(req, opts, decision)
+	return key, ok
+}
+
+func bypassReasonForPrivacy(decision RequestPrivacyDecision) string {
+	if decision.Visibility == Private {
+		return "private_request"
+	}
+	switch {
+	case slices.Contains(decision.Reasons, ReasonBypassCache):
+		return "bypass_cache"
+	case slices.Contains(decision.Reasons, ReasonFreshVM):
+		return "fresh_vm"
+	case slices.Contains(decision.Reasons, ReasonUncacheableMethod):
+		return "method"
+	case slices.Contains(decision.Reasons, ReasonRequestCacheControl):
+		return "cache_control"
+	case slices.Contains(decision.Reasons, ReasonMissingCachePartition):
+		return "missing_cache_partition"
+	case slices.Contains(decision.Reasons, ReasonHandlerOverride):
+		return "handler_override"
+	default:
+		return "not_eligible"
+	}
+}
+
+func requestCacheKeyWithReason(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool, string) {
+	if !decision.SharedCacheEligible {
+		return "", false, bypassReasonForPrivacy(decision)
+	}
+	if req.URL.Opaque != "" {
+		return "", false, "opaque_url"
 	}
 	if len(opts.RequestHeaders) > 0 || len(opts.SubrequestHeaders) > 0 {
-		return "", false
+		return "", false, "forwarded_headers"
 	}
 	authority := opts.Origin
 	// Preserve the default-origin invalidation prefix.
@@ -104,7 +139,7 @@ func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision Requ
 	// Keep URL prefixes usable for invalidation across all variants.
 	uri := req.URL.RequestURI()
 	if strings.ContainsRune(uri, '\x00') {
-		return "", false
+		return "", false, "invalid_uri"
 	}
 	key := req.Method + "|" + authority + "|" + uri
 	if opts.CachePartition != "" {
@@ -116,7 +151,7 @@ func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision Requ
 	for name, values := range req.Header {
 		if strings.EqualFold(name, "Accept-Encoding") {
 			if encodings != nil || len(values) == 0 {
-				return "", false
+				return "", false, "invalid_accept_encoding"
 			}
 			encodings = values
 		}
@@ -129,7 +164,7 @@ func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision Requ
 		}
 		key += variant.String()
 	}
-	return key, true
+	return key, true, ""
 }
 
 // DefaultCacheableResponse reports mandatory response eligibility. A cache
@@ -146,12 +181,28 @@ func DefaultCacheableResponse(res *http.Response) bool {
 	}
 }
 
-func (c *ResponseCache) shareable(res *http.Response) bool {
-	return DefaultCacheableResponse(res) && (c.cfg.StatusCodes == nil || slices.Contains(c.cfg.StatusCodes, res.StatusCode))
-}
-
-func (c *ResponseCache) storable(res *http.Response, size int) bool {
-	return int64(size) <= c.cfg.MaxBytes/4 && (c.cfg.CacheableResponse == nil || c.cfg.CacheableResponse(res))
+func (c *ResponseCache) evaluateStore(res *http.Response, size int) (bool, string) {
+	if res == nil {
+		return false, "nil_response"
+	}
+	switch res.StatusCode {
+	case http.StatusOK, http.StatusMovedPermanently, http.StatusPermanentRedirect:
+	default:
+		return false, "status"
+	}
+	if c.cfg.StatusCodes != nil && !slices.Contains(c.cfg.StatusCodes, res.StatusCode) {
+		return false, "status"
+	}
+	if reason := responsePrivacyHeaderReason(res.Header, true); reason != "" {
+		return false, reason
+	}
+	if int64(size) > c.cfg.MaxBytes/4 {
+		return false, "response_too_large"
+	}
+	if c.cfg.CacheableResponse != nil && !c.cfg.CacheableResponse(res) {
+		return false, "predicate_rejected"
+	}
+	return true, ""
 }
 
 func hasCacheDirective(header http.Header, names ...string) bool {
@@ -228,10 +279,12 @@ func (e *cacheEntry) cloneResponse(req *http.Request) *http.Response {
 }
 
 type inflightCall struct {
-	done   chan struct{}
-	entry  *cacheEntry
-	err    error
-	shared bool // published only on completion, after all policy checks
+	done     chan struct{}
+	entry    *cacheEntry
+	err      error
+	shared   bool // published only on completion, after all policy checks
+	method   string
+	revision int64
 }
 
 // ResponseCache wraps a Renderer with bounded LRU/TTL caching, singleflight
@@ -283,6 +336,9 @@ func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Observer == nil && renderer != nil {
+		cfg.Observer = renderer.Observer()
+	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &ResponseCache{
 		renderer:     renderer,
@@ -313,17 +369,37 @@ func (c *ResponseCache) Key(req *http.Request, opts FetchOptions) (string, bool)
 	return c.key(req, resolved, EvaluateRequestPrivacy(req, opts))
 }
 
+// Observer returns the configured cache decision observer, if any.
+func (c *ResponseCache) Observer() DecisionObserver {
+	if c == nil {
+		return nil
+	}
+	return c.cfg.Observer
+}
+
+func (c *ResponseCache) emit(ev DecisionEvent) {
+	if c == nil {
+		return
+	}
+	runtime.EmitDecision(c.cfg.Observer, ev)
+}
+
 func (c *ResponseCache) key(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool) {
-	key, ok := requestCacheKey(req, opts, decision)
+	key, ok, _ := c.keyWithReason(req, opts, decision)
+	return key, ok
+}
+
+func (c *ResponseCache) keyWithReason(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool, string) {
+	key, ok, reason := requestCacheKeyWithReason(req, opts, decision)
 	if !ok || c.cfg.KeyFunc == nil {
-		return key, ok
+		return key, ok, reason
 	}
 	variant, ok := c.cfg.KeyFunc(req.Clone(req.Context()), opts.FetchOptions)
 	if !ok || variant == "" {
-		return "", false
+		return "", false, "key_func_rejected"
 	}
 	sum := sha256.Sum256([]byte(variant))
-	return key + "\x00custom=" + hex.EncodeToString(sum[:]), true
+	return key + "\x00custom=" + hex.EncodeToString(sum[:]), true, ""
 }
 
 // Fetch serves req from cache when eligible, falling back to the underlying Renderer.
@@ -348,6 +424,9 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, options FetchOptions,
 	if err != nil {
 		return nil, "", err
 	}
+	if canProceedToFetch(req) {
+		c.renderer.emitIsolationDecision(req, decision)
+	}
 	return c.fetchResolvedWithStatus(req, opts, decision)
 }
 
@@ -355,9 +434,15 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 	if c.closed.Load() {
 		return nil, "", ErrClosed
 	}
-	key, cacheable := c.key(req, opts, decision)
+	key, cacheable, bypassReason := c.keyWithReason(req, opts, decision)
 	if !cacheable {
 		c.bypasses.Add(1)
+		c.emit(DecisionEvent{
+			Event:   EventCacheDecision,
+			Outcome: "bypass",
+			Reason:  bypassReason,
+			Method:  reqMethod(req),
+		})
 		res, err := c.renderer.fetchResolved(req, opts, decision)
 		return res, CacheBypass, err
 	}
@@ -385,45 +470,106 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 		c.mu.Unlock()
 		return nil, "", ErrClosed
 	}
-	if c.syncRevisionLocked() != revision {
+	syncedRev, revInvalidated := c.syncRevisionLocked()
+	if syncedRev != revision {
 		c.mu.Unlock()
+		if revInvalidated {
+			c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+		}
+		c.emit(DecisionEvent{
+			Event:    EventCacheDecision,
+			Outcome:  "bypass",
+			Reason:   "revision_mismatch",
+			Revision: revision,
+			Method:   reqMethod(req),
+		})
 		return c.renderIndependent(req, opts, decision)
 	}
 
+	missReason := "not_found"
 	if elem, ok := c.entries[key]; ok {
 		entry := elem.Value.(*cacheEntry)
 		if now.Before(entry.freshUntil) {
 			c.lru.MoveToFront(elem)
 			c.hits.Add(1)
 			cloned := entry.cloneResponse(req)
+			status := entry.statusCode
 			c.mu.Unlock()
+			if revInvalidated {
+				c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+			}
+			c.emit(DecisionEvent{
+				Event:      EventCacheDecision,
+				Outcome:    "hit",
+				Reason:     "fresh",
+				Revision:   revision,
+				StatusCode: status,
+				Method:     reqMethod(req),
+			})
 			return cloned, CacheHit, nil
 		}
 		if c.cfg.StaleWhileRevalidate > 0 && now.Before(entry.staleUntil) {
 			c.lru.MoveToFront(elem)
 			c.staleHits.Add(1)
 			cloned := entry.cloneResponse(req)
+			status := entry.statusCode
 			if c.revalidating[key] == nil && c.inflight[key] == nil && c.active < c.cfg.MaxInFlight {
-				c.startLocked(key, req, opts, decision, c.revalidating)
+				c.startLocked(key, req, opts, decision, revision, c.revalidating)
 			}
 			c.mu.Unlock()
+			if revInvalidated {
+				c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+			}
+			c.emit(DecisionEvent{
+				Event:      EventCacheDecision,
+				Outcome:    "stale",
+				Reason:     "stale_while_revalidate",
+				Revision:   revision,
+				StatusCode: status,
+				Method:     reqMethod(req),
+			})
 			return cloned, CacheStale, nil
 		}
 		c.removeLocked(elem)
+		missReason = "expired"
 	}
 
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
+		if revInvalidated {
+			c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+		}
 		select {
 		case <-call.done:
 			if err := req.Context().Err(); err != nil {
 				return nil, "", err
 			}
 			if !call.shared || c.closed.Load() || c.renderer.rt.Revision() != revision {
+				reason := "not_shared"
+				if c.closed.Load() {
+					reason = "closed"
+				} else if c.renderer.rt.Revision() != revision {
+					reason = "revision_mismatch"
+				}
+				c.emit(DecisionEvent{
+					Event:    EventCacheDecision,
+					Outcome:  "bypass",
+					Reason:   reason,
+					Revision: revision,
+					Method:   reqMethod(req),
+				})
 				// Never join another flight or publish the independent response.
 				return c.renderIndependent(req, opts, decision)
 			}
 			c.coalesced.Add(1)
+			c.emit(DecisionEvent{
+				Event:      EventCacheDecision,
+				Outcome:    "coalesced",
+				Reason:     "inflight_shared",
+				Revision:   revision,
+				StatusCode: call.entry.statusCode,
+				Method:     reqMethod(req),
+			})
 			return call.entry.cloneResponse(req), CacheCoalesced, nil
 		case <-req.Context().Done():
 			return nil, "", req.Context().Err()
@@ -432,21 +578,52 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 
 	if err := req.Context().Err(); err != nil {
 		c.mu.Unlock()
+		if revInvalidated {
+			c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+		}
 		return nil, "", err
 	}
 
 	if c.active >= c.cfg.MaxInFlight {
 		c.mu.Unlock()
+		if revInvalidated {
+			c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+		}
+		c.emit(DecisionEvent{
+			Event:    EventCacheDecision,
+			Outcome:  "bypass",
+			Reason:   "max_inflight",
+			Revision: revision,
+			Method:   reqMethod(req),
+		})
 		return c.renderIndependent(req, opts, decision)
 	}
 	c.misses.Add(1)
-	call := c.startLocked(key, req, opts, decision, c.inflight)
+	call := c.startLocked(key, req, opts, decision, revision, c.inflight)
 	c.mu.Unlock()
+	if revInvalidated {
+		c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+	}
 	select {
 	case <-call.done:
 		if call.err != nil {
+			c.emit(DecisionEvent{
+				Event:    EventCacheDecision,
+				Outcome:  "miss",
+				Reason:   "render_error",
+				Revision: revision,
+				Method:   reqMethod(req),
+			})
 			return nil, "", call.err
 		}
+		c.emit(DecisionEvent{
+			Event:      EventCacheDecision,
+			Outcome:    "miss",
+			Reason:     missReason,
+			Revision:   revision,
+			StatusCode: call.entry.statusCode,
+			Method:     reqMethod(req),
+		})
 		return call.entry.cloneResponse(req), CacheMiss, nil
 	case <-req.Context().Done():
 		return nil, "", req.Context().Err()
@@ -492,8 +669,12 @@ func readAndCloseBody(res *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-func (c *ResponseCache) startLocked(key string, req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) *inflightCall {
-	call := &inflightCall{done: make(chan struct{})}
+func (c *ResponseCache) startLocked(key string, req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision, revision int64, work map[string]*inflightCall) *inflightCall {
+	call := &inflightCall{
+		done:     make(chan struct{}),
+		method:   reqMethod(req),
+		revision: revision,
+	}
 	work[key] = call
 	c.active++
 	c.bgWg.Add(1)
@@ -505,11 +686,12 @@ func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request
 	defer c.bgWg.Done()
 	defer close(call.done)
 	approved := false
+	rejectReason := ""
 	defer func() {
 		if recover() != nil {
 			call.err = errors.New("pbssr: panic during cached render")
 		}
-		c.finish(key, call, work, approved)
+		c.finish(key, call, work, approved, rejectReason)
 	}()
 	res, err := c.renderer.fetchResolved(req, opts, decision)
 	if err != nil {
@@ -523,26 +705,56 @@ func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request
 	}
 	// Snapshot before the optional predicate so it cannot alter the result.
 	call.entry = newCacheEntry(key, res, body, c.cfg.Now(), c.cfg.TTL, c.cfg.StaleWhileRevalidate)
-	approved = c.shareable(res) && c.storable(res, len(body))
+	approved, rejectReason = c.evaluateStore(res, len(body))
 }
 
-func (c *ResponseCache) finish(key string, call *inflightCall, work map[string]*inflightCall, approved bool) {
+func (c *ResponseCache) finish(key string, call *inflightCall, work map[string]*inflightCall, approved bool, rejectReason string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.active--
 	// A run may have loaded a different bundle, or a predicate may have
 	// blocked across a publication. Never relabel that result.
-	c.syncRevisionLocked()
+	syncedRev, revInvalidated := c.syncRevisionLocked()
+	var rejectEvent *DecisionEvent
 	if work[key] != call {
-		return // Detached by invalidation or a concurrent restriction.
+		// Detached by invalidation or a concurrent restriction.
+		if !c.closed.Load() && call.err == nil && call.entry != nil {
+			reason := "invalidated"
+			if syncedRev != call.revision {
+				reason = "revision_mismatch"
+			}
+			rejectEvent = &DecisionEvent{
+				Event:      EventCacheDecision,
+				Outcome:    "store_rejected",
+				Reason:     reason,
+				Revision:   syncedRev,
+				StatusCode: call.entry.statusCode,
+				Method:     call.method,
+			}
+		}
+		c.mu.Unlock()
+		if revInvalidated {
+			c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+		}
+		if rejectEvent != nil {
+			c.emit(*rejectEvent)
+		}
+		return
 	}
 	delete(work, key)
 	if c.closed.Load() || call.err != nil {
+		c.mu.Unlock()
+		if revInvalidated {
+			c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+		}
 		return
 	}
 	if approved {
 		c.putLocked(key, call.entry)
 		call.shared = true
+		c.mu.Unlock()
+		if revInvalidated {
+			c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+		}
 		return
 	}
 	// A refresh can overlap a new miss after expiry. Neither can publish
@@ -552,6 +764,23 @@ func (c *ResponseCache) finish(key string, call *inflightCall, work map[string]*
 	}
 	delete(c.inflight, key)
 	delete(c.revalidating, key)
+	if call.entry != nil {
+		rejectEvent = &DecisionEvent{
+			Event:      EventCacheDecision,
+			Outcome:    "store_rejected",
+			Reason:     rejectReason,
+			Revision:   syncedRev,
+			StatusCode: call.entry.statusCode,
+			Method:     call.method,
+		}
+	}
+	c.mu.Unlock()
+	if revInvalidated {
+		c.emit(DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
+	}
+	if rejectEvent != nil {
+		c.emit(*rejectEvent)
+	}
 }
 
 func (c *ResponseCache) removeLocked(elem *list.Element) {
@@ -599,42 +828,69 @@ func (c *ResponseCache) invalidateWorkLocked(matches func(string) bool) {
 // Invalidate removes a key and prevents its in-flight renders from caching results.
 func (c *ResponseCache) Invalidate(key string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.invalidateWorkLocked(func(candidate string) bool { return candidate == key })
 	if elem, ok := c.entries[key]; ok {
 		c.removeLocked(elem)
 	}
+	rev := c.revision
+	c.mu.Unlock()
+	c.emit(DecisionEvent{
+		Event:    EventCacheDecision,
+		Outcome:  "invalidated",
+		Reason:   "key",
+		Revision: rev,
+	})
 }
 
 // InvalidatePrefix removes all cached entries whose key starts with prefix.
 func (c *ResponseCache) InvalidatePrefix(prefix string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.invalidateWorkLocked(func(key string) bool { return strings.HasPrefix(key, prefix) })
 	for k, elem := range c.entries {
 		if strings.HasPrefix(k, prefix) {
 			c.removeLocked(elem)
 		}
 	}
+	rev := c.revision
+	c.mu.Unlock()
+	c.emit(DecisionEvent{
+		Event:    EventCacheDecision,
+		Outcome:  "invalidated",
+		Reason:   "prefix",
+		Revision: rev,
+	})
 }
 
 // Purge removes all entries from the cache.
 func (c *ResponseCache) Purge() {
+	c.purge("purge")
+}
+
+func (c *ResponseCache) purge(reason string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.purgeLocked()
+	rev := c.revision
+	c.mu.Unlock()
+	c.emit(DecisionEvent{
+		Event:    EventCacheDecision,
+		Outcome:  "invalidated",
+		Reason:   reason,
+		Revision: rev,
+	})
 }
 
 // A publication number never repeats. Matching at admission and completion
 // proves the render ran on that revision. Detached calls retain their capacity
 // until finish, and identity checks protect replacement work under the same key.
-func (c *ResponseCache) syncRevisionLocked() int64 {
+func (c *ResponseCache) syncRevisionLocked() (int64, bool) {
 	current := c.renderer.rt.Revision()
 	if current != c.revision {
+		invalidated := c.revision != 0
 		c.purgeLocked()
 		c.revision = current
+		return current, invalidated
 	}
-	return current
+	return current, false
 }
 
 func (c *ResponseCache) purgeLocked() {
@@ -649,7 +905,7 @@ func (c *ResponseCache) purgeLocked() {
 func (c *ResponseCache) Stats() CacheStats {
 	c.mu.Lock()
 	if c.renderer != nil {
-		c.syncRevisionLocked()
+		_, _ = c.syncRevisionLocked()
 	}
 	entries := c.lru.Len()
 	totalBytes := c.totalBytes
@@ -678,6 +934,6 @@ func (c *ResponseCache) Close() error {
 	c.mu.Unlock()
 
 	c.bgWg.Wait()
-	c.Purge()
+	c.purge("close")
 	return nil
 }

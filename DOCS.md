@@ -81,7 +81,7 @@ Use `pbssr/runtime` for VM settings and `pbssr/fetch` for subrequests. The rende
 
 - **Source.** `Runtime.Bundle` wins, including an invalid source or an explicit reload choice. Otherwise, any non-empty `Runtime.BundleBytes`, non-nil `Runtime.BundleFS`, non-empty `Runtime.BundlePath` or `Runtime.BuildDir` selects the nested legacy source fields together, including the byte name. With none of these, use the flat source fields. See [legacy selection](#standalone-runtime-bundle-sources) below. Either `FixedBundle` flag fixes a legacy renderer source.
 - **VM settings.** Nonzero nested numbers, durations and global name win, including negative limits. Non-nil nested callbacks replace their flat counterparts. A non-nil `Runtime.Modules` replaces the flat list, even when empty. Either true flag enables `ExposeWindow` or `DisableGlobalCleanup`.
-- **Fetch permissions.** Set any nested `Handler`, `AllowFetch`, `Transport`, `AllowOutboundFetch` or true `AllowJSCredentials` and all five come exclusively from `Fetch`. For example, moving only a handler leaves its routes denied. Move the grants you intend to keep with the handler and transport. With none set, all five come from the flat fields. Either `DisableOutboundFetch` blocks outbound requests. A budget or outbound block alone leaves the other permissions intact.
+- **Fetch permissions.** Set any nested `Handler`, `AllowFetch`, `Transport`, `AllowOutboundFetch` or true `AllowJSCredentials` and all five come exclusively from `Fetch`. For example, moving only a handler leaves its routes denied. Move the grants you intend to keep with the handler and transport. With none set, all five come from the flat fields. Either `DisableOutboundFetch` blocks outbound requests. A budget, observer, or outbound block alone leaves the other permissions intact.
 - **Limits.** Nonzero nested Fetch budgets override flat budgets individually. Root `MaxRequestBodyBytes` always limits the incoming HTTP body and supplies the fallback for `Fetch.MaxRequestBodyBytes`. The nested limit affects only JS subrequests. SSR headers and response limits stay at the root.
 - **Site.** With no renderer source, Site selects the manifest entry and its global (unless overridden), falling back to `server/entry-server.cjs` and `__PB_SSR__`. Site uses a fixed `BundleFS` for `PublicFS` and a `BundleFile` for disk, with byte comparisons in development. `PublicFS` ignores the flat `BuildDir`. For legacy renderer sources, Site sets `FixedBundle` to `PublicFS != nil || !Dev`. An explicit `Runtime.Bundle` keeps its own reload policy even in development.
 - **Dispatch.** A per-call `FetchOptions.Handler` overrides the selected handler. Site fills a missing handler from `SiteConfig.Handler` (the PocketBase router in the adapter). Both use the selected route and credential policy. Set the public origin through `FetchOptions.Origin` or `SiteConfig.Origin` as described under [canonical origin](#canonical-origin-and-trusted-proxies).
@@ -130,6 +130,33 @@ without attempting to auto-infer all bundle dependencies. `NewSite`,
 `Site.Validate`, and `pbssr-check` automatically validate `manifest.Requires`
 and fail with `*pbssr.CapabilityError` (wrapping `pbssr.ErrUnsupportedCapability`)
 when any required capability is unsupported or unknown.
+
+### Structured decision observer
+
+Configure `Observer` with a `pbssr.DecisionObserver` callback or `pbssr.NewSlogObserver(logger)` to observe policy and lifecycle decisions without adding telemetry dependencies. `Observer` is separate from `Config.Logger` (which receives JS `console.*` output).
+
+```go
+renderer := pbssr.New(pbssr.Config{
+	Runtime: runtime.Config{
+		Bundle: runtime.BundleFile("dist/server/entry-server.cjs"),
+	},
+	Observer: pbssr.NewSlogObserver(slog.Default()),
+})
+```
+
+- **Composition.** Setting `Config.Observer` flows into the renderer's isolation checks, `Runtime.Observer`, `Fetch.Observer`, and downstream `ResponseCache`, `Handler`, `Site`, and PocketBase adapters when their own `Observer` is nil. Nested `Runtime.Observer` or `Fetch.Observer` overrides the renderer observer for that subsystem without changing Fetch permission selection. Use `pbssr.NewSlogObserverWithLevel` to customize the `slog.Level` (defaults to `slog.LevelInfo`) or `pbssr.CombineObservers` to fan out to multiple observers.
+- **Observed domains.** Each `pbssr.DecisionEvent` carries a bounded `Event`, `Outcome`, primary `Reason`, and optional safe metadata (`Reasons`, `Revision`, `StatusCode`, sanitized `Method`, and `TargetKind`):
+
+| `event` | Outcomes | Example `reason` values |
+| --- | --- | --- |
+| `isolation_decision` | `fresh_vm`, `reusable_vm`, `denied` | `auto`, `explicit_private`, `request_credentials`, `host_sensitive`, `public_fresh_default`, `public_pooled`, `invalid_proxy_origin`, `request_headers_too_large`, `request_body_too_large`, `unsupported_method` |
+| `cache_decision` | `hit`, `miss`, `stale`, `bypass`, `coalesced`, `store_rejected`, `invalidated` | `fresh`, `not_found`, `expired`, `stale_while_revalidate`, `inflight_shared`, `private_request`, `method`, `cache_control`, `status`, `set_cookie`, `vary`, `response_too_large`, `revision_mismatch`, `revision_changed`, `key`, `prefix`, `purge`, `close` |
+| `fetch_decision` | `allowed`, `denied`, `budget_exceeded`, `error` | `policy_allowed`, `policy_denied`, `no_policy`, `no_handler`, `js_credentials_denied`, `outbound_disabled`, `ssrf_blocked`, `max_fetch_count`, `max_concurrent_fetches`, `request_body_too_large`, `response_body_too_large`, `max_total_fetch_bytes`, `redirect_error`, `redirect_limit`, `transport_error` (`target_kind`: `in_process` or `outbound`) |
+| `fallback_decision` | `served`, `skipped`, `denied` | `explicit_shell`, `render_error`, `status_5xx`, `non_html_2xx`, `no_shell`, `no_fallback`, `headers_committed`, `privacy_denied`, `options_error`, `invalid_proxy_origin`, `request_headers_too_large` |
+| `lifecycle` | `vm_created`, `vm_retired`, `revision_published`, `revision_rejected`, `closed` | `validation`, `warmup`, `fresh_vm`, `pool_miss`, `max_renders`, `idle_expired`, `revision_superseded`, `validation_complete`, `initial`, `reloaded`, `bundle_not_found`, `bundle_too_large`, `compile_error`, `missing_global`, `entry_invalid`, `close` |
+
+- **Default redaction.** Emitted events and `NewSlogObserver` records never include `Cookie`, `Cookie2`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, arbitrary headers, raw URLs, paths, query strings, URL userinfo, request/response bodies, `FetchOptions.Context` / bootstrap data, email props/recipients/bodies, raw JS arguments, JS exception text/stacks, bundle source code, or filesystem paths. Non-standard HTTP methods are recorded as `"OTHER"`.
+- **Concurrency and lock safety.** Observers are nil-safe, may be invoked concurrently from multiple goroutines, and are never called while internal runtime or cache mutexes are held. Re-entrant calls to `Stats()`, `EffectiveConfig()`, `Cache.Stats()`, or `Runtime.Revision()` from inside an observer will not deadlock.
 
 ### Startup validation
 

@@ -65,3 +65,18 @@ func (r *Renderer) Close() error {
 func (r *Renderer) Stats() Stats {
 	return r.rt.Stats()
 }
+
+// Observer returns the configured renderer-level decision observer, if any.
+func (r *Renderer) Observer() DecisionObserver {
+	if r == nil {
+		return nil
+	}
+	return r.cfg.Observer
+}
+
+func (r *Renderer) emit(ev DecisionEvent) {
+	if r == nil {
+		return
+	}
+	runtime.EmitDecision(r.cfg.Observer, ev)
+}

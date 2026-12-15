@@ -68,6 +68,8 @@ type Config struct {
 	MaxFetchResponseBytes int
 	// MaxRequestBodyBytes limits each Fetch request body. Zero defaults to 1 MiB; negative is unlimited.
 	MaxRequestBodyBytes int64
+	// Observer receives structured fetch decision events outside internal locks.
+	Observer runtime.DecisionObserver
 }
 
 // RequestScope carries per-run request context (URL location, forwarded headers,
@@ -201,6 +203,18 @@ func (m *Module) InitVM(v *runtime.VM) error {
 			state.budget = &runBudget{remaining: m.cfg.MaxTotalFetchBytes}
 		}
 		if err := state.budget.admit(m.cfg); err != nil {
+			reason := "budget_exceeded"
+			switch {
+			case errors.Is(err, ErrFetchLimitExceeded):
+				reason = "max_fetch_count"
+			case errors.Is(err, ErrFetchConcurrency):
+				reason = "max_concurrent_fetches"
+			}
+			runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+				Event:   runtime.EventFetchDecision,
+				Outcome: "budget_exceeded",
+				Reason:  reason,
+			})
 			panic(vm.NewTypeError("fetch: %s", err))
 		}
 		return m.newOperation(v, state)

@@ -1,0 +1,44 @@
+package pbssr
+
+import (
+	"log/slog"
+
+	"github.com/nedpals/playground/pbssr/runtime"
+)
+
+// DecisionEventKind identifies the policy or lifecycle domain of a DecisionEvent.
+type DecisionEventKind = runtime.DecisionEventKind
+
+const (
+	EventIsolationDecision = runtime.EventIsolationDecision
+	EventCacheDecision     = runtime.EventCacheDecision
+	EventFetchDecision     = runtime.EventFetchDecision
+	EventFallbackDecision  = runtime.EventFallbackDecision
+	EventLifecycle         = runtime.EventLifecycle
+)
+
+// DecisionEvent is a bounded, redacted record of a policy or lifecycle decision.
+type DecisionEvent = runtime.DecisionEvent
+
+// DecisionObserver receives structured decision events synchronously outside
+// internal mutexes. Implementations must be safe for concurrent calls and must
+// not mutate event fields.
+type DecisionObserver = runtime.DecisionObserver
+
+// NewSlogObserver adapts a *slog.Logger to a DecisionObserver emitting
+// Info-level structured records. A nil logger returns a nil observer.
+func NewSlogObserver(logger *slog.Logger) DecisionObserver {
+	return runtime.NewSlogObserver(logger)
+}
+
+// NewSlogObserverWithLevel adapts a *slog.Logger to a DecisionObserver emitting
+// structured records at level. A nil logger returns a nil observer.
+func NewSlogObserverWithLevel(logger *slog.Logger, level slog.Level) DecisionObserver {
+	return runtime.NewSlogObserverWithLevel(logger, level)
+}
+
+// CombineObservers fans out each DecisionEvent to all non-nil observers in order.
+// Returns nil when no non-nil observers are provided.
+func CombineObservers(observers ...DecisionObserver) DecisionObserver {
+	return runtime.CombineObservers(observers...)
+}

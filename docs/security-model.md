@@ -200,6 +200,20 @@ production HTTP responses stay generic with no stacks or source excerpts, and
 private `.map` files remain HTTP 404 (see [bundle tests](../runtime/bundle_test.go)
 and [diagnostics tests](../diagnostics_test.go)).
 
+The [structured decision observer](../DOCS.md#structured-decision-observer) and
+`NewSlogObserver` adapter emit bounded `DecisionEvent` records across all five
+decision domains (`isolation_decision`, `cache_decision`, `fetch_decision`,
+`fallback_decision`, and `lifecycle`) outside internal mutexes. Default events
+and `slog` records carry only static event/outcome/reason codes, publication
+revisions, HTTP status codes, allowlisted HTTP method names (`"OTHER"` for
+non-standard tokens), and `in_process`/`outbound` target kinds. They omit
+credentials, headers, raw URLs, paths, query strings, bodies, context/bootstrap
+and email values, JS arguments and error text, bundle source, and filesystem
+paths. The [observer tests](../observer_test.go), [runtime observer tests](../runtime/observer_test.go),
+[Fetch observer tests](../fetch/observer_test.go), and [PocketBase observer tests](../pocketbase/observer_test.go)
+exercise all five domains, adversarial sentinel redaction across both capturing
+observers and JSON `slog` handlers, and re-entrant lock-free inspection under `-race`.
+
 Check which defaults take effect with zero configuration, which files and environment values code can read, and how PBSSR reports structured reasons for decisions and redacts errors. Capture output in [diagnostics](../diagnostics_test.go) and [Node integration](../nodejs/nodejs_test.go) tests. Default production output must exclude credentials, tokens, private URLs, bodies, email props, unsafe exception text, stack traces and source maps. Document how development differs in the [usage docs](../DOCS.md).
 
 ### Email (#137, #139, #147)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 // HandlerOptions adapts a Renderer to net/http without a framework dependency.
@@ -25,28 +27,70 @@ type HandlerOptions struct {
 	// FallbackOn5xx invokes OnError and Fallback when the buffered SSR response
 	// status code is >= 500.
 	FallbackOn5xx bool
+	// Observer receives structured fallback decision events outside internal locks.
+	// Defaults to the renderer's or cache's observer when nil.
+	Observer DecisionObserver
 }
 
 // Handler serves the bundle's fetch entry. Mount APIs and static assets separately
 // on your mux. Recursive in-process SSR subrequests always return 404.
 func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
+	obs := opts.Observer
+	if obs == nil && renderer != nil {
+		obs = renderer.Observer()
+	}
+	if obs == nil && opts.Cache != nil {
+		obs = opts.Cache.Observer()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if IsSubrequest(req) {
 			http.NotFound(w, req)
 			return
 		}
-		fail := func(err error, committed bool) {
+		fail := func(err error, committed bool, triggerReason string, upstreamStatus int) {
 			if opts.OnError != nil {
 				opts.OnError(req, err)
 			}
 			if committed || responseCommitted(w) {
+				runtime.EmitDecision(obs, DecisionEvent{
+					Event:   EventFallbackDecision,
+					Outcome: "skipped",
+					Reason:  "headers_committed",
+					Method:  reqMethod(req),
+				})
 				return
 			}
 			if errors.Is(err, ErrInvalidProxyOrigin) {
+				runtime.EmitDecision(obs, DecisionEvent{
+					Event:      EventFallbackDecision,
+					Outcome:    "denied",
+					Reason:     "invalid_proxy_origin",
+					StatusCode: http.StatusBadRequest,
+					Method:     reqMethod(req),
+				})
 				writeProxyOriginError(w)
 				return
 			}
-			if opts.Fallback != nil && !errors.Is(err, ErrRequestHeadersTooLarge) {
+			if errors.Is(err, ErrRequestHeadersTooLarge) {
+				runtime.EmitDecision(obs, DecisionEvent{
+					Event:      EventFallbackDecision,
+					Outcome:    "denied",
+					Reason:     "request_headers_too_large",
+					StatusCode: http.StatusRequestHeaderFieldsTooLarge,
+					Method:     reqMethod(req),
+				})
+				RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+				http.Error(w, http.StatusText(http.StatusRequestHeaderFieldsTooLarge), http.StatusRequestHeaderFieldsTooLarge)
+				return
+			}
+			if opts.Fallback != nil {
+				runtime.EmitDecision(obs, DecisionEvent{
+					Event:      EventFallbackDecision,
+					Outcome:    "served",
+					Reason:     triggerReason,
+					StatusCode: upstreamStatus,
+					Method:     reqMethod(req),
+				})
 				opts.Fallback(w, req, err)
 				return
 			}
@@ -54,9 +98,6 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			switch {
 			case errors.Is(err, ErrBusy), errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound):
 				code = http.StatusServiceUnavailable
-			case errors.Is(err, ErrRequestHeadersTooLarge):
-				RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
-				code = http.StatusRequestHeaderFieldsTooLarge
 			case errors.Is(err, ErrRequestBodyTooLarge):
 				code = http.StatusRequestEntityTooLarge
 			case errors.Is(err, context.DeadlineExceeded):
@@ -64,10 +105,17 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			case errors.Is(err, ErrResponseBodyTooLarge), errors.Is(err, ErrResponseHeadersTooLarge):
 				code = http.StatusBadGateway
 			}
+			runtime.EmitDecision(obs, DecisionEvent{
+				Event:      EventFallbackDecision,
+				Outcome:    "skipped",
+				Reason:     "no_fallback",
+				StatusCode: code,
+				Method:     reqMethod(req),
+			})
 			http.Error(w, http.StatusText(code), code)
 		}
 		if renderer == nil && (opts.Stream || opts.Cache == nil) {
-			fail(errors.New("pbssr: nil renderer"), false)
+			fail(errors.New("pbssr: nil renderer"), false, "render_error", 0)
 			return
 		}
 		input := FetchOptions{Origin: opts.Origin}
@@ -76,7 +124,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			input, err = opts.Options(req)
 			if err != nil {
 				evaluateRequestPrivacy(req, input, w.Header()).ApplyResponseHeaders(w.Header())
-				fail(err, false)
+				fail(err, false, "options_error", 0)
 				return
 			}
 			if input.Origin == "" {
@@ -88,7 +136,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 		if opts.Stream {
 			tracked := &responseTracker{ResponseWriter: w}
 			if err := renderer.serveFetch(tracked, req, input, decision); err != nil {
-				fail(err, tracked.committed)
+				fail(err, tracked.committed, "render_error", 0)
 			}
 			return
 		}
@@ -100,16 +148,16 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			res, err = renderer.fetch(req, input, decision)
 		}
 		if err != nil {
-			fail(err, false)
+			fail(err, false, "render_error", 0)
 			return
 		}
 		defer res.Body.Close()
 		if opts.FallbackOn5xx && res.StatusCode >= http.StatusInternalServerError {
-			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false)
+			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false, "status_5xx", res.StatusCode)
 			return
 		}
 		if err := WritePageResponse(w, req, res); err != nil {
-			fail(err, true)
+			fail(err, true, "render_error", 0)
 		}
 	})
 }

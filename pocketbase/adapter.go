@@ -9,6 +9,7 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/plugins/jsvm"
 	"github.com/pocketbase/pocketbase/tools/router"
@@ -83,6 +84,9 @@ type HandlerOptions struct {
 	Fallback func(*core.RequestEvent, error) error
 	// FallbackOn5xx invokes Fallback when the SSR Response status code is >= 500.
 	FallbackOn5xx bool
+	// Observer receives structured fallback decision events outside internal locks.
+	// Defaults to the renderer's or cache's observer when nil.
+	Observer pbssr.DecisionObserver
 }
 
 // FreshOnAuth returns true when the PocketBase request has an authenticated
@@ -108,25 +112,81 @@ func eventFetchOptions(re *core.RequestEvent, opts pbssr.FetchOptions) pbssr.Fet
 	return opts
 }
 
+func reqMethod(req *http.Request) string {
+	if req == nil {
+		return ""
+	}
+	return req.Method
+}
+
+func apiErrorFallbackReason(apiErr *router.ApiError) string {
+	if apiErr != nil && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) {
+		return "privacy_denied"
+	}
+	return "api_error"
+}
+
+func emitOptionsErrorFallback(obs pbssr.DecisionObserver, re *core.RequestEvent, err error) {
+	if re.Written() {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "headers_committed",
+			Method:  reqMethod(re.Request),
+		})
+		return
+	}
+	var apiErr *router.ApiError
+	if errors.As(err, &apiErr) {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     apiErrorFallbackReason(apiErr),
+			StatusCode: apiErr.Status,
+			Method:     reqMethod(re.Request),
+		})
+		return
+	}
+	runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		Event:   pbssr.EventFallbackDecision,
+		Outcome: "denied",
+		Reason:  "options_error",
+		Method:  reqMethod(re.Request),
+	})
+}
+
 // Handler returns a PocketBase route handler that renders requests via renderer.Fetch
 // (or renderer.ServeFetch when Stream is true, or Cache.Fetch when Cache is set),
 // guards against SSR subrequest recursion, copies response headers, and streams the body.
 func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEvent) error {
+	obs := opts.Observer
+	if obs == nil && renderer != nil {
+		obs = renderer.Observer()
+	}
+	if obs == nil && opts.Cache != nil {
+		obs = opts.Cache.Observer()
+	}
 	return func(re *core.RequestEvent) error {
 		if pbssr.IsSubrequest(re.Request) {
 			return router.NewNotFoundError("", nil)
 		}
-		fail := func(err error, committed bool) error {
+		fail := func(err error, committed bool, triggerReason string, upstreamStatus int) error {
 			if opts.OnError != nil {
 				opts.OnError(re, err)
 			}
 			if committed || re.Written() {
+				runtime.EmitDecision(obs, pbssr.DecisionEvent{
+					Event:   pbssr.EventFallbackDecision,
+					Outcome: "skipped",
+					Reason:  "headers_committed",
+					Method:  reqMethod(re.Request),
+				})
 				return nil
 			}
-			return handleRenderError(re, err, opts.Fallback)
+			return handleRenderErrorObserved(re, err, opts.Fallback, obs, triggerReason, upstreamStatus)
 		}
 		if renderer == nil && (opts.Stream || opts.Cache == nil) {
-			return fail(errors.New("pbssr/pocketbase: nil renderer"), false)
+			return fail(errors.New("pbssr/pocketbase: nil renderer"), false, "render_error", 0)
 		}
 
 		fetchOpts := pbssr.FetchOptions{Origin: opts.Origin}
@@ -142,6 +202,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 				if opts.OnError != nil {
 					opts.OnError(re, err)
 				}
+				emitOptionsErrorFallback(obs, re, err)
 				if re.Written() {
 					return nil
 				}
@@ -159,7 +220,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 				if tw.wroteHeader && re.App != nil {
 					re.App.Logger().Error("pbssr stream failed after headers sent", "path", re.Request.URL.Path, "error", err)
 				}
-				return fail(err, tw.wroteHeader)
+				return fail(err, tw.wroteHeader, "render_error", 0)
 			}
 			return nil
 		}
@@ -176,17 +237,17 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 		}
 		decision.ApplyResponseHeaders(re.Response.Header())
 		if err != nil {
-			return fail(err, false)
+			return fail(err, false, "render_error", 0)
 		}
 		defer res.Body.Close()
 
 		if opts.FallbackOn5xx && res.StatusCode >= http.StatusInternalServerError {
-			return fail(fmt.Errorf("pbssr/pocketbase: upstream SSR status %d", res.StatusCode), false)
+			return fail(fmt.Errorf("pbssr/pocketbase: upstream SSR status %d", res.StatusCode), false, "status_5xx", res.StatusCode)
 		}
 
 		if err := pbssr.WritePageResponse(re.Response, re.Request, res); err != nil {
 			logSSRError(re.App, re.Request, err)
-			return fail(err, true)
+			return fail(err, true, "render_error", 0)
 		}
 		return nil
 	}
@@ -224,21 +285,69 @@ func (tw *trackingResponseWriter) Unwrap() http.ResponseWriter {
 }
 
 func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.RequestEvent, error) error) error {
+	return handleRenderErrorObserved(re, err, fallback, nil, "", 0)
+}
+
+func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*core.RequestEvent, error) error, obs pbssr.DecisionObserver, triggerReason string, upstreamStatus int) error {
 	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     "invalid_proxy_origin",
+			StatusCode: http.StatusBadRequest,
+			Method:     reqMethod(re.Request),
+		})
 		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
 		return router.NewBadRequestError("", nil)
 	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     apiErrorFallbackReason(apiErr),
+			StatusCode: apiErr.Status,
+			Method:     reqMethod(re.Request),
+		})
 		return apiErr
 	}
 	if errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     "request_headers_too_large",
+			StatusCode: http.StatusRequestHeaderFieldsTooLarge,
+			Method:     reqMethod(re.Request),
+		})
 		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
 		return router.NewApiError(http.StatusRequestHeaderFieldsTooLarge, "", nil)
 	}
 	if fallback != nil {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "served",
+			Reason:     triggerReason,
+			StatusCode: upstreamStatus,
+			Method:     reqMethod(re.Request),
+		})
 		return fallback(re, err)
 	}
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, pbssr.ErrBundleNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, pbssr.ErrRequestBodyTooLarge):
+		status = http.StatusRequestEntityTooLarge
+	case errors.Is(err, pbssr.ErrResponseHeadersTooLarge), errors.Is(err, pbssr.ErrResponseBodyTooLarge):
+		status = http.StatusBadGateway
+	}
+	runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		Event:      pbssr.EventFallbackDecision,
+		Outcome:    "skipped",
+		Reason:     "no_fallback",
+		StatusCode: status,
+		Method:     reqMethod(re.Request),
+	})
 	if errors.Is(err, pbssr.ErrBundleNotFound) {
 		return router.NewNotFoundError("", err)
 	}

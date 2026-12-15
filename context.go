@@ -153,6 +153,9 @@ type Config struct {
 	OnInitVM func(*goja.Runtime) error
 	// Logger receives console output from the JS runtime if non-nil.
 	Logger func(level string, args ...any)
+	// Observer receives structured decision events across isolation, fetch, and
+	// runtime lifecycle domains outside internal locks.
+	Observer DecisionObserver
 }
 
 // Stats reports runtime counters and pool state for a Renderer.

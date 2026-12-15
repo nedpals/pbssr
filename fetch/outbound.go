@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-var defaultOutboundTransport = newSafeOutboundTransport()
+var (
+	defaultOutboundTransport = newSafeOutboundTransport()
+	errSSRFBlocked           = errors.New("pbssr: SSRF protection blocked non-public address")
+)
 
 func newSafeOutboundTransport() *http.Transport {
 	dialer := &net.Dialer{KeepAlive: 30 * time.Second}
@@ -54,7 +57,7 @@ func dialPublic(ctx context.Context, network, address string,
 	// Reject mixed public and special-use answers before opening a socket.
 	for _, addr := range addresses {
 		if !isPublicAddr(addr) {
-			return nil, fmt.Errorf("pbssr: SSRF protection blocked non-public address %s", addr)
+			return nil, fmt.Errorf("%w %s", errSSRFBlocked, addr)
 		}
 	}
 

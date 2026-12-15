@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/hook"
@@ -63,6 +64,9 @@ type SiteConfig struct {
 	// AllowMethods restricts which HTTP methods can reach the page handler.
 	// Defaults to GET and HEAD.
 	AllowMethods []string
+	// Observer receives structured decision events across all site domains
+	// (isolation, cache, fetch, fallback, and runtime lifecycle) outside locks.
+	Observer pbssr.DecisionObserver
 }
 
 // Site wraps a core *pbssr.Site with PocketBase-aware helpers.
@@ -72,6 +76,7 @@ type Site struct {
 	origin   string
 	onError  func(*core.RequestEvent, error)
 	fallback func(*core.RequestEvent, error) error
+	observer pbssr.DecisionObserver
 }
 
 // Renderer returns the underlying SSR Renderer.
@@ -82,6 +87,14 @@ func (s *Site) Renderer() *pbssr.Renderer {
 // Cache returns the site's ResponseCache, or nil when caching is disabled or in dev mode.
 func (s *Site) Cache() *pbssr.ResponseCache {
 	return s.core.Cache()
+}
+
+// Observer returns the site's configured decision observer, if any.
+func (s *Site) Observer() pbssr.DecisionObserver {
+	if s == nil {
+		return nil
+	}
+	return s.observer
 }
 
 // Template reads the current template in development and a fixed copy in production.
@@ -136,9 +149,15 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	if err != nil {
 		if committed {
 			s.reportPageError(re, err)
+			runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+				Event:   pbssr.EventFallbackDecision,
+				Outcome: "skipped",
+				Reason:  "headers_committed",
+				Method:  reqMethod(re.Request),
+			})
 			return nil
 		}
-		if handled, fallbackErr := s.tryPageFallback(re, err); handled {
+		if handled, fallbackErr := s.tryPageFallback(re, err, "render_error", 0); handled {
 			return fallbackErr
 		}
 		return handleRenderError(re, err, nil)
@@ -149,12 +168,22 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	defer res.Body.Close()
 	if s.core.ShouldFallback(res) {
 		err := &pbssr.PageStatusError{StatusCode: res.StatusCode, ContentType: res.Header.Get("Content-Type")}
-		if handled, fallbackErr := s.tryPageFallback(re, err); handled {
+		triggerReason := "non_html_2xx"
+		if res.StatusCode >= http.StatusInternalServerError {
+			triggerReason = "status_5xx"
+		}
+		if handled, fallbackErr := s.tryPageFallback(re, err, triggerReason, res.StatusCode); handled {
 			return fallbackErr
 		}
 	}
 	if err := pbssr.WritePageResponse(re.Response, re.Request, res); err != nil {
 		s.reportPageError(re, err)
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "headers_committed",
+			Method:  reqMethod(re.Request),
+		})
 	}
 	return nil
 }
@@ -166,19 +195,56 @@ func (s *Site) reportPageError(re *core.RequestEvent, err error) {
 	}
 }
 
-func (s *Site) tryPageFallback(re *core.RequestEvent, err error) (bool, error) {
+func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason string, upstreamStatus int) (bool, error) {
 	s.reportPageError(re, err)
 	if re.Written() {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "headers_committed",
+			Method:  reqMethod(re.Request),
+		})
 		return true, nil
 	}
-	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) || errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
+	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     "invalid_proxy_origin",
+			StatusCode: http.StatusBadRequest,
+			Method:     reqMethod(re.Request),
+		})
+		return false, nil
+	}
+	if errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     "request_headers_too_large",
+			StatusCode: http.StatusRequestHeaderFieldsTooLarge,
+			Method:     reqMethod(re.Request),
+		})
 		return false, nil
 	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     apiErrorFallbackReason(apiErr),
+			StatusCode: apiErr.Status,
+			Method:     reqMethod(re.Request),
+		})
 		return true, apiErr
 	}
 	if s.fallback != nil {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "served",
+			Reason:     triggerReason,
+			StatusCode: upstreamStatus,
+			Method:     reqMethod(re.Request),
+		})
 		fallbackErr := s.fallback(re, err)
 		if fallbackErr != nil && re.Written() {
 			s.reportPageError(re, fallbackErr)
@@ -301,6 +367,11 @@ func RegisterSite(app core.App, config SiteConfig) {
 			origin = resolveAppOrigin(app)
 		}
 
+		observer := config.Observer
+		if observer == nil {
+			observer = config.Handler.Observer
+		}
+
 		coreSite, err := pbssr.NewSite(pbssr.SiteConfig{
 			MountPath:         mount,
 			PublicDir:         config.PublicDir,
@@ -317,6 +388,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 			FallbackOn5xx:     &config.Handler.FallbackOn5xx,
 			IsPage:            config.IsPage,
 			AllowMethods:      config.AllowMethods,
+			Observer:          observer,
 		})
 		if err != nil {
 			return err
@@ -327,6 +399,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 			origin:   origin,
 			onError:  config.Handler.OnError,
 			fallback: config.Handler.Fallback,
+			observer: coreSite.Observer(),
 		}
 		if cache := site.Cache(); cache != nil && len(config.InvalidateCollections) > 0 {
 			for _, bind := range []func(...string) *hook.TaggedHook[*core.RecordEvent]{
@@ -410,6 +483,7 @@ func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.Request
 					pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
 				}
 				site.reportPageError(re, err)
+				emitOptionsErrorFallback(site.observer, re, err)
 				if re.Written() {
 					return nil
 				}
