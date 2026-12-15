@@ -71,10 +71,16 @@ export interface PbSsrPluginOptions {
    */
   define?: Record<string, string>;
   /**
-   * Whether to emit sourcemaps for the SSR bundle.
-   * @default false
+   * Whether to emit private external sourcemaps alongside the SSR bundle in `server/`.
+   * Server sourcemaps are never emitted into `clientDir`. Set to `false` to opt out.
+   * @default true
    */
   sourcemap?: boolean;
+  /**
+   * Optional explicit PBSSR runtime capability IDs recorded in `server/pbssr-manifest.json`
+   * (for example `['web.fetch', 'web.streams.readable']`).
+   */
+  requires?: string[];
   /**
    * Allow the SSR sub-build and client boundary guard to run when `process.env.VITEST` is set.
    * @default false
@@ -178,6 +184,42 @@ function toRequestHeaders(nodeHeaders: Record<string, string | string[] | undefi
   return headers;
 }
 
+const CAPABILITY_ID_RE = /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$/;
+
+function validateRequires(pluginName: string, requires: string[] | undefined): string[] | undefined {
+  if (requires === undefined) return undefined;
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const id of requires) {
+    if (typeof id !== 'string' || id.length === 0 || id.length > 128 || !CAPABILITY_ID_RE.test(id)) {
+      throw new Error(
+        `${pluginName}: invalid capability ID ${JSON.stringify(id)} in requires (expected lowercase dot-separated ID like "web.fetch")`,
+      );
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+  return normalized;
+}
+
+function assertPrivateServerOutput(pluginName: string, entryRelative: string, clientDirRelative?: string): void {
+  if (entryRelative === '' || entryRelative === '.' || entryRelative.startsWith('../') || path.isAbsolute(entryRelative)) {
+    throw new Error(`${pluginName}: outFile must stay inside the build output directory`);
+  }
+  if (!clientDirRelative || clientDirRelative === '.') {
+    return;
+  }
+  for (const candidate of [entryRelative, `${entryRelative}.map`]) {
+    if (candidate === clientDirRelative || candidate.startsWith(`${clientDirRelative}/`)) {
+      throw new Error(
+        `${pluginName}: server output "${candidate}" must not be emitted inside clientDir "${clientDirRelative}"`,
+      );
+    }
+  }
+}
+
 /**
  * Vite plugin that provides dev SSR middleware and builds a self-contained IIFE SSR bundle for `pbssr`.
  */
@@ -187,12 +229,13 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(globalName)) {
     throw new Error(`pb-ssr: globalName must be a valid JavaScript identifier, got ${JSON.stringify(globalName)}`);
   }
+  const requires = validateRequires('pb-ssr', options.requires);
   const clientOnlyPackages = options.clientOnlyPackages ?? [];
   const clientStubs = options.clientStubs ?? {};
   const excludePlugins = options.excludePlugins ?? DEFAULT_EXCLUDE_PLUGINS;
   const target = options.target ?? 'es2020';
   const conditions = options.conditions ?? DEFAULT_CONDITIONS;
-  const sourcemap = options.sourcemap ?? false;
+  const sourcemap = options.sourcemap ?? true;
   const enableInTest = options.enableInTest ?? false;
   const devSsr = options.devSsr ?? true;
   const enforceBoundaries = options.enforceBoundaries ?? true;
@@ -325,12 +368,8 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
       const rootOutDirAbs = path.resolve(resolvedConfig.root, rootOutDir);
       const outAbs = path.resolve(rootOutDirAbs, outFile);
       const entryRelative = path.relative(rootOutDirAbs, outAbs).split(path.sep).join('/');
-      if (entryRelative.startsWith('../') || path.isAbsolute(entryRelative)) {
-        throw new Error('pb-ssr: outFile must stay inside the build output directory');
-      }
       const clientDirRelative = path.relative(rootOutDirAbs, clientOutDir).split(path.sep).join('/');
-      const outDir = path.dirname(outAbs);
-      const fileName = path.basename(outAbs);
+      assertPrivateServerOutput('pb-ssr', entryRelative, clientDirRelative);
 
       const inheritedPlugins = filterInheritedPlugins(resolvedConfig.plugins, excludePlugins);
 
@@ -351,13 +390,18 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
           plugins: inheritedPlugins,
         });
 
-        const descriptor = {
-          version: 1,
+        const descriptor: Record<string, unknown> = {
+          version: 2,
+          kind: 'ssr',
           clientDir: clientDirRelative,
           entry: entryRelative,
           globalName,
+          global: globalName,
           template: path.posix.join(clientDirRelative, 'index.html'),
         };
+        if (requires && requires.length > 0) {
+          descriptor.requires = requires;
+        }
         const descriptorPath = path.join(rootOutDirAbs, 'server/pbssr-manifest.json');
         fs.mkdirSync(path.dirname(descriptorPath), { recursive: true });
         fs.writeFileSync(descriptorPath, JSON.stringify(descriptor, null, 2) + '\n');
@@ -390,8 +434,17 @@ export interface PbSsrEmailPluginOptions {
   target?: string;
   /** Resolve conditions. @default ['worker', 'browser', 'module', 'import', 'default'] */
   conditions?: string[];
-  /** Emit sourcemaps. @default false */
+  /**
+   * Emit private external sourcemaps alongside the email bundle in `server/`.
+   * Set to `false` to opt out.
+   * @default true
+   */
   sourcemap?: boolean;
+  /**
+   * Optional explicit PBSSR runtime capability IDs recorded in `server/pbssr-manifest.json`
+   * when building a standalone email bundle.
+   */
+  requires?: string[];
   /** Allow email sub-build when VITEST is set. @default false */
   enableInTest?: boolean;
   /** Enforce Node built-in & client import guards. @default true */
@@ -579,9 +632,10 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(globalName)) {
     throw new Error(`pb-ssr-email: globalName must be a valid JavaScript identifier, got ${JSON.stringify(globalName)}`);
   }
+  const requires = validateRequires('pb-ssr-email', options.requires);
   const target = options.target ?? 'es2020';
   const conditions = options.conditions ?? DEFAULT_CONDITIONS;
-  const sourcemap = options.sourcemap ?? false;
+  const sourcemap = options.sourcemap ?? true;
   const enableInTest = options.enableInTest ?? false;
   const enforceBoundaries = options.enforceBoundaries ?? true;
   const previewBase = options.preview === false ? '' : normalizePreviewBase(options.preview ?? '/__emails');
@@ -815,17 +869,37 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
     },
     async closeBundle() {
       if (!resolvedConfig || resolvedConfig.command !== 'build' || buildingEmail) return;
-      if (isStandalone) return;
-      if (resolvedConfig.build.ssr) return;
       if (process.env.VITEST && !enableInTest) return;
 
-      const entryAbs = resolveEmailEntryPath(resolvedConfig.root, options.entry);
       const rootOutDirAbs = path.resolve(resolvedConfig.root, rootOutDir);
       const outAbs = path.resolve(rootOutDirAbs, outFile);
       const entryRelative = path.relative(rootOutDirAbs, outAbs).split(path.sep).join('/');
-      if (entryRelative.startsWith('../') || path.isAbsolute(entryRelative)) {
-        throw new Error('pb-ssr-email: outFile must stay inside the build output directory');
+
+      if (isStandalone) {
+        assertPrivateServerOutput('pb-ssr-email', entryRelative);
+        const descriptor: Record<string, unknown> = {
+          version: 2,
+          kind: 'email',
+          entry: entryRelative,
+          globalName,
+          global: globalName,
+        };
+        if (requires && requires.length > 0) {
+          descriptor.requires = requires;
+        }
+        const descriptorPath = path.join(rootOutDirAbs, 'server/pbssr-manifest.json');
+        fs.mkdirSync(path.dirname(descriptorPath), { recursive: true });
+        fs.writeFileSync(descriptorPath, JSON.stringify(descriptor, null, 2) + '\n');
+        return;
       }
+
+      if (resolvedConfig.build.ssr) return;
+
+      const clientOutDir = path.resolve(resolvedConfig.root, resolvedConfig.build.outDir);
+      const clientDirRelative = path.relative(rootOutDirAbs, clientOutDir).split(path.sep).join('/');
+      assertPrivateServerOutput('pb-ssr-email', entryRelative, clientDirRelative);
+
+      const entryAbs = resolveEmailEntryPath(resolvedConfig.root, options.entry);
 
       buildingEmail = true;
       try {

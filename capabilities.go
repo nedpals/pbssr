@@ -1,0 +1,266 @@
+package pbssr
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// CapabilitySupport classifies how a runtime or renderer supports a declared
+// capability. Partial support never claims full Web or Node.js compliance.
+type CapabilitySupport string
+
+const (
+	CapabilitySupported   CapabilitySupport = "supported"
+	CapabilityPartial     CapabilitySupport = "partial"
+	CapabilityUnsupported CapabilitySupport = "unsupported"
+)
+
+// ErrUnsupportedCapability indicates that one or more explicit manifest
+// capability requirements are not supported by the configured renderer.
+var ErrUnsupportedCapability = errors.New("pbssr: unsupported capability requirement")
+
+// Capability describes one declared capability and its honest support level.
+type Capability struct {
+	ID     string            `json:"id"`
+	Status CapabilitySupport `json:"status"`
+	Notes  string            `json:"notes,omitempty"`
+}
+
+// CapabilityReport is a redacted, immutable snapshot of declared capability
+// statuses derived from EffectiveConfig.
+type CapabilityReport struct {
+	Capabilities []Capability `json:"capabilities"`
+}
+
+// Lookup returns the declared capability entry for id, if registered.
+func (r CapabilityReport) Lookup(id string) (Capability, bool) {
+	for _, c := range r.Capabilities {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Capability{}, false
+}
+
+// Probe returns the declared status for id, reporting unregistered IDs as
+// unsupported without guessing or inferring bundle dependencies.
+func (r CapabilityReport) Probe(id string) Capability {
+	if c, ok := r.Lookup(id); ok {
+		return c
+	}
+	return Capability{
+		ID:     id,
+		Status: CapabilityUnsupported,
+		Notes:  "unknown capability",
+	}
+}
+
+// CapabilityIssue describes a single unsatisfied capability requirement.
+type CapabilityIssue struct {
+	ID     string            `json:"id"`
+	Status CapabilitySupport `json:"status"`
+	Reason string            `json:"reason"`
+}
+
+// CapabilityCheckResult summarizes validation of explicit manifest requires
+// against a CapabilityReport.
+type CapabilityCheckResult struct {
+	Satisfied   []Capability      `json:"satisfied,omitempty"`
+	Partial     []Capability      `json:"partial,omitempty"`
+	Unsupported []CapabilityIssue `json:"unsupported,omitempty"`
+}
+
+// OK reports whether all required capabilities are supported or partially supported.
+func (r CapabilityCheckResult) OK() bool {
+	return len(r.Unsupported) == 0
+}
+
+// Err returns a *CapabilityError wrapping ErrUnsupportedCapability when any
+// requirement is unsupported, or nil when all requirements are satisfied.
+func (r CapabilityCheckResult) Err() error {
+	if len(r.Unsupported) == 0 {
+		return nil
+	}
+	return &CapabilityError{Issues: slices.Clone(r.Unsupported)}
+}
+
+// CapabilityError reports explicit capability requirements that the configured
+// runtime or renderer cannot satisfy.
+type CapabilityError struct {
+	Issues []CapabilityIssue
+}
+
+func (e *CapabilityError) Error() string {
+	if len(e.Issues) == 0 {
+		return ErrUnsupportedCapability.Error()
+	}
+	parts := make([]string, len(e.Issues))
+	for i, issue := range e.Issues {
+		if issue.Reason != "" {
+			parts[i] = fmt.Sprintf("%s (%s: %s)", issue.ID, issue.Status, issue.Reason)
+		} else {
+			parts[i] = fmt.Sprintf("%s (%s)", issue.ID, issue.Status)
+		}
+	}
+	return fmt.Sprintf("%s: %s", ErrUnsupportedCapability.Error(), strings.Join(parts, "; "))
+}
+
+func (e *CapabilityError) Unwrap() error {
+	return ErrUnsupportedCapability
+}
+
+// CheckRequires validates explicit capability IDs against the report without
+// attempting to auto-infer bundle dependencies.
+func (r CapabilityReport) CheckRequires(requires []string) CapabilityCheckResult {
+	var res CapabilityCheckResult
+	if len(requires) == 0 {
+		return res
+	}
+	seen := make(map[string]struct{}, len(requires))
+	for _, id := range requires {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if !ValidCapabilityID(id) {
+			res.Unsupported = append(res.Unsupported, CapabilityIssue{
+				ID:     id,
+				Status: CapabilityUnsupported,
+				Reason: "invalid capability ID syntax",
+			})
+			continue
+		}
+		probed := r.Probe(id)
+		switch probed.Status {
+		case CapabilitySupported:
+			res.Satisfied = append(res.Satisfied, probed)
+		case CapabilityPartial:
+			res.Partial = append(res.Partial, probed)
+		default:
+			reason := probed.Notes
+			if reason == "" {
+				reason = "not supported by configured runtime"
+			}
+			res.Unsupported = append(res.Unsupported, CapabilityIssue{
+				ID:     probed.ID,
+				Status: CapabilityUnsupported,
+				Reason: reason,
+			})
+		}
+	}
+	return res
+}
+
+// CapabilitiesForConfig derives a redacted, immutable CapabilityReport from an
+// EffectiveConfig snapshot. It does not load bundles, create VMs, or call
+// policy callbacks.
+func CapabilitiesForConfig(cfg EffectiveConfig) CapabilityReport {
+	fc := cfg.Capabilities
+
+	inProcessFetch := Capability{
+		ID:     "web.fetch.inprocess",
+		Status: CapabilityUnsupported,
+		Notes:  "requires Fetch.AllowFetch policy and a handler",
+	}
+	switch {
+	case fc.InProcessFetchPolicy && fc.DefaultFetchHandler:
+		inProcessFetch.Status = CapabilitySupported
+		inProcessFetch.Notes = "in-process fetch policy and default handler configured (each subrequest still checked by policy)"
+	case fc.InProcessFetchPolicy:
+		inProcessFetch.Status = CapabilityPartial
+		inProcessFetch.Notes = "in-process fetch policy configured without a default handler; requires per-call FetchOptions.Handler"
+	}
+
+	outboundFetch := Capability{
+		ID:     "web.fetch.outbound",
+		Status: CapabilityUnsupported,
+		Notes:  "requires Fetch.AllowOutboundFetch without DisableOutboundFetch",
+	}
+	if fc.OutboundFetchPolicyActive {
+		outboundFetch.Status = CapabilitySupported
+		outboundFetch.Notes = "outbound fetch policy active (each hop checked by policy)"
+	}
+
+	jsCredentials := Capability{
+		ID:     "web.fetch.js_credentials",
+		Status: CapabilityUnsupported,
+		Notes:  "requires Fetch.AllowJSCredentials",
+	}
+	if fc.JSFetchCredentials {
+		jsCredentials.Status = CapabilitySupported
+		jsCredentials.Notes = "JS-supplied credentials allowed on permitted in-process subrequests"
+	}
+
+	windowCap := Capability{
+		ID:     "web.window",
+		Status: CapabilityUnsupported,
+		Notes:  "globalThis.window is not exposed; set Runtime.ExposeWindow only for legacy bundles",
+	}
+	if cfg.Runtime.ExposeWindow {
+		windowCap.Status = CapabilityPartial
+		windowCap.Notes = "globalThis.window alias enabled; not a browser DOM"
+	}
+
+	return CapabilityReport{
+		Capabilities: []Capability{
+			// Core Web Platform capabilities provided by pbssr/runtime.
+			{ID: "web.url", Status: CapabilitySupported, Notes: "WHATWG URL, URLSearchParams, URL.canParse, URL.parse"},
+			{ID: "web.encoding", Status: CapabilitySupported, Notes: "TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, atob, btoa"},
+			{ID: "web.streams", Status: CapabilitySupported, Notes: "ReadableStream, WritableStream, TransformStream"},
+			{ID: "web.streams.readable", Status: CapabilitySupported, Notes: "ReadableStream including from, tee, pipeTo, pipeThrough, and async iteration"},
+			{ID: "web.streams.writable", Status: CapabilitySupported, Notes: "WritableStream"},
+			{ID: "web.streams.transform", Status: CapabilitySupported, Notes: "TransformStream, TextEncoderStream, TextDecoderStream"},
+			{ID: "web.events", Status: CapabilitySupported, Notes: "Event, CustomEvent, EventTarget, AbortController, AbortSignal, DOMException, MessageChannel"},
+			{ID: "web.blob", Status: CapabilitySupported, Notes: "Blob, File, FormData (URL-encoded and multipart)"},
+			{ID: "web.structured_clone", Status: CapabilitySupported, Notes: "structuredClone"},
+			{ID: "web.crypto.random", Status: CapabilitySupported, Notes: "crypto.getRandomValues and crypto.randomUUID backed by Go crypto/rand"},
+
+			// Partial Web Platform capabilities (never reported as full specification compliance).
+			{ID: "web.crypto", Status: CapabilityPartial, Notes: "crypto.getRandomValues, crypto.randomUUID, and subtle SHA-1/256/384/512 digest + raw HMAC importKey/sign/verify only; not full Web Crypto"},
+			{ID: "web.crypto.subtle", Status: CapabilityPartial, Notes: "SHA-1/256/384/512 digest and raw HMAC importKey/sign/verify only; not full Web Crypto"},
+			{ID: "web.intl", Status: CapabilityPartial, Notes: "Go-backed Intl with Gregorian/Latin formatting and IANA timezones; not full ECMA-402/CLDR parity"},
+			{ID: "web.timers", Status: CapabilityPartial, Notes: "queueMicrotask, setImmediate, and zero-delay setTimeout drain only; positive delays and repeating intervals are not wall-clock scheduled"},
+			{ID: "web.storage", Status: CapabilityPartial, Notes: "per-request in-memory localStorage and sessionStorage cleared between pooled runs; not persistent browser storage"},
+			{ID: "web.performance", Status: CapabilityPartial, Notes: "performance.now, timeOrigin, and bounded User Timing marks/measures only; not full Performance API"},
+
+			// Renderer Web Fetch module and config-dependent grants.
+			{ID: "web.fetch", Status: CapabilitySupported, Notes: "Web Fetch API (fetch, Request, Response, Headers); subrequest dispatch requires explicit policy"},
+			inProcessFetch,
+			outboundFetch,
+			jsCredentials,
+			windowCap,
+
+			// Explicitly unsupported browser DOM and Node.js capabilities.
+			{ID: "web.dom", Status: CapabilityUnsupported, Notes: "browser DOM APIs (document, HTMLElement, MutationObserver) are not provided in Goja SSR"},
+			{ID: "web.websocket", Status: CapabilityUnsupported, Notes: "WebSocket is not provided in Goja SSR"},
+			{ID: "node.process", Status: CapabilityPartial, Notes: "sandboxed process.env (NODE_ENV only by default); not full Node.js process"},
+			{ID: "node.fs", Status: CapabilityUnsupported, Notes: "Node.js filesystem APIs are not available in Goja SSR"},
+			{ID: "node.net", Status: CapabilityUnsupported, Notes: "Node.js networking APIs are not available in Goja SSR"},
+			{ID: "node.stream", Status: CapabilityUnsupported, Notes: "Node.js streams are not provided; use web.streams or stub in Vite"},
+			{ID: "node.async_hooks", Status: CapabilityUnsupported, Notes: "Node.js async_hooks / AsyncLocalStorage is not available in Goja SSR"},
+			{ID: "node.child_process", Status: CapabilityUnsupported, Notes: "Node.js child_process is not available in Goja SSR"},
+			{ID: "node.compat", Status: CapabilityUnsupported, Notes: "full Node.js runtime compatibility is not provided by Goja; use Web APIs or optional pbssr/nodejs"},
+		},
+	}
+}
+
+// Capabilities returns a redacted, immutable snapshot of declared capability
+// statuses for this Renderer. It does not load the bundle, initialize a VM, or
+// run any policy callbacks.
+func (r *Renderer) Capabilities() CapabilityReport {
+	return CapabilitiesForConfig(r.EffectiveConfig())
+}
+
+// ValidateCapabilities checks explicit manifest capability requirements against
+// what this Renderer provides.
+func (r *Renderer) ValidateCapabilities(requires []string) error {
+	return r.Capabilities().CheckRequires(requires).Err()
+}
+
+// Capabilities returns a redacted, immutable snapshot of declared capability
+// statuses for this Site's underlying Renderer.
+func (s *Site) Capabilities() CapabilityReport {
+	return s.renderer.Capabilities()
+}

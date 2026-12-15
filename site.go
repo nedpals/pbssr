@@ -93,8 +93,9 @@ type Site struct {
 	shell         string
 	shellErr      error
 	shellPath     string
-	privateBundle string
-	allowMethods  []string
+	privateBundle    string
+	manifestRequires []string
+	allowMethods     []string
 	fallbackOn5xx bool
 
 	shellSubstitutionErr error
@@ -173,6 +174,9 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 			return nil, err
 		}
 		if manifest != nil {
+			if manifest.EffectiveKind() != ManifestKindSSR {
+				return nil, fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", BuildManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
+			}
 			templatePath = manifest.Template
 			if manifest.ClientDir != "" && manifest.ClientDir != "." {
 				clientDir = manifest.ClientDir
@@ -239,20 +243,25 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	effective := cfg.rendererConfig(manifest)
 	diskBundle := effective.Runtime.Bundle.FilePath()
 	if staticRoot != nil && diskBundle != "" {
-		bundle, err := resolveBuildPath(diskBundle)
-		if err != nil {
-			return nil, fmt.Errorf("pbssr: resolve renderer bundle: %w", err)
-		}
-		bundle, err = filepath.Abs(bundle)
-		if err != nil {
-			return nil, fmt.Errorf("pbssr: resolve renderer bundle: %w", err)
-		}
-		if pathWithin(staticRoot.Name(), bundle) {
-			return nil, fmt.Errorf("pbssr: renderer bundle overlaps client directory")
+		for _, candidate := range []string{diskBundle, diskBundle + ".map"} {
+			resolved, err := resolveBuildPath(candidate)
+			if err != nil {
+				return nil, fmt.Errorf("pbssr: resolve renderer bundle: %w", err)
+			}
+			resolved, err = filepath.Abs(resolved)
+			if err != nil {
+				return nil, fmt.Errorf("pbssr: resolve renderer bundle: %w", err)
+			}
+			if pathWithin(staticRoot.Name(), resolved) {
+				return nil, fmt.Errorf("pbssr: renderer bundle or source map overlaps client directory")
+			}
 		}
 	}
 
 	privateBundle := effective.Runtime.Bundle.FSPath()
+	if privateBundle == "" && manifest != nil {
+		privateBundle = manifest.Entry
+	}
 	if clientDir != "" {
 		privateBundle = strings.TrimPrefix(privateBundle, clientDir+"/")
 	}
@@ -275,6 +284,14 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 
 	renderer := newRenderer(effective)
 	cfg.Renderer = Config{} // Do not retain shadowed sources or caller-owned byte slices.
+	var manifestRequires []string
+	if manifest != nil && len(manifest.Requires) > 0 {
+		manifestRequires = slices.Clone(manifest.Requires)
+		if err := renderer.ValidateCapabilities(manifestRequires); err != nil {
+			_ = renderer.Close()
+			return nil, err
+		}
+	}
 	if cfg.Warmup > 0 && !cfg.Dev {
 		warmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		warmErr := renderer.Warmup(warmCtx, cfg.Warmup)
@@ -313,8 +330,9 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		shell:         string(shellBytes),
 		shellErr:      shellErr,
 		shellPath:     shellPath,
-		privateBundle: privateBundle,
-		allowMethods:  allowMethods,
+		privateBundle:    privateBundle,
+		manifestRequires: manifestRequires,
+		allowMethods:     allowMethods,
 		fallbackOn5xx: fallbackOn5xx,
 
 		shellSubstitutionErr: shellSubstitutionErr,
@@ -363,6 +381,22 @@ func (s *Site) Validate(ctx context.Context) error {
 		if !utf8.ValidString(shell) || strings.TrimSpace(shell) == "" {
 			return fmt.Errorf("pbssr: fallback shell %q must contain non-empty UTF-8 text", s.shellPath)
 		}
+	}
+	requires := s.manifestRequires
+	if s.cfg.Dev && s.cfg.PublicFS == nil && s.files != nil {
+		manifest, err := LoadBuildManifest(s.files)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if manifest != nil {
+			if manifest.EffectiveKind() != ManifestKindSSR {
+				return fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", BuildManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
+			}
+			requires = manifest.Requires
+		}
+	}
+	if err := s.renderer.ValidateCapabilities(requires); err != nil {
+		return err
 	}
 	return s.renderer.Validate(ctx)
 }

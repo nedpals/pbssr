@@ -32,7 +32,7 @@ func openClientRoot(buildDir, clientDir, entry string) (*os.Root, error) {
 	if client == build || !pathWithin(build, client) {
 		return nil, fmt.Errorf("client directory must resolve to a strict descendant of the build directory")
 	}
-	for _, name := range []string{entry, BuildManifestPath} {
+	for _, name := range []string{entry, entry + ".map", BuildManifestPath} {
 		private, err := resolveBuildPath(filepath.Join(buildDir, filepath.FromSlash(name)))
 		if err != nil {
 			return nil, fmt.Errorf("private build path %q: %w", name, err)
@@ -42,8 +42,8 @@ func openClientRoot(buildDir, clientDir, entry string) (*os.Root, error) {
 			return nil, err
 		}
 		dir := filepath.Dir(private)
-		if pathWithin(client, dir) || pathWithin(dir, client) {
-			return nil, fmt.Errorf("client directory overlaps private build directory %q", name)
+		if pathWithin(client, private) || pathWithin(client, dir) || pathWithin(dir, client) {
+			return nil, fmt.Errorf("client directory overlaps private build path %q", name)
 		}
 	}
 	return os.OpenRoot(client)

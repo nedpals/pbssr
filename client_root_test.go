@@ -174,3 +174,42 @@ func TestDiskClientRootAllowsInternalAlias(t *testing.T) {
 		t.Fatalf("public shell: %q, %v", data, err)
 	}
 }
+
+func TestDiskClientRootRejectsSymlinkedSourceMapInClientDir(t *testing.T) {
+	t.Run("manifest entry map symlink", func(t *testing.T) {
+		dir := splitDiskFixture(t)
+		if err := os.WriteFile(filepath.Join(dir, "client", "leaked.map"), []byte(`{"version":3}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../client/leaked.map", filepath.Join(dir, "server", "app.cjs.map")); err != nil {
+			t.Fatal(err)
+		}
+		site, err := NewSite(SiteConfig{PublicDir: dir})
+		if err == nil {
+			_ = site.Close()
+			t.Fatal("accepted manifest entry source map symlinked into clientDir")
+		}
+	})
+
+	t.Run("renderer disk bundle map symlink", func(t *testing.T) {
+		dir := splitDiskFixture(t)
+		altBundle := filepath.Join(dir, "server", "alt.cjs")
+		if err := os.WriteFile(altBundle, []byte("bundle"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "client", "alt.map"), []byte(`{"version":3}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../client/alt.map", altBundle+".map"); err != nil {
+			t.Fatal(err)
+		}
+		site, err := NewSite(SiteConfig{
+			PublicDir: dir,
+			Renderer:  Config{Runtime: runtime.Config{Bundle: runtime.BundleFile(altBundle)}},
+		})
+		if err == nil {
+			_ = site.Close()
+			t.Fatal("accepted renderer bundle source map symlinked into clientDir")
+		}
+	})
+}

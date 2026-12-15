@@ -162,7 +162,7 @@ and [fallback configuration](../DOCS.md#page-fallback).
 
 Keep source immutable by default. Validate its size, the manifest, entry point, templates and mount. Keep public and private roots separate and prevent symlinks from taking file reads outside the allowed root. Never let a request select code to run.
 
-Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization, global resolution and adapter entry checks before atomic publication. Both explicit [startup validation](../DOCS.md#startup-validation) and implicit publication (`Run`, `Warmup`, `CheckedRevision` and reload) enforce the owning layer's callable contract for [HTTP](../renderer_validate_test.go), [cache](../cache_revision_test.go) and [email](../email/email_test.go) before swapping revisions, preserving standby pools and cache entries on rejection while standalone `runtime.New` keeps global-only checks and legacy render-only email remains supported for `Render`. Site also checks its page template, configured client directory and active built-in fallback shell. Manifest syntax and path checks run during Site construction. These checks establish the entry shape and asset availability. Application tests must still exercise real requests and output encoding. Document deployment in [architecture](../ARCHITECTURE.md).
+Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization, global resolution and adapter entry checks before atomic publication. Both explicit [startup validation](../DOCS.md#startup-validation) and implicit publication (`Run`, `Warmup`, `CheckedRevision` and reload) enforce the owning layer's callable contract for [HTTP](../renderer_validate_test.go), [cache](../cache_revision_test.go) and [email](../email/email_test.go) before swapping revisions, preserving standby pools and cache entries on rejection while standalone `runtime.New` keeps global-only checks and legacy render-only email remains supported for `Render`. Site also checks its page template, configured client directory, manifest capability requirements and active built-in fallback shell. Manifest syntax, v1/v2 `kind`/`global`/`requires` reconciliation and path/map overlap checks run during Site construction (including disk `<entry>.map` symlink checks in [client root tests](../client_root_test.go)). These checks establish the entry shape, declared capabilities and asset availability. Application tests must still exercise real requests and output encoding. Document deployment in [architecture](../ARCHITECTURE.md).
 
 The [manifest and mount fuzz targets](../site_path_properties_test.go) use an
 in-memory descriptor and literal site paths. They exercise file and directory
@@ -185,6 +185,20 @@ exposes numeric limits, runtime settings and Fetch configuration flags. It
 contains no source data, identifiers, paths, URLs, credentials, callbacks or
 request data. The [disclosure test](../effective_config_test.go) serializes
 snapshots with synthetic private inputs before and after exercising SSR.
+
+[Runtime capability probes](../DOCS.md#runtime-capability-probes) derive a
+redacted, immutable `CapabilityReport` from `EffectiveConfig`, distinguishing
+`supported`, `partial` and `unsupported` capabilities without claiming partial
+implementations are full Web or Node.js compliance or auto-inferring bundle
+dependencies. `NewSite`, `Site.Validate` and `pbssr-check` reject missing or
+unsupported explicit manifest `requires` entries (see [capability tests](../capabilities_test.go)).
+`pbssr` and `pbssrEmail` Vite builds emit private external `.map` files in
+`server/` by default (never inside `clientDir`, with `sourcemap: false` opt-out);
+Goja maps TS/JSX stack frames in `JSError.Stack` and `pbssr-check` errors while
+ignoring corrupt or oversized maps without crashing or leaking map contents,
+production HTTP responses stay generic with no stacks or source excerpts, and
+private `.map` files remain HTTP 404 (see [bundle tests](../runtime/bundle_test.go)
+and [diagnostics tests](../diagnostics_test.go)).
 
 Check which defaults take effect with zero configuration, which files and environment values code can read, and how PBSSR reports structured reasons for decisions and redacts errors. Capture output in [diagnostics](../diagnostics_test.go) and [Node integration](../nodejs/nodejs_test.go) tests. Default production output must exclude credentials, tokens, private URLs, bodies, email props, unsafe exception text, stack traces and source maps. Document how development differs in the [usage docs](../DOCS.md).
 

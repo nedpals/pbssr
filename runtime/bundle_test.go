@@ -67,6 +67,52 @@ func TestBundleSourceIdentity(t *testing.T) {
 	}
 }
 
+func TestBundleInvalidAndCorruptSourceMaps(t *testing.T) {
+	const entrySource = "var __PB_SSR__ = { boom() { throw new Error('boom'); } };\n//# sourceMappingURL=entry.cjs.map\n"
+
+	for _, tc := range []struct {
+		name      string
+		source    string
+		mapData   string
+		secret    string
+	}{
+		{"invalid json", entrySource, `{not-json-secret-marker`, "not-json-secret-marker"},
+		{"empty file", entrySource, ``, ""},
+		{"wrong version", entrySource, `{"version":99,"sources":["secret.ts"],"mappings":"AAAA"}`, "secret.ts"},
+		{"corrupt vlq", entrySource, `{"version":3,"sources":["secret.ts"],"mappings":"!!!invalid!!!"}`, "secret.ts"},
+		{"invalid inline base64", "var __PB_SSR__ = { boom() { throw new Error('boom'); } };\n//# sourceMappingURL=data:application/json;base64,!!!not-base64!!!\n", "", "not-base64"},
+		{"inline without comma", "var __PB_SSR__ = { boom() { throw new Error('boom'); } };\n//# sourceMappingURL=data:application/json;base64\n", "", ""},
+		{"remote http map ignored", "var __PB_SSR__ = { boom() { throw new Error('boom'); } };\n//# sourceMappingURL=http://127.0.0.1:1/secret.map\n", "", "secret.map"},
+		{"fs traversal map ignored", "var __PB_SSR__ = { boom() { throw new Error('boom'); } };\n//# sourceMappingURL=../../etc/passwd\n", "", "passwd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := fstest.MapFS{
+				"server/entry.cjs": {Data: []byte(tc.source)},
+			}
+			if tc.mapData != "" {
+				files["server/entry.cjs.map"] = &fstest.MapFile{Data: []byte(tc.mapData)}
+			}
+			r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "server/entry.cjs")})
+			defer r.Close()
+
+			_, err := r.Call(t.Context(), "boom")
+			var jsErr *runtime.JSError
+			if !errors.As(err, &jsErr) {
+				t.Fatalf("got err=%v, want *runtime.JSError", err)
+			}
+			if jsErr.Message != "boom" {
+				t.Fatalf("message=%q, want boom", jsErr.Message)
+			}
+			if !strings.Contains(jsErr.Stack, "server/entry.cjs:") {
+				t.Fatalf("expected fallback to generated frame in stack, got %q", jsErr.Stack)
+			}
+			if tc.secret != "" && (strings.Contains(err.Error(), tc.secret) || strings.Contains(jsErr.Stack, tc.secret)) {
+				t.Fatalf("corrupt map leaked %q: err=%q stack=%q", tc.secret, err.Error(), jsErr.Stack)
+			}
+		})
+	}
+}
+
 func TestBundleInvalidSources(t *testing.T) {
 	for _, tt := range []struct {
 		name string

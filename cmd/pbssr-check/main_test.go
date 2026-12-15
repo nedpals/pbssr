@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -488,6 +489,161 @@ func TestCheckMultipleURLs(t *testing.T) {
 		})
 		if err == nil || !strings.Contains(err.Error(), "/missing") || !strings.Contains(err.Error(), "404") {
 			t.Fatalf("got %v, want /missing 404 error", err)
+		}
+	})
+}
+
+func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	makeBuild := func(t *testing.T, manifest string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for _, sub := range []string{"client", "server"} {
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<html></html>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	t.Run("unsupported and unknown capability fails manifest stage", func(t *testing.T) {
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","node.fs","custom.missing"]}`)
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
+			t.Fatalf("got %v, want manifest: ErrUnsupportedCapability", err)
+		}
+		for _, want := range []string{"node.fs", "custom.missing"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err=%q missing %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("web.fetch.inprocess requires fixture and passes with fixture", func(t *testing.T) {
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.fetch.inprocess"]}`)
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
+		if !errors.Is(err, pbssr.ErrUnsupportedCapability) || !strings.Contains(err.Error(), "web.fetch.inprocess") {
+			t.Fatalf("without fixture: got %v, want web.fetch.inprocess error", err)
+		}
+
+		fixturePath := filepath.Join(dir, "fixtures.json")
+		if err := os.WriteFile(fixturePath, []byte(`{"/api/ping":{"status":200,"body":"pong"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := check(ctx, checkOptions{dir: dir, fixture: fixturePath, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out}); err != nil {
+			t.Fatalf("with fixture: %v", err)
+		}
+		if !strings.Contains(out.String(), "PASS:") {
+			t.Fatalf("unexpected output: %q", out.String())
+		}
+	})
+
+	t.Run("partial capability emits notice and succeeds", func(t *testing.T) {
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto","web.intl"]}`)
+		var out, errOut bytes.Buffer
+		if err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out, errOutput: &errOut}); err != nil {
+			t.Fatalf("partial capability check failed: %v", err)
+		}
+		for _, want := range []string{"[capability.partial] web.crypto:", "[capability.partial] web.intl:"} {
+			if !strings.Contains(errOut.String(), want) {
+				t.Errorf("errOutput=%q missing %q", errOut.String(), want)
+			}
+		}
+	})
+
+	t.Run("email manifest rejected clearly", func(t *testing.T) {
+		dir := makeBuild(t, `{"version":2,"kind":"email","entry":"server/entry-email.cjs","global":"__PB_EMAIL__"}`)
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !strings.Contains(err.Error(), `kind "email"`) {
+			t.Fatalf("got %v, want manifest: email kind error", err)
+		}
+	})
+}
+
+func TestCheckSourceMappedStackDiagnostics(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	t.Run("render failure reports mapped original tsx location", func(t *testing.T) {
+		dir := t.TempDir()
+		bundlePath := filepath.Join(dir, "entry-server.cjs")
+		src := "globalThis.__PB_SSR__ = { fetch() { throw new Error('boom-from-tsx'); } };\n//# sourceMappingURL=entry-server.cjs.map\n"
+		mapJSON := `{"version":3,"sources":["src/pages/Home.tsx"],"names":[],"mappings":"AACA,8DAAA"}`
+		if err := os.WriteFile(bundlePath, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bundlePath+".map", []byte(mapJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundlePath, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil {
+			t.Fatal("expected render error")
+		}
+		if !strings.HasPrefix(err.Error(), "render:") {
+			t.Fatalf("got %q, want render: prefix", err.Error())
+		}
+		if !strings.Contains(err.Error(), "boom-from-tsx") || !strings.Contains(err.Error(), "src/pages/Home.tsx:2") {
+			t.Fatalf("expected mapped TS/JSX location in CLI error, got:\n%s", err.Error())
+		}
+	})
+
+	t.Run("bundle init failure reports mapped original tsx location", func(t *testing.T) {
+		dir := t.TempDir()
+		bundlePath := filepath.Join(dir, "entry-server.cjs")
+		src := "throw new Error('init-boom');\n//# sourceMappingURL=entry-server.cjs.map\n"
+		mapJSON := `{"version":3,"sources":["src/entry-server.tsx"],"names":[],"mappings":"AAIA,uBAAA"}`
+		if err := os.WriteFile(bundlePath, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bundlePath+".map", []byte(mapJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundlePath, compileOnly: true, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "bundle:") {
+			t.Fatalf("got %v, want bundle: prefix", err)
+		}
+		if !strings.Contains(err.Error(), "src/entry-server.tsx:5") {
+			t.Fatalf("expected mapped src/entry-server.tsx:5 in CLI error, got:\n%s", err.Error())
+		}
+	})
+
+	t.Run("corrupt source map falls back cleanly without crashing", func(t *testing.T) {
+		dir := t.TempDir()
+		bundlePath := filepath.Join(dir, "entry-server.cjs")
+		src := "globalThis.__PB_SSR__ = { fetch() { throw new Error('corrupt-map-boom'); } };\n//# sourceMappingURL=entry-server.cjs.map\n"
+		if err := os.WriteFile(bundlePath, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bundlePath+".map", []byte("{not-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundlePath, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "render:") {
+			t.Fatalf("got %v, want render: error", err)
+		}
+		if !strings.Contains(err.Error(), "corrupt-map-boom") || !strings.Contains(err.Error(), "entry-server.cjs:") {
+			t.Fatalf("expected fallback frame in CLI error, got:\n%s", err.Error())
 		}
 	})
 }

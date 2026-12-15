@@ -259,3 +259,68 @@ func TestPrivateJSErrorsStayOutOfHTTPResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceMappedExceptionsStayOutOfProductionResponsesAndMapsReturn404(t *testing.T) {
+	// Line 1 maps column 0.. to src/App.tsx line 2 (AACA = genCol 0, src 0, origLine +1 -> line 2, origCol 0).
+	const (
+		bundleSrc = "var __PB_SSR__ = { fetch() { throw new Error('secret-token-value'); } };\n//# sourceMappingURL=entry-server.cjs.map\n"
+		mapJSON   = `{"version":3,"sources":["src/App.tsx"],"names":[],"mappings":"AACA,4DAAA"}`
+	)
+
+	files := fstest.MapFS{
+		"client/index.html":           {Data: []byte("<html><body>shell</body></html>")},
+		"server/entry-server.cjs":     {Data: []byte(bundleSrc)},
+		"server/entry-server.cjs.map": {Data: []byte(mapJSON)},
+		"server/entry-email.cjs.map":  {Data: []byte(mapJSON)},
+		BuildManifestPath: {Data: []byte(`{
+			"version": 2,
+			"kind": "ssr",
+			"clientDir": "client",
+			"entry": "server/entry-server.cjs",
+			"global": "__PB_SSR__",
+			"template": "client/index.html"
+		}`)},
+	}
+
+	for _, stream := range []bool{false, true} {
+		var observed error
+		site, err := NewSite(SiteConfig{
+			PublicFS: files,
+			Stream:   stream,
+			OnError:  func(_ *http.Request, err error) { observed = err },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = site.Close() })
+
+		// Runtime exception maps to src/App.tsx:2 in OnError JSError.Stack,
+		// while the production HTTP response stays generic with zero source/stack leak.
+		w := httptest.NewRecorder()
+		site.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/boom", nil))
+		var jsErr *runtime.JSError
+		if !errors.As(observed, &jsErr) {
+			t.Fatalf("stream=%t: OnError got %v, want *runtime.JSError", stream, observed)
+		}
+		if !strings.Contains(jsErr.Stack, "src/App.tsx:2") {
+			t.Fatalf("stream=%t: expected mapped src/App.tsx:2 in Stack, got %q", stream, jsErr.Stack)
+		}
+		if w.Code != http.StatusInternalServerError || w.Body.String() != "Internal Server Error\n" {
+			t.Fatalf("stream=%t: got %d %q, want generic 500", stream, w.Code, w.Body.String())
+		}
+		for _, leak := range []string{"src/App.tsx", "secret-token-value", "entry-server.cjs", "sourceMappingURL"} {
+			if strings.Contains(w.Body.String(), leak) || strings.Contains(fmt.Sprint(w.Header()), leak) {
+				t.Fatalf("stream=%t: production response leaked %q", stream, leak)
+			}
+		}
+
+		// Private server maps must remain HTTP 404.
+		for _, privateMap := range []string{"/server/entry-server.cjs.map", "/server/entry-email.cjs.map", "/server/pbssr-manifest.json"} {
+			mw := httptest.NewRecorder()
+			site.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, privateMap, nil))
+			if mw.Code != http.StatusNotFound {
+				t.Fatalf("stream=%t GET %s = %d, want 404", stream, privateMap, mw.Code)
+			}
+		}
+	}
+}

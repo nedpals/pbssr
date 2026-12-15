@@ -25,18 +25,22 @@ dist/
 ├── client/                      # Public static assets (index.html, JS, CSS, icons, sw.js)
 └── server/
     ├── entry-server.cjs         # Self-contained ES2020 IIFE bundle for Goja
+    ├── entry-server.cjs.map     # Private external source map (emitted by default; opt out with sourcemap: false)
     └── pbssr-manifest.json      # Small versioned host descriptor
 ```
 
-`server/pbssr-manifest.json` connects the Vite build to Go:
+`server/pbssr-manifest.json` connects the Vite build to Go (both v1 and v2 schemas are accepted; `global` and `globalName` must match if both are present):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "kind": "ssr",
   "clientDir": "client",
   "entry": "server/entry-server.cjs",
   "globalName": "__PB_SSR__",
-  "template": "client/index.html"
+  "global": "__PB_SSR__",
+  "template": "client/index.html",
+  "requires": ["web.fetch", "web.streams.readable"]
 }
 ```
 
@@ -109,6 +113,23 @@ modified by the caller without loading the bundle or changing the renderer.
 Use [request privacy](#request-privacy) to inspect a particular request's
 isolation and cache eligibility. Use [startup validation](#startup-validation)
 to verify that the bundle loads and exposes the required entry.
+
+### Runtime capability probes
+
+Call `renderer.Capabilities()`, `site.Capabilities()`, or
+`pbssr.CapabilitiesForConfig(renderer.EffectiveConfig())` to inspect a redacted,
+immutable `CapabilityReport` of declared capability IDs and their support levels:
+
+- `supported` (`pbssr.CapabilitySupported`): implemented for the configured renderer (for example `web.fetch`, `web.streams.readable`, `web.url`, `web.encoding`, `web.crypto.random`, or `web.fetch.inprocess` when both `AllowFetch` and a handler are configured).
+- `partial` (`pbssr.CapabilityPartial`): subset or SSR-specific behavior that does not claim full Web or Node.js compliance (for example `web.crypto`, `web.crypto.subtle`, `web.intl`, `web.timers`, `web.storage`, `web.performance`, `node.process`, `web.window` when `ExposeWindow` is enabled, or `web.fetch.inprocess` with a policy but no default handler).
+- `unsupported` (`pbssr.CapabilityUnsupported`): unavailable, disabled by configuration, or unknown (for example `web.dom`, `node.fs`, `node.net`, `node.stream`, `node.async_hooks`, `web.fetch.outbound` without an active policy, or unregistered IDs).
+
+Call `report.Probe(id)`, `report.CheckRequires(ids)`, or
+`renderer.ValidateCapabilities(ids)` to check explicit manifest `requires`
+without attempting to auto-infer all bundle dependencies. `NewSite`,
+`Site.Validate`, and `pbssr-check` automatically validate `manifest.Requires`
+and fail with `*pbssr.CapabilityError` (wrapping `pbssr.ErrUnsupportedCapability`)
+when any required capability is unsupported or unknown.
 
 ### Startup validation
 
@@ -762,12 +783,14 @@ export default defineConfig({
       devSsr: true,                            // live SSR middleware in vite dev
       devContext: (req) => ({ requestId: req.headers['x-request-id'] }),
       enforceBoundaries: true,                 // reject server imports in browser and Node built-ins in SSR
+      sourcemap: true,                         // emit private dist/server/entry-server.cjs.map (set false to opt out)
+      requires: ['web.fetch', 'web.streams.readable'], // optional manifest capability requirements
     }),
   ],
 });
 ```
 
-During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle to `dist/server/entry-server.cjs` (supporting both Vite 5-7 Rollup and Vite 8 Rolldown), and writes `dist/server/pbssr-manifest.json`. Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, or `server-only`, and SSR builds fail fast if an unstubbed Node.js built-in is imported.
+During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle to `dist/server/entry-server.cjs` with a private external source map (`dist/server/entry-server.cjs.map` by default; opt out with `sourcemap: false`, never emitted into `clientDir`), and writes the v2 `dist/server/pbssr-manifest.json` (`kind: "ssr"` plus optional `requires`). Standalone `pbssrEmail()` builds similarly emit private external maps in `dist/server/` and a `kind: "email"` manifest (co-hosted email builds leave the SSR manifest intact). Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, or `server-only`, and SSR builds fail fast if an unstubbed Node.js built-in is imported.
 
 During `vite dev`, the plugin intercepts HTML navigations, runs `server.transformIndexHtml` and `server.ssrLoadModule`, merges `devContext(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the dev server origin (through Vite's `server.proxy`) with same-origin cookies, and falls back to the SPA shell on errors.
 
@@ -869,9 +892,9 @@ go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health 
 `pbssr-check` reports:
 
 - Render duration and response byte count on success (`PASS: Goja rendered HTTP 200 (... bytes, ...ms)`).
-- Stage-labeled failures (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) so CI logs pinpoint where a check failed.
-- Console `error` and `warn` messages forwarded to stderr as `[console.error]` and `[console.warn]`.
-- Optional `-fixture <path>` JSON mapping of URL paths (exact request URI or path) to `{ "status", "headers", "body" }` responses for permitted in-process `GET` and `HEAD` subrequests. The CLI denies outbound Fetch.
+- Stage-labeled failures (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) so CI logs pinpoint where a check failed, including capability requirement failures (`manifest:`) and source-mapped TS/JSX stack locations on JavaScript `bundle:`/`render:` failures (production HTTP responses still omit stacks and source excerpts).
+- `[capability.partial]` notices on stderr when a manifest requires a partially supported capability, plus console `error` and `warn` messages forwarded to stderr as `[console.error]` and `[console.warn]`.
+- Optional `-fixture <path>` JSON mapping of URL paths (exact request URI or path) to `{ "status", "headers", "body" }` responses for permitted in-process `GET` and `HEAD` subrequests (satisfying `web.fetch.inprocess`). The CLI denies outbound Fetch.
 
 To ship a single static binary with zero runtime files on disk, embed `dist/` in Go:
 

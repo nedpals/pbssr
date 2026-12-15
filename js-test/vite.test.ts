@@ -240,12 +240,24 @@ export function fetch(req: { url: string }) {
 
     const descriptor = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
     expect(descriptor).toEqual({
-      version: 1,
+      version: 2,
+      kind: 'ssr',
       clientDir: 'client',
       entry: 'server/entry-server.cjs',
       globalName: '__PB_SSR__',
+      global: '__PB_SSR__',
       template: 'client/index.html',
     });
+
+    // Server builds emit private external source maps in server/ by default and never into client/.
+    const ssrMapPath = `${ssrBundlePath}.map`;
+    expect(fs.existsSync(ssrMapPath)).toBe(true);
+    const parsedMap = JSON.parse(fs.readFileSync(ssrMapPath, 'utf8')) as { version: number; sources: string[] };
+    expect(parsedMap.version).toBe(3);
+    expect(parsedMap.sources.some((s) => s.includes('entry-server.ts'))).toBe(true);
+    for (const entry of fs.readdirSync(clientDir, { recursive: true, withFileTypes: true })) {
+      expect(entry.name.endsWith('.map')).toBe(false);
+    }
 
     const bundleCode = fs.readFileSync(ssrBundlePath, 'utf8');
     const sandbox: Record<string, unknown> = { Response };
@@ -684,4 +696,167 @@ export function fetch(req: { url: string }) {
       'pb-ssr',
     ]);
   });
+
+  it('supports sourcemap: false opt-out, validates requires/outFile, and maps TS/JSX exceptions in Goja', async () => {
+    // Reject invalid capability IDs immediately at plugin config time.
+    expect(() => pbssr({ requires: [''] })).toThrow(/invalid capability ID/);
+    expect(() => pbssr({ requires: ['WEB.fetch'] })).toThrow(/invalid capability ID/);
+    expect(() => pbssr({ requires: ['web'] })).toThrow(/invalid capability ID/);
+
+    // 1. sourcemap: false opt-out + explicit requires in v2 manifest.
+    const optOutRoot = makeTempDir();
+    fs.mkdirSync(path.join(optOutRoot, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(optOutRoot, 'index.html'),
+      '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/entry-client.ts"></script></body></html>',
+    );
+    fs.writeFileSync(path.join(optOutRoot, 'src/entry-client.ts'), 'console.log("client");\n');
+    fs.writeFileSync(
+      path.join(optOutRoot, 'src/entry-server.ts'),
+      'export default () => new Response("ok");\n',
+    );
+
+    await build({
+      configFile: false,
+      root: optOutRoot,
+      logLevel: 'silent',
+      plugins: [
+        pbssr({
+          enableInTest: true,
+          sourcemap: false,
+          requires: ['web.fetch', 'web.streams.readable', 'web.fetch'],
+        }),
+      ],
+    });
+
+    const optOutDist = path.join(optOutRoot, 'dist');
+    expect(fs.existsSync(path.join(optOutDist, 'server/entry-server.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(optOutDist, 'server/entry-server.cjs.map'))).toBe(false);
+    const optOutManifest = JSON.parse(fs.readFileSync(path.join(optOutDist, 'server/pbssr-manifest.json'), 'utf8'));
+    expect(optOutManifest).toEqual({
+      version: 2,
+      kind: 'ssr',
+      clientDir: 'client',
+      entry: 'server/entry-server.cjs',
+      globalName: '__PB_SSR__',
+      global: '__PB_SSR__',
+      template: 'client/index.html',
+      requires: ['web.fetch', 'web.streams.readable'],
+    });
+
+    const checkedOk = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', optOutDist], {
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    expect(checkedOk).toContain('PASS: Goja rendered HTTP 200');
+
+    // 2. Reject outFile targeting clientDir so server bundles and maps can never be placed publicly.
+    await expect(
+      build({
+        configFile: false,
+        root: optOutRoot,
+        logLevel: 'silent',
+        plugins: [
+          pbssr({
+            enableInTest: true,
+            outFile: 'client/entry-server.cjs',
+          }),
+        ],
+      }),
+    ).rejects.toThrow(/must not be emitted inside clientDir/);
+
+    // 3. Real Vite-compiled TS/JSX exception maps back to original .tsx file:line in Goja via pbssr-check.
+    const jsxRoot = makeTempDir();
+    fs.mkdirSync(path.join(jsxRoot, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(jsxRoot, 'index.html'),
+      '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/entry-client.ts"></script></body></html>',
+    );
+    fs.writeFileSync(path.join(jsxRoot, 'src/entry-client.ts'), 'console.log("client");\n');
+    fs.writeFileSync(
+      path.join(jsxRoot, 'src/BrokenView.tsx'),
+      [
+        'const React = { createElement: (tag: string, props: Record<string, unknown> | null) => ({ tag, props }) };',
+        'export function renderBrokenView(name: string): string {',
+        '  const label = `hello ${name}`;',
+        '  const node = <section data-label={label}>broken</section>;',
+        '  if (node.tag === "section") {',
+        '    throw new Error("jsx-render-failure");',
+        '  }',
+        '  return label;',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(jsxRoot, 'src/entry-server.tsx'),
+      [
+        'import { renderBrokenView } from "./BrokenView";',
+        'export function fetch() {',
+        '  return new Response(renderBrokenView("goja"));',
+        '}',
+        '',
+      ].join('\n'),
+    );
+
+    await build({
+      configFile: false,
+      root: jsxRoot,
+      logLevel: 'silent',
+      plugins: [pbssr({ enableInTest: true })],
+    });
+
+    const jsxDist = path.join(jsxRoot, 'dist');
+    expect(fs.existsSync(path.join(jsxDist, 'server/entry-server.cjs.map'))).toBe(true);
+    for (const entry of fs.readdirSync(path.join(jsxDist, 'client'), { recursive: true, withFileTypes: true })) {
+      expect(entry.name.endsWith('.map')).toBe(false);
+    }
+
+    let checkFailure = '';
+    try {
+      execFileSync('go', ['run', './cmd/pbssr-check', '-dir', jsxDist], {
+        cwd: fileURLToPath(new URL('../', import.meta.url)),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 120_000,
+      });
+    } catch (err) {
+      const execErr = err as { stderr?: string; stdout?: string; message?: string };
+      checkFailure = `${execErr.stderr ?? ''}\n${execErr.stdout ?? ''}`;
+    }
+    expect(checkFailure).toContain('render:');
+    expect(checkFailure).toContain('jsx-render-failure');
+    expect(checkFailure).toMatch(/BrokenView\.tsx:6\b/);
+
+    // 4. Unsupported required capability in manifest fails pbssr-check with manifest: error.
+    const unsupportedRoot = makeTempDir();
+    fs.mkdirSync(path.join(unsupportedRoot, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(unsupportedRoot, 'index.html'),
+      '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/entry-client.ts"></script></body></html>',
+    );
+    fs.writeFileSync(path.join(unsupportedRoot, 'src/entry-client.ts'), 'console.log("client");\n');
+    fs.writeFileSync(path.join(unsupportedRoot, 'src/entry-server.ts'), 'export default () => new Response("ok");\n');
+    await build({
+      configFile: false,
+      root: unsupportedRoot,
+      logLevel: 'silent',
+      plugins: [pbssr({ enableInTest: true, requires: ['web.fetch', 'node.fs'] })],
+    });
+    let capFailure = '';
+    try {
+      execFileSync('go', ['run', './cmd/pbssr-check', '-dir', path.join(unsupportedRoot, 'dist'), '-compile-only'], {
+        cwd: fileURLToPath(new URL('../', import.meta.url)),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 120_000,
+      });
+    } catch (err) {
+      const execErr = err as { stderr?: string; stdout?: string };
+      capFailure = `${execErr.stderr ?? ''}\n${execErr.stdout ?? ''}`;
+    }
+    expect(capFailure).toContain('manifest:');
+    expect(capFailure).toContain('node.fs');
+  }, 120_000);
 });

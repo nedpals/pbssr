@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -43,7 +44,9 @@ func FuzzLoadBuildManifestPaths(f *testing.F) {
 		}
 		valid := portable(entry) && portable(template)
 		if client != "" && client != "." {
-			valid = valid && portable(client) && !within(entry, client) && !within(BuildManifestPath, client)
+			first, _, _ := strings.Cut(client, "/")
+			valid = valid && portable(client) && !strings.EqualFold(first, "server") &&
+				!within(entry, client) && !within(entry+".map", client) && !within(BuildManifestPath, client)
 		}
 		input := BuildManifest{Version: 1, Entry: entry, Template: template, GlobalName: "sample", ClientDir: client}
 		data, err := json.Marshal(input)
@@ -57,7 +60,7 @@ func FuzzLoadBuildManifestPaths(f *testing.F) {
 			}
 			return
 		}
-		if err != nil || got == nil || *got != input {
+		if err != nil || got == nil || !reflect.DeepEqual(*got, input) {
 			t.Fatalf("loaded %+v, %v, want %+v", got, err, input)
 		}
 	})

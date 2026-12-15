@@ -169,8 +169,17 @@ func loadFixtureHandler(path string) (http.Handler, func(*http.Request) bool, er
 	}), allow, nil
 }
 
-func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, ctxData map[string]any, err error) {
-	ctxData = map[string]any{}
+type resolvedCheckTarget struct {
+	bundlePath string
+	globalName string
+	ctxData    map[string]any
+	manifest   *pbssr.BuildManifest
+}
+
+func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
+	res := resolvedCheckTarget{
+		ctxData: map[string]any{},
+	}
 	var templatePath string
 	templateRequired := opts.template != ""
 
@@ -178,25 +187,29 @@ func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, 
 		fsys := os.DirFS(opts.dir)
 		manifest, mErr := pbssr.LoadBuildManifest(fsys)
 		if mErr != nil && !errors.Is(mErr, fs.ErrNotExist) {
-			return "", "", nil, fmt.Errorf("manifest: %w", mErr)
+			return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
 		}
 		if manifest != nil {
+			if manifest.EffectiveKind() != pbssr.ManifestKindSSR {
+				return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q bundles)", pbssr.BuildManifestPath, manifest.EffectiveKind(), pbssr.ManifestKindSSR)
+			}
 			if manifest.ClientDir != "" && manifest.ClientDir != "." {
 				clientPath := filepath.Join(opts.dir, filepath.FromSlash(manifest.ClientDir))
 				info, statErr := os.Stat(clientPath)
 				if statErr != nil {
-					return "", "", nil, fmt.Errorf("manifest: clientDir %q: %w", manifest.ClientDir, statErr)
+					return resolvedCheckTarget{}, fmt.Errorf("manifest: clientDir %q: %w", manifest.ClientDir, statErr)
 				}
 				if !info.IsDir() {
-					return "", "", nil, fmt.Errorf("manifest: clientDir %q is not a directory", manifest.ClientDir)
+					return resolvedCheckTarget{}, fmt.Errorf("manifest: clientDir %q is not a directory", manifest.ClientDir)
 				}
 			}
-			bundlePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Entry))
-			globalName = manifest.GlobalName
+			res.manifest = manifest
+			res.bundlePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Entry))
+			res.globalName = manifest.EffectiveGlobal()
 			templatePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Template))
 			templateRequired = true
 		} else {
-			bundlePath = filepath.Join(opts.dir, "server", "entry-server.cjs")
+			res.bundlePath = filepath.Join(opts.dir, "server", "entry-server.cjs")
 			if _, sErr := os.Stat(filepath.Join(opts.dir, "client", "index.html")); sErr == nil {
 				templatePath = filepath.Join(opts.dir, "client", "index.html")
 			} else {
@@ -204,17 +217,21 @@ func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, 
 			}
 		}
 	} else {
-		bundlePath = opts.bundle
-		if bundlePath == "" {
-			bundlePath = filepath.Join("dist", "server", "entry-server.cjs")
+		res.bundlePath = opts.bundle
+		if res.bundlePath == "" {
+			res.bundlePath = filepath.Join("dist", "server", "entry-server.cjs")
 		}
-		bundleDir := filepath.Dir(bundlePath)
+		bundleDir := filepath.Dir(res.bundlePath)
 		parentDir := filepath.Dir(bundleDir)
 		if manifest, mErr := pbssr.LoadBuildManifest(os.DirFS(parentDir)); mErr == nil {
-			globalName = manifest.GlobalName
+			if manifest.EffectiveKind() != pbssr.ManifestKindSSR {
+				return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q bundles)", pbssr.BuildManifestPath, manifest.EffectiveKind(), pbssr.ManifestKindSSR)
+			}
+			res.manifest = manifest
+			res.globalName = manifest.EffectiveGlobal()
 			templatePath = filepath.Join(parentDir, filepath.FromSlash(manifest.Template))
 		} else if !errors.Is(mErr, fs.ErrNotExist) {
-			return "", "", nil, fmt.Errorf("manifest: %w", mErr)
+			return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
 		} else if _, sErr := os.Stat(filepath.Join(bundleDir, "index.html")); sErr == nil {
 			templatePath = filepath.Join(bundleDir, "index.html")
 		} else if _, sErr := os.Stat(filepath.Join(parentDir, "client", "index.html")); sErr == nil {
@@ -225,7 +242,7 @@ func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, 
 	}
 
 	if opts.bundle != "" {
-		bundlePath = opts.bundle
+		res.bundlePath = opts.bundle
 	}
 	if opts.template != "" {
 		templatePath = opts.template
@@ -235,13 +252,44 @@ func resolveBundleAndContext(opts checkOptions) (bundlePath, globalName string, 
 		tplBytes, rErr := os.ReadFile(templatePath)
 		if rErr != nil {
 			if templateRequired || !errors.Is(rErr, fs.ErrNotExist) {
-				return "", "", nil, fmt.Errorf("bundle: read template %q: %w", templatePath, rErr)
+				return resolvedCheckTarget{}, fmt.Errorf("bundle: read template %q: %w", templatePath, rErr)
 			}
 		} else {
-			ctxData["template"] = string(tplBytes)
+			res.ctxData["template"] = string(tplBytes)
 		}
 	}
-	return bundlePath, globalName, ctxData, nil
+	return res, nil
+}
+
+func formatJSStackFrames(stack string) string {
+	const maxFrames = 16
+	lines := strings.Split(strings.ReplaceAll(stack, "\r\n", "\n"), "\n")
+	var frames []string
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if len(frames) == 0 && !strings.HasPrefix(line, "at ") {
+			continue
+		}
+		if len(frames) == maxFrames {
+			frames = append(frames, "  ...")
+			break
+		}
+		frames = append(frames, "  "+line)
+	}
+	return strings.Join(frames, "\n")
+}
+
+func formatStageError(stage string, err error) error {
+	var jsErr *runtime.JSError
+	if errors.As(err, &jsErr) {
+		if frames := formatJSStackFrames(jsErr.Stack); frames != "" {
+			return fmt.Errorf("%s: %w\n%s", stage, err, frames)
+		}
+	}
+	return fmt.Errorf("%s: %w", stage, err)
 }
 
 func checkURL(ctx context.Context, renderer *pbssr.Renderer, parsed *url.URL, ctxData map[string]any, wantStatus int) (int, int64, time.Duration, error) {
@@ -257,7 +305,7 @@ func checkURL(ctx context.Context, renderer *pbssr.Renderer, parsed *url.URL, ct
 	})
 	elapsed := time.Since(start)
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("render: %w", err)
+		return 0, 0, 0, formatStageError("render", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != wantStatus {
@@ -271,7 +319,7 @@ func check(ctx context.Context, opts checkOptions) error {
 	if err != nil {
 		return err
 	}
-	bundlePath, globalName, ctxData, err := resolveBundleAndContext(opts)
+	target, err := resolveBundleAndContext(opts)
 	if err != nil {
 		return err
 	}
@@ -287,8 +335,8 @@ func check(ctx context.Context, opts checkOptions) error {
 
 	rcfg := pbssr.Config{
 		Runtime: runtime.Config{
-			Bundle:        runtime.BundleFile(bundlePath),
-			GlobalName:    globalName,
+			Bundle:        runtime.BundleFile(target.bundlePath),
+			GlobalName:    target.globalName,
 			MaxConcurrent: 1,
 			PoolSize:      1,
 		},
@@ -317,9 +365,21 @@ func check(ctx context.Context, opts checkOptions) error {
 	renderer := pbssr.New(rcfg)
 	defer renderer.Close()
 
+	if target.manifest != nil && len(target.manifest.Requires) > 0 {
+		capResult := renderer.Capabilities().CheckRequires(target.manifest.Requires)
+		if opts.errOutput != nil {
+			for _, partial := range capResult.Partial {
+				fmt.Fprintf(opts.errOutput, "[capability.partial] %s: %s\n", partial.ID, partial.Notes)
+			}
+		}
+		if err := capResult.Err(); err != nil {
+			return fmt.Errorf("manifest: %w", err)
+		}
+	}
+
 	validationStart := time.Now()
 	if err := renderer.Validate(ctx); err != nil {
-		return fmt.Errorf("bundle: %w", err)
+		return formatStageError("bundle", err)
 	}
 	validationElapsed := time.Since(validationStart)
 
@@ -330,7 +390,7 @@ func check(ctx context.Context, opts checkOptions) error {
 
 	multi := len(urls) > 1
 	for _, parsed := range urls {
-		statusCode, contentLen, elapsed, err := checkURL(ctx, renderer, parsed, ctxData, opts.wantStatus)
+		statusCode, contentLen, elapsed, err := checkURL(ctx, renderer, parsed, target.ctxData, opts.wantStatus)
 		if err != nil {
 			if multi {
 				return fmt.Errorf("%s: %w", parsed.RequestURI(), err)
