@@ -140,20 +140,30 @@ The [origin tests](../origin_test.go) cover verified direct peers, spoofed autho
 
 ### Resource limits (#123, #127)
 
-The [Fetch tests](../fetch/budget_test.go) and [renderer test](../renderer_budget_test.go) check admission, incremental body charges across redirects and parallel calls, stream cancellation, and worker retention. The provisional limits are four active calls, 32 attempts, 1 MiB per request body, 8 MiB per response body and 32 MiB of combined Fetch bodies per run. See the [accounting rules](../DOCS.md#fetch-budgets).
+The [Fetch tests](../fetch/budget_test.go) and [renderer test](../renderer_budget_test.go) check admission, incremental body charges across redirects and parallel calls, stream cancellation, and worker retention. The default budgets are four active calls, 32 attempts, 1 MiB per request body, 8 MiB per response body and 32 MiB of combined Fetch bodies per run. See the [accounting rules](../DOCS.md#fetch-budgets).
 
-The [SSR HTTP I/O tests](../http_limits_test.go) cover parsed and selected request headers, bounded request reads, and response headers and bodies in buffered and streaming paths. PBSSR checks parsed headers after Go accepts the request, and charges stream chunks before copying or writing them. Hosts configure transport header caps and read/write deadlines. See the [SSR HTTP I/O limits](../DOCS.md#ssr-http-io-limits).
+The [SSR HTTP I/O tests](../http_limits_test.go) cover parsed and selected request headers, bounded request reads, and response headers and bodies in buffered and streaming paths. PBSSR checks parsed headers after Go accepts the request, and charges stream chunks before copying or writing them. Hosts configure transport header caps and read/write deadlines. See the [SSR HTTP I/O limits and host deadlines](../DOCS.md#ssr-http-io-limits).
 
 The [bundle tests](../runtime/bundle_limit_test.go) cover the fixed [16 MiB entry limit](../DOCS.md#bundle-byte-limits), independent external map reads, misleading metadata, close on failure and recovery of the previous pool. The [cache tests](../cache_revision_test.go) check rejection before a hit. The bound applies per source read. Custom filesystem internals, parser allocations and VM memory remain outside it.
 
-Local production builds from `82a9c1ce` on 2026-12-14 used Node 24.18.0 and pnpm 10.28.0 with frozen lockfiles. After `pnpm run build` in each consumer’s `web/`, `wc -c dist/server/entry*.cjs` gave these uncompressed sizes.
+Current production builds and local workload calibration are recorded in the
+[performance baseline](../PERFORMANCE-BASELINE.md#consumer-resource-limits).
+On `93edf3a1`, Node 24.18.0 and pnpm 10.28.0 with frozen lockfiles built these
+uncompressed sizes:
 
-| Consumer | SSR entry (bytes) | Email entry (bytes) |
-| --- | ---: | ---: |
-| Place App | 1,999,881 | 954,124 |
-| WebDavao | 479,266 | 967,121 |
+| Consumer | SSR entry (bytes) | Email entry (bytes) | Largest map (bytes) |
+| --- | ---: | ---: | ---: |
+| Place App | 2,008,752 | 954,165 | 15,052,622 |
+| WebDavao | 482,784 | 967,162 | 2,795,828 |
 
-With runtime changes at `34517a70`, both SSR entries passed `pbssr-check -compile-only` and both email entries listed templates. These samples establish compatibility with those builds. Sustained workload calibration of the provisional defaults remains under [#127](https://github.com/nedpals/playground/issues/127). Evaluate a shared application limiter if measurements show the need.
+Both entries and email bundles built and compiled. Sustained fresh-render
+runs, large payload checks and exact-boundary tests fit the existing defaults,
+which were kept: 8 MiB SSR output, 16 MiB bundle source reads, 1 MiB request
+bodies and the Fetch budgets above. A shared application-wide limiter was
+evaluated and not added; per-Site render slots and `AcquireTimeout` bound each
+renderer, while hosts own process memory, HTTP deadlines, process-level limits
+and any cap across multiple renderers or non-SSR routes. These limits bound
+I/O and work, not a hard Go heap.
 
 ### Response headers and errors (#124, #128)
 
@@ -281,7 +291,7 @@ PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^TestD
 | VM ownership and cancellation (#122, #123, #133) | [Shutdown](../runtime/shutdown_test.go), [retirement](../runtime/retirement_test.go) and [async context](../runtime/asynccontext_test.go) tests use real VMs. | Repeated cancellation and reload under sustained work in #140. |
 | HTTP privacy and public cache sharing (#124, #125, #138, #139) | [Policy tests](../privacy_test.go), [revision tests](../cache_revision_test.go) and [real Site examples](../pbssrtest/example_test.go) cover private requests, public reuse and invalidation. | Run both consumers' compiled bundles, including consecutive and concurrent authenticated and anonymous Place App requests and WebDavao cache invalidation. |
 | Origin, grants and credentials (#124, #126, #135) | [Origin](../origin_test.go) and [authorization](../fetch/authorization_test.go) tests cover policy. The [Goja fixture tests](../fetch/fetchtest/integration_test.go) exercise selected credentials and denied routes through the renderer. | Run the consumer integration suites with their own middleware and configuration. |
-| Bounded work and I/O (#123, #127) | [Fetch budgets](../fetch/budget_test.go), [SSR I/O](../http_limits_test.go) and [bundle reads](../runtime/bundle_limit_test.go) cover limit enforcement and cancellation. | Sustained workload calibration and process-level limits. |
+| Bounded work and I/O (#123, #127) | [Fetch budgets](../fetch/budget_test.go), [SSR I/O](../http_limits_test.go) and [bundle reads](../runtime/bundle_limit_test.go) cover limit enforcement and cancellation; [calibration](../PERFORMANCE-BASELINE.md#consumer-resource-limits) records sustained workloads and exact boundaries. | Host-owned HTTP deadlines, process memory limits and deployment admission. |
 | Header authority, output and public files (#128, #134) | [Header](../response_headers_test.go), [rooted filesystem](../client_root_test.go) and [Chromium document](../examples/ssr-fixtures/document_browser_test.go) regressions cover library behavior and built fixtures. | Verify container packaging, deployed proxy routes and any custom preview mounts in the supported deployment scope. |
 | Startup contracts, native access and diagnostics (#129, #131, #132, #134) | [Revision](../runtime/revision_test.go), [capability](../capabilities_test.go), [Node](../nodejs/nodejs_test.go) and [PocketBase redaction](../pocketbase/redaction_test.go) regressions cover the supported defaults. | Custom capabilities and logging remain host responsibilities. Final claims and supported versions are reviewed in #141 and #148. |
 | Email privacy and delivery ownership (#137, #139, #147) | [Fresh email calls](../email/email_test.go) and [offline rendering and MIME examples](../email/emailtest/example_test.go) cover rendering, independent of delivery. | Verify compiled consumer templates and application delivery mapping with fake senders. |

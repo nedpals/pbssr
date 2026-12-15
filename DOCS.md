@@ -223,13 +223,13 @@ An explicit `runtime.Config.Bundle` takes precedence over all legacy source fiel
 
 ### Bundle byte limits
 
-The runtime accepts JavaScript entries up to **16 MiB (16,777,216 bytes)**, including inline source maps. This provisional first cap is fixed across file, `fs.FS` and byte sources, including legacy fields used by the renderer and email. `BundleBytes` takes its immutable snapshot before a runtime config exists. A single fixed limit lets it reject larger inputs without copying or retaining them. Legacy byte fields get the same check at construction.
+The runtime accepts JavaScript entries up to **16 MiB (16,777,216 bytes)**, including inline source maps. This fixed cap applies across file, `fs.FS` and byte sources, including legacy fields used by the renderer and email. `BundleBytes` takes its immutable snapshot before a runtime config exists. A single fixed limit lets it reject larger inputs without copying or retaining them. Legacy byte fields get the same check at construction.
 
 The error surfaces on load. Check `errors.Is(err, runtime.ErrBundleTooLarge)`. An oversized candidate never reaches compilation. `CheckedRevision` returns zero and the error, and the last validated revision and pool stay intact. Cache lookup reports the error even on a would-be hit.
 
 Each external source map gets a separate 16 MiB allowance during entry compilation. An oversized or unreadable map leaves generated locations in stack traces. `BundleFile` and legacy runtime fields (even legacy FS and bytes) retain Goja’s disk lookup. `BundleFS` resolves maps within its own filesystem. `BundleBytes` ignores external maps.
 
-PBSSR uses `Open` and bounded reads for entries and external maps. It can reject a large reported size immediately and reads at most one byte beyond the cap to detect overflow. Hosts control their filesystem implementations and read deadlines. These limits exclude manifests, templates, public assets and additional code loaded by the application. They provide no hard heap limit.
+PBSSR uses `Open` and bounded reads for entries and external maps. It can reject a large reported size immediately and reads at most one byte beyond the cap to detect overflow. Hosts control their filesystem implementations and read deadlines. These limits exclude manifests, templates, public assets and additional code loaded by the application. They provide no hard heap limit. See the [consumer resource measurements](PERFORMANCE-BASELINE.md#consumer-resource-limits) for current production build sizes and source-map headroom.
 
 ### Calling JavaScript from Go
 
@@ -373,17 +373,27 @@ PBSSR skips request bodies for GET and HEAD. For other supported methods it reje
 
 HTTP adapters report oversized request headers as 431. The default error responses for oversized request bodies and pre-commit oversized SSR output are 413 and 502 respectively. Pre-commit render errors can use the configured fallback. A stream that already committed keeps its status and any chunks sent so far, and the adapter reports the error through its normal error handling. A negative limit disables that check.
 
-Configure `http.Server.MaxHeaderBytes`, `ReadHeaderTimeout`, `ReadTimeout`, and `WriteTimeout` (or equivalent proxy/server controls) in the host. Go parses the request line and headers before PBSSR runs. The host also owns transport deadlines and limits for work done by middleware before SSR. The renderer's timeout covers the render, and socket reads and writes need host deadlines. These provisional limits bound data crossing the SSR HTTP boundary. JavaScript can already have allocated the body or headers it returns, and PBSSR shares the Go process heap.
+#### Host deadlines, memory and admission
 
-Set the host deadlines against end-to-end request time. Reserve time for
-header parsing, body reads and middleware before the render timeout starts.
-Allow for writing the response after a buffered render and for the intended
-duration of any stream. Set proxy timeouts consistently with the host and make
-custom handlers and transports honor cancellation. VM and byte limits do not
-bound every Go allocation or replace process-level memory and admission limits.
+Configure the host HTTP server's read, write and idle deadlines and header cap, or equivalent controls in a reverse proxy. For example:
 
-See the [consumer resource measurements](PERFORMANCE-BASELINE.md#consumer-resource-limits)
-for the current limits against production builds and local fixture workloads.
+```go
+srv := &http.Server{
+	Addr:              ":8080",
+	Handler:           site,
+	MaxHeaderBytes:    1 << 20,
+	ReadHeaderTimeout: 5 * time.Second,
+	ReadTimeout:       10 * time.Second,
+	WriteTimeout:      15 * time.Second,
+	IdleTimeout:       60 * time.Second,
+}
+```
+
+Go parses the request line and headers before PBSSR runs, and PBSSR checks its own parsed and selected header sets after that. Incoming request bodies are read and bounded before a renderer slot is acquired and before `RenderTimeout` starts, so `ReadTimeout` and proxy ingress limits must cover slow or concurrent uploads too. `WriteTimeout` must cover writing a buffered response after the render and the intended duration of a stream; hosts serving long streams can manage write deadlines per request with `http.ResponseController` or a proxy timeout. Set all deadlines against end-to-end request time and make custom handlers and transports honor cancellation.
+
+These limits bound supported I/O and work, not a hard heap quota. Fresh VMs separate JavaScript state, but Goja and the application share the Go process heap: compiled bundles, source maps, VM heaps, response objects and temporary copies can exceed configured body budgets. For example, an exact 8 MiB SSR response allocates about 24 MiB of temporary Go memory, and a 32 MiB Fetch budget can allocate several times that while handling copies. Size process or container memory limits, render concurrency and HTTP/proxy admission for the whole application.
+
+Per-Site render slots (`MaxConcurrent` with the `2s` Site `AcquireTimeout`) bound active renders and queue wait. Shared application-wide admission across multiple Sites, multiple Renderers or other expensive routes remains host-owned: tune each renderer and use the HTTP server, proxy, middleware semaphore or container limits for an aggregate cap. The [resource budget calibration](PERFORMANCE-BASELINE.md#consumer-resource-limits) records sustained local measurements and why a library-level shared limiter was not added.
 
 ### Executing renders
 
@@ -538,7 +548,7 @@ renderer := pbssr.New(pbssr.Config{TrustedProxy: proxy})
 
 ### Fetch budgets
 
-The five Fetch limits in the [defaults table](#renderer-defaults) are provisional. Both `fetch.Config` and renderer `Config` use zero for the default and negative values to disable an individual Fetch limit. The host should also set HTTP read and write deadlines. These limits bound I/O and work. They cannot enforce a hard heap quota.
+The five Fetch limits in the [defaults table](#renderer-defaults) are the default per-run budgets. They were checked against the consumer and sustained workloads in the [resource budget calibration](PERFORMANCE-BASELINE.md#consumer-resource-limits) and kept: four active calls, 32 attempts, 1 MiB per request body, 8 MiB per response body and 32 MiB of combined bodies per run. Both `fetch.Config` and renderer `Config` use zero for the default and negative values to disable an individual Fetch limit. The host should also set HTTP read and write deadlines. These limits bound I/O and work. They cannot enforce a hard heap quota; an exact 8 MiB response allocates about 24 MiB of temporary Go memory.
 
 - Each JS `fetch()` attempt counts once, including rejected attempts. Admission precedes reading the upload. A fifth active call or a 33rd attempt rejects immediately by default. Redirects use the same slot. The [runtime worker limits](COMPATIBILITY.md#pooling-caching-and-resource-limits) apply separately. Abort cancels the work, and a dispatched worker keeps both slots until it returns.
 - All calls in a run share one body budget. PBSSR charges requests as it serializes them, including multipart framing and each stream chunk. It charges retained bodies again on redirect replay. It counts each response as a handler writes or a transport body is read, including intermediate responses. A later failure leaves earlier charges in place. Headers, wire framing and the outer SSR request and response are outside this total.

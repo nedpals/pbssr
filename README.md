@@ -142,7 +142,7 @@ and [multi-frontend hosting](DOCS.md#mount-more-than-one-frontend).
 
 ## What is included
 
-- Bounded VM pool with production defaults out of the box: `3s` render timeout, concurrency and memory caps, a `2s` site `AcquireTimeout` default for short bursts (set `< 0` to fail fast with HTTP `503` and `Retry-After: 1`), VM recycling after 500 renders, idle eviction, and `CGO_ENABLED=0` static compilation.
+- Bounded VM pool with production defaults out of the box: `3s` render timeout, render concurrency and I/O byte caps (not a hard heap quota), a `2s` site `AcquireTimeout` default for short bursts (set `< 0` to fail fast with HTTP `503` and `Retry-After: 1`), VM recycling after 500 renders, idle eviction, and `CGO_ENABLED=0` static compilation.
 - Parallel `fetch()` on Go goroutines with explicit route and destination grants. The built-in outbound transport checks each connection and blocks special-use IPs.
 - Web Platform APIs in Goja: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`/`URL.canParse`, `ReadableStream`/`WritableStream`/`TransformStream`, `TextEncoderStream`/`TextDecoderStream`, `crypto.subtle`, and Go-backed `Intl` with IANA timezones.
 - Streaming SSR: incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` to stream React 19 `<Suspense>` directly into Vite's `index.html`.

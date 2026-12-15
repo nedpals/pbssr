@@ -85,8 +85,10 @@ proxy and cache settings with both public and private responses.
 
 PBSSR applies deadlines and I/O budgets within its supported APIs. Set host
 HTTP deadlines and process resource limits for the application as a whole.
-Native Go work needs to cooperate with cancellation. Keep production logging
-redacted, including any access logs or callbacks you install.
+Native Go work needs to cooperate with cancellation. Byte budgets are not hard
+Go heap quotas; see [SSR HTTP I/O limits and host deadlines](../DOCS.md#ssr-http-io-limits)
+and the [measured defaults](../PERFORMANCE-BASELINE.md#consumer-resource-limits).
+Keep production logging redacted, including any access logs or callbacks you install.
 
 - [Runtime limits and effective configuration](../DOCS.md#effective-configuration)
 - [Threat model, policy precedence, and verification evidence](security-model.md)

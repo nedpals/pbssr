@@ -153,6 +153,9 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
 - Configure HTTP write deadlines for streaming. After headers are sent, failures
   are observable through `HandlerOptions.OnError`, but a fallback cannot replace
   the partial response. Streaming bypasses ResponseCache.
+- HTTP deadline, process-memory and aggregate admission limits belong to the host;
+  per-Site `MaxConcurrent` and `AcquireTimeout` bound each renderer. Current
+  defaults fit measured consumer workloads in the [performance baseline](PERFORMANCE-BASELINE.md#consumer-resource-limits).
 
 ## Before publishing separately
 

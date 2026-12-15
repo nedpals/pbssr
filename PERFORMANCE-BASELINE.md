@@ -97,6 +97,33 @@ uses the underlying runtime on the same fixture with explicit pooling.
 | `BenchmarkCallPooled` | 15,235 (14,996–15,377) | 16,130 | 417 |
 | `BenchmarkCallFresh` | 386,735 (379,032–448,183) | 690,510 | 9,058 |
 
+### Budget-boundary benchmarks
+
+Measured on 2026-12-15 on the same Apple M3 host with Go 1.27.4
+(darwin/arm64), `-cpu=4` and a shared, busy host. Run from `pbssr/`:
+
+```sh
+GOTOOLCHAIN=go1.27.4 go test -run '^$' -bench '^(BenchmarkSSRMatchedFreshParallel|BenchmarkFetchLargeUploadPooled|BenchmarkSSRMaxResponsePooled)$' -benchmem -benchtime=500ms -count=3 -cpu=4 .
+```
+
+`BenchmarkSSRMatchedFreshParallel` runs concurrent fresh-VM renders on
+`matchedSSRBundle`. `BenchmarkFetchLargeUploadPooled` sends an exact 1 MiB
+request body through default Fetch budgets. `BenchmarkSSRMaxResponsePooled`
+returns an exact 8 MiB response through the default SSR output limit. Each
+row is the median of three runs; ranges show the shared-host variation.
+Parallel time is throughput-normalized per operation.
+
+| Benchmark | Workload | Median ns/op (range) | B/op | allocs/op |
+| --- | --- | ---: | ---: | ---: |
+| `BenchmarkSSRMatchedFreshParallel` | Concurrent fresh minimal renders | 331,849 (307,191–632,190) | 869,564 | 11,150 |
+| `BenchmarkFetchLargeUploadPooled` | Exact 1 MiB Fetch upload | 452,915 (316,974–576,639) | 2,206,878 | 1,581 |
+| `BenchmarkSSRMaxResponsePooled` | Exact 8 MiB SSR response | 31,618,739 (30,349,882–32,184,250) | 25,242,630 | 1,134 |
+
+The 1 MiB upload allocates about 2.2 MiB per operation; the 8 MiB response
+allocates about 24.1 MiB per operation after pooling. These allocations are
+temporary Go and Goja copies; they show why byte budgets are not Go heap
+quotas.
+
 ### Retained heap after 4,096 renders
 
 The pooled case warms one VM and uses the default recycling policy. The fresh
@@ -112,41 +139,104 @@ before-and-after samples for a bounded workload.
 
 ## Consumer resource limits
 
-Measured on `74660773` with Go 1.27.4 (darwin/arm64), Node 24.18.0, and each
-project's pinned pnpm version. Both web apps used frozen lockfiles and built
-their production client, SSR and email outputs.
+Rebaselined on 2026-12-15 on top of `93edf3a1` with Go 1.27.4
+(darwin/arm64), Node 24.18.0, and pnpm 10.28.0. Both web apps used frozen
+lockfiles and `pnpm run build` to produce their production client, SSR and
+email outputs. These are local shared-host measurements, not a production
+capacity plan.
 
 | Consumer | SSR entry bytes | Email entry bytes | Largest external map bytes |
 | --- | ---: | ---: | ---: |
-| Place App | 2,005,525 | 954,165 | 14,992,668 |
-| WebDavao | 480,173 | 967,162 | 2,795,828 |
+| Place App | 2,008,752 | 954,165 | 15,052,622 |
+| WebDavao | 482,784 | 967,162 | 2,795,828 |
 
-| Consumer fixture workload | Responses | Largest HTTP response bytes | Max Fetch attempts | Max simultaneous Fetch calls per render | Max combined Fetch body bytes per render |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Place App end-to-end SSR scenarios | 36 | 46,334 | 2 | 1 | 912 |
-| WebDavao seeded content pages | 50 | 54,734 | 2 | 1 | 3,442 |
+Place App's SSR external map uses 89.7% of its separate 16 MiB allowance,
+leaving 1,724,594 bytes of headroom. WebDavao's largest map is its email map
+at 2,795,828 bytes. The fixed entry limit still fits both production builds.
+Oversized maps fall back to generated locations without blocking publication.
 
-The Place workload repeats `TestSSREndToEnd` three times with its built
-frontend. The WebDavao workload seeds a fresh local PocketBase database for
-each of ten repetitions and requests the home page, events index, sample
-event, newsletter index and sample newsletter issue via its Go router.
-Both run without the race detector. A temporary Go test overlay records
-Place response Content-Length and WebDavao recorder body size. It uses the
-existing Fetch ledger to record admission count, maximum active calls, and
-the difference between initial and remaining body allowance at run end.
-Only nine Place renders entered Fetch. Several scenarios intentionally served
-a shell, redirect, or error. All fifty WebDavao pages rendered successfully.
-The overlay records counts and sizes only. It changes no configured limits.
+### Fixture and large-payload workloads
 
-The measured entries fit the fixed 16 MiB cap. Place's SSR map is already
-about 89% of its separate 16 MiB allowance, so reducing the map ceiling would
-leave little room for growth. The largest measured HTTP response was below
-1% of the 8 MiB SSR ceiling. Keep the current defaults for these workloads.
-In particular, avoid lowering the per-call or aggregate Fetch limits based on
-small fixtures alone.
+A temporary Go test overlay used each consumer's real PocketBase router and
+built bundle with default limits. It requested the Place App home and public
+route pages, and the WebDavao home, events index, event, newsletter index and
+newsletter issue pages with a query string to bypass shared cache and force
+the default fresh render. Rendered responses peaked at 46,649 bytes for Place
+App and 54,790 bytes for WebDavao; each rendered entry made two Fetch calls.
 
-These are bounded local reads against fixture data. They do not measure upload
-sizes, live traffic, slow peers, production concurrency, or retained heap.
-The results do not justify adding a shared application limiter. Revisit
-admission, timeout, and byte defaults with representative large payloads and
-sustained concurrent traffic before calling #127 fully calibrated.
+A separate large Place App route stored 200 points with 9,900 characters of
+notes each. Its validated JSON doc was 2,014,210 bytes. The in-process Fetch
+response was 2,014,610 bytes (24% of the 8 MiB per-response limit) and the SSR
+response was 2,546,632 bytes (30% of the 8 MiB output limit), completing in
+about 0.92 s on the shared host without hitting a limit.
+
+### Sustained concurrent renders
+
+Each consumer ran for four seconds at each concurrency level with its default
+configuration: `MaxConcurrent` = 8 (from `GOMAXPROCS`), `AcquireTimeout` = 2 s,
+`RenderTimeout` = 3 s, default Fetch budgets, and fresh VMs per render. Times
+include slot queueing. No render, Fetch byte, header, output or bundle limit
+failed. All fresh VMs were retired or disposed; no idle VMs remained.
+Process-wide post-GC heap deltas were +19 to +77 KiB for Place App after up to
+462 fresh renders and +129 to +156 KiB for WebDavao after up to 2,278 fresh
+renders, consistent with normal Go runtime noise for this bounded workload.
+
+| Consumer | Concurrency | Requests | Requests/s | p50 | p95 | Max | Failures |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Place App | 8 | 97 | 21.2 | 334 ms | 611 ms | 635 ms | 0 |
+| Place App | 16 | 99 | 21.2 | 684 ms | 1.05 s | 1.25 s | 0 |
+| Place App | 32 | 115 | 21.9 | 1.34 s | 1.72 s | 1.82 s | 0 |
+| WebDavao | 8 | 765 | 189.4 | 36 ms | 79 ms | 93 ms | 0 |
+| WebDavao | 16 | 785 | 193.4 | 77 ms | 121 ms | 137 ms | 0 |
+| WebDavao | 32 | 702 | 167.9 | 184 ms | 251 ms | 282 ms | 0 |
+
+Place App's 2 MiB entry saturates around the default eight render slots; extra
+concurrency queues within the two-second `AcquireTimeout`. In a separate
+64-concurrency Place overload run, 32 requests hit `ErrBusy` after the default
+admission wait and fell back to the shell under Place's application fallback
+policy; no render timeouts or byte-limit errors occurred. WebDavao's smaller
+entry sustains higher throughput and still finishes queued work well inside
+the same defaults.
+
+### Limit-boundary checks
+
+- Exact 1 MiB Fetch uploads succeed under the default request limit in about
+  1.2 ms sequentially, and about 453 µs/op pooled with the benchmark above.
+  Exact 1 MiB incoming SSR POST bodies succeed in about 1.1 ms. One byte over
+  either limit is rejected by existing boundary tests.
+- An exact 8 MiB SSR output succeeds in the benchmark above; one byte over
+  returns `ErrResponseBodyTooLarge`.
+- Four concurrent exact 8 MiB Fetch responses fit the default 32 MiB
+  aggregate budget. A 32 MiB aggregate run allocated about 97 MiB of temporary
+  Go memory (`TotalAlloc`) while returning to a near-baseline post-GC heap.
+  The fifth 7 MiB response fails with `ErrFetchBytesExceeded` in the committed
+  regression test.
+
+### Default disposition and limiter decision
+
+| Default | Measured use | Disposition |
+| --- | --- | --- |
+| `RenderTimeout` = `3s` | Place App large route render 0.92 s and request p95 up to 1.82 s including queueing; WebDavao p95 up to 282 ms | Keep; tune per host and bundle |
+| `MaxConcurrent` = `max(2, min(8, GOMAXPROCS))`; Site `AcquireTimeout` = `2s` | Place App saturates near 8 slots; 32 concurrent stays under the wait; 64 concurrent rejects excess work with `ErrBusy` | Keep; lower or fail-fast for heavier workloads |
+| `MaxFetchCount` = 32; `MaxConcurrentFetches` = 4 | Consumer renders use 2 Fetch attempts; exact 4-way concurrency and aggregate boundaries pass | Keep |
+| `MaxFetchResponseBytes` = 8 MiB; `MaxTotalFetchBytes` = 32 MiB | Large route Fetch is 2.01 MiB; 4 × 8 MiB fits; 5 × 7 MiB rejects | Keep 32 MiB aggregate; raise only for demonstrated payloads |
+| `MaxRequestBodyBytes` = 1 MiB (incoming and Fetch) | Exact-limit upload and SSR POST succeed near 1 ms; 1 MiB upload allocates about 2.2 MiB Go memory | Keep safe default; host may raise for large uploads |
+| `MaxResponseBodyBytes` = 8 MiB | Fixture max 54,790 B; large route 2.55 MiB (30%) | Keep |
+| `MaxRequestHeaderBytes` / `MaxResponseHeaderBytes` = 64 KiB | No header limit failures in sustained runs; boundary tests cover exact and overflow cases | Keep |
+| Bundle entry and external map ceilings = 16 MiB fixed | Place App entry 2.01 MiB; map 15.05 MiB (89.7%); WebDavao entry 483 KiB | Keep fixed 16 MiB cap; monitor Place App map headroom |
+| `PoolSize`; `MaxRendersPerVM` = 500; `MaxIdleTime` = 5m | Fresh-by-default sustained runs retired every VM and retained no idle VMs | Keep; tune only with measured pooled workloads |
+
+A shared application-wide limiter was evaluated and not added. Per-Site
+render slots with bounded `AcquireTimeout` already bound active renders and
+queue wait for each renderer; overload returned `ErrBusy` instead of growing
+an unbounded queue. Cross-renderer, multi-Site and non-SSR work remains the
+host's admission responsibility. Applications can configure each renderer's
+`MaxConcurrent`/`AcquireTimeout` and use their HTTP server, proxy, middleware
+or container limits for an application-wide cap. These local measurements do
+not justify a new library-level limiter.
+
+The limits bound supported I/O and work, not a hard heap quota. A 32 MiB Fetch
+body budget produced roughly 97 MiB of temporary allocations in one workload.
+Hosts still need process/container memory limits, HTTP read and write
+deadlines, and slow-peer/transport timeouts. These runs did not cover slow
+upstreams, long streams, or a multi-renderer production workload.

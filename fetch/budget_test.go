@@ -1,6 +1,7 @@
 package fetch_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"math"
@@ -311,5 +312,43 @@ func TestStreamBudgetRunEnd(t *testing.T) {
 	}
 	if rt.Stats().VMCreations != 1 {
 		t.Fatal("expected pooled reuse")
+	}
+}
+
+func TestDefaultAggregateBudgetRejectsFifthLargeResponse(t *testing.T) {
+	const responseBytes = 7 << 20
+	large := bytes.Repeat([]byte("x"), responseBytes)
+	rt := newTestRuntime(t, `
+		globalThis.__PB_SSR__ = { async run() {
+		  const results = [];
+		  for (let i = 0; i < 5; i++) {
+		    try {
+		      const response = await fetch("/large");
+		      results.push("ok:" + response.status);
+		    } catch (e) {
+		      results.push(e.message);
+		    }
+		  }
+		  return results;
+		}};`, fetch.Config{
+		AllowFetch: allowFixtureRoutes("GET /large"),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(large)
+		}),
+	})
+	got, err := runtime.Call[[]string](rt, t.Context(), "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("got %d results: %v", len(got), got)
+	}
+	for i := 0; i < 4; i++ {
+		if got[i] != "ok:200" {
+			t.Fatalf("response %d = %q, want ok:200 (results=%v)", i, got[i], got)
+		}
+	}
+	if !strings.Contains(got[4], fetch.ErrFetchBytesExceeded.Error()) {
+		t.Fatalf("fifth response = %q, want %q", got[4], fetch.ErrFetchBytesExceeded)
 	}
 }

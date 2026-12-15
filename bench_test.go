@@ -344,6 +344,123 @@ func BenchmarkSSRMatchedFresh(b *testing.B) {
 	}
 }
 
+// BenchmarkSSRMatchedFreshParallel measures concurrent fresh-VM SSR on
+// matchedSSRBundle under production defaults.
+func BenchmarkSSRMatchedFreshParallel(b *testing.B) {
+	r := New(Config{BundleBytes: matchedSSRBundle})
+	defer r.Close()
+	if err := r.Validate(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			req := httptest.NewRequest(http.MethodGet, "/matched", nil)
+			res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+			if err != nil {
+				b.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				b.Fatalf("unexpected status %d", res.StatusCode)
+			}
+		}
+	})
+}
+
+// BenchmarkFetchLargeUploadPooled measures an exact 1 MiB request body under
+// the default Fetch request and aggregate byte budgets.
+func BenchmarkFetchLargeUploadPooled(b *testing.B) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/upload", func(w http.ResponseWriter, req *http.Request) {
+		n, err := io.Copy(io.Discard, req.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if n != 1<<20 {
+			http.Error(w, "unexpected upload length", http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+
+	r := New(Config{
+		BundleBytes: []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch() {
+    const body = new Uint8Array(1048576);
+    const response = await globalThis.fetch('/api/upload', { method: 'POST', body });
+    return new Response(await response.text(), {
+      status: 200,
+      headers: { 'content-type': 'text/plain' }
+    });
+  }
+};`),
+		AllowFetch: allowFixtureRoutes("POST /api/upload"), Handler: mux,
+		PoolSize: 4,
+	})
+	defer r.Close()
+	if err := r.Warmup(context.Background(), 4); err != nil {
+		b.Fatal(err)
+	}
+
+	b.SetBytes(1 << 20)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/upload", nil)
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		if err != nil {
+			b.Fatal(err)
+		}
+		body, readErr := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if readErr != nil || res.StatusCode != http.StatusOK || string(body) != "ok" {
+			b.Fatalf("upload response: status=%d body=%q err=%v", res.StatusCode, body, readErr)
+		}
+	}
+}
+
+// BenchmarkSSRMaxResponsePooled measures an exact 8 MiB SSR response under the
+// default output limit.
+func BenchmarkSSRMaxResponsePooled(b *testing.B) {
+	r := New(Config{
+		BundleBytes: []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch() {
+    return new Response('x'.repeat(8388608), {
+      status: 200,
+      headers: { 'content-type': 'text/plain' }
+    });
+  }
+};`),
+		PoolSize: 4,
+	})
+	defer r.Close()
+	if err := r.Warmup(context.Background(), 4); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/max-response", nil)
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		if err != nil {
+			b.Fatal(err)
+		}
+		n, copyErr := io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		if copyErr != nil || res.StatusCode != http.StatusOK || n != 8<<20 {
+			b.Fatalf("max response: status=%d bytes=%d err=%v", res.StatusCode, n, copyErr)
+		}
+	}
+}
+
 // BenchmarkSSRMatchedPooled measures warm-pool SSR on matchedSSRBundle for an
 // apples-to-apples comparison against BenchmarkSSRMatchedFresh.
 func BenchmarkSSRMatchedPooled(b *testing.B) {
