@@ -66,6 +66,11 @@ const entries = [
     jsx: 'automatic',
     plugins: [nodeStreamStubPlugin],
   },
+  {
+    entryPoints: ['src/items-1000.tsx'],
+    outfile: 'dist/items-1000.cjs',
+    jsx: 'automatic',
+  },
 ];
 
 await Promise.all(

@@ -36,6 +36,7 @@ var requiredBundles = []string{
 	"dist/preact-app.cjs",
 	"dist/web-platform.cjs",
 	"dist/react-document-modes.cjs",
+	"dist/items-1000.cjs",
 }
 
 func ensureBuilt(tb testing.TB) {

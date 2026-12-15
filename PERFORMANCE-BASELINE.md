@@ -240,3 +240,12 @@ body budget produced roughly 97 MiB of temporary allocations in one workload.
 Hosts still need process/container memory limits, HTTP read and write
 deadlines, and slow-peer/transport timeouts. These runs did not cover slow
 upstreams, long streams, or a multi-renderer production workload.
+
+## 1000-item page profile
+
+A separate repeatable workload and profiling workflow for a React 19 1000-item
+SSR page is documented in [docs/profiling-1000-items.md](docs/profiling-1000-items.md).
+It records phase timings via `Server-Timing`, per-stage and full-page benchmark
+allocations, cached-hit/miss comparisons alongside fresh/pooled and parallel
+throughput, and CPU/allocation profile hotspots. Use that report as the
+baseline for follow-up render-pipeline improvements.
