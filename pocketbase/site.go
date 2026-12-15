@@ -266,21 +266,18 @@ func logSSRError(app core.App, req *http.Request, err error) {
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	reqPath := ""
-	if req != nil && req.URL != nil {
-		reqPath = req.URL.Path
-	}
+	attrs := renderErrorAttrs(app, req, err)
 	if errors.Is(err, pbssr.ErrBundleNotFound) || errors.Is(err, fs.ErrNotExist) {
 		if app.IsDev() {
-			app.Logger().Warn("pbssr bundle not found", "path", reqPath, "error", err)
+			app.Logger().Warn("pbssr bundle not found", attrs...)
 		}
 		return
 	}
 	if errors.Is(err, pbssr.ErrBusy) {
-		app.Logger().Debug("pbssr renderer busy", "path", reqPath, "error", err)
+		app.Logger().Debug("pbssr renderer busy", attrs...)
 		return
 	}
-	app.Logger().Error("pbssr render failed", "path", reqPath, "error", err)
+	app.Logger().Error("pbssr render failed", attrs...)
 }
 
 func resolveAppOrigin(app core.App) string {
@@ -349,14 +346,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 
 		rcfg := config.Renderer
 		if rcfg.Logger == nil && rcfg.Runtime.Logger == nil && app != nil {
-			rcfg.Logger = func(level string, args ...any) {
-				switch level {
-				case "error":
-					app.Logger().Error("pbssr", "args", args)
-				case "warn":
-					app.Logger().Warn("pbssr", "args", args)
-				}
-			}
+			rcfg.Logger = defaultJSLogger(app, "pbssr")
 		}
 
 		origin := config.Origin

@@ -218,7 +218,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			tw := &trackingResponseWriter{w: re.Response}
 			if err := renderer.ServeFetch(tw, re.Request, fetchOpts); err != nil {
 				if tw.wroteHeader && re.App != nil {
-					re.App.Logger().Error("pbssr stream failed after headers sent", "path", re.Request.URL.Path, "error", err)
+					re.App.Logger().Error("pbssr stream failed after headers sent", renderErrorAttrs(re.App, re.Request, err)...)
 				}
 				return fail(err, tw.wroteHeader, "render_error", 0)
 			}
@@ -349,7 +349,7 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		Method:     reqMethod(re.Request),
 	})
 	if errors.Is(err, pbssr.ErrBundleNotFound) {
-		return router.NewNotFoundError("", err)
+		return router.NewNotFoundError("", renderErrorDetails(re.App, err))
 	}
 	switch {
 	case errors.Is(err, pbssr.ErrRequestBodyTooLarge):
@@ -357,5 +357,5 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 	case errors.Is(err, pbssr.ErrResponseHeadersTooLarge), errors.Is(err, pbssr.ErrResponseBodyTooLarge):
 		return router.NewApiError(http.StatusBadGateway, "", nil)
 	}
-	return router.NewInternalServerError("", err)
+	return router.NewInternalServerError("", renderErrorDetails(re.App, err))
 }

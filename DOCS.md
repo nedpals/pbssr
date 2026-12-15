@@ -681,6 +681,14 @@ Each revision has its own cache entries, misses and refreshes. On observing a re
 
 The `pbssr/pocketbase` sub-module integrates `pbssr` without adding PocketBase to core `pbssr`.
 
+PocketBase's default PBSSR SSR and email loggers record severity and generic
+messages in production. They omit JS arguments and raw SSR errors. In
+development mode the adapter keeps those details for local debugging. Custom
+loggers and error callbacks receive the original data and are the host's
+responsibility. PocketBase and reverse proxy access logs have their own URL and
+header policies. Configure those separately for applications with private route
+or query values.
+
 ### Managed hosting (`RegisterSite`)
 
 ```go

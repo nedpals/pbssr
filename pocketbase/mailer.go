@@ -59,14 +59,7 @@ func NewMailer(app core.App, cfg MailerConfig) *Mailer {
 			ecfg.Dev = app.IsDev()
 		}
 		if ecfg.Runtime.Logger == nil {
-			ecfg.Runtime.Logger = func(level string, args ...any) {
-				switch level {
-				case "error":
-					app.Logger().Error("pbssr/email", "args", args)
-				case "warn":
-					app.Logger().Warn("pbssr/email", "args", args)
-				}
-			}
+			ecfg.Runtime.Logger = defaultJSLogger(app, "pbssr/email")
 		}
 	}
 
