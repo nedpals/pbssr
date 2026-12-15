@@ -82,6 +82,34 @@ Use `pbssr/runtime` for VM settings and `pbssr/fetch` for subrequests. The rende
 - **Site.** With no renderer source, Site selects the manifest entry and its global (unless overridden), falling back to `server/entry-server.cjs` and `__PB_SSR__`. Site uses a fixed `BundleFS` for `PublicFS` and a `BundleFile` for disk, with byte comparisons in development. `PublicFS` ignores the flat `BuildDir`. For legacy renderer sources, Site sets `FixedBundle` to `PublicFS != nil || !Dev`. An explicit `Runtime.Bundle` keeps its own reload policy even in development.
 - **Dispatch.** A per-call `FetchOptions.Handler` overrides the selected handler. Site fills a missing handler from `SiteConfig.Handler` (the PocketBase router in the adapter). Both use the selected route and credential policy. Set the public origin through `FetchOptions.Origin` or `SiteConfig.Origin` as described under [canonical origin](#canonical-origin-and-trusted-proxies).
 
+### Effective configuration
+
+Call `renderer.EffectiveConfig()` or `site.Renderer().EffectiveConfig()` to
+inspect the renderer's composed settings. The value includes runtime and pool
+settings, HTTP I/O limits, Fetch budgets, and flags for the built-in Fetch
+module's configuration. HTTP and Fetch request body limits appear separately.
+Numeric sentinel values keep their documented meanings. Go durations serialize
+as nanoseconds with `encoding/json`.
+
+The snapshot contains only numbers and booleans. It can be serialized or
+modified by the caller without loading the bundle or changing the renderer.
+
+- `DefaultFetchHandler` reports the presence of a default in-process handler,
+  including one supplied by Site. A request can supply its own handler.
+- `InProcessFetchPolicy` reports the presence of a route policy. In-process
+  dispatch requires both a handler and the policy's approval for that request.
+- `OutboundFetchPolicyActive` means an outbound policy is configured and
+  neither configuration level disables outbound Fetch. Each outbound hop
+  still requires approval.
+- `JSFetchCredentials` reports whether JavaScript can supply Cookie, Cookie2
+  and Authorization headers on permitted in-process requests.
+- `CustomFetchTransport` reports the presence of a custom outbound transport
+  even when outbound Fetch is blocked.
+
+Use [request privacy](#request-privacy) to inspect a particular request's
+isolation and cache eligibility. Use [startup validation](#startup-validation)
+to verify that the bundle loads and exposes the required entry.
+
 ### Startup validation
 
 Call `Validate(ctx)` on the instance you will serve with, before accepting requests or warming the pool. For example, after constructing a Site and arranging to close it on exit, run the following check.

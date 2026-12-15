@@ -180,6 +180,12 @@ describe the application's responsibility for raw HTML, URLs, and bootstrap data
 
 ### Native permissions and logs (#129, #130, #131, #132, #134)
 
+The [effective configuration snapshot](../DOCS.md#effective-configuration)
+exposes numeric limits, runtime settings and Fetch configuration flags. It
+contains no source data, identifiers, paths, URLs, credentials, callbacks or
+request data. The [disclosure test](../effective_config_test.go) serializes
+snapshots with synthetic private inputs before and after exercising SSR.
+
 Check which defaults take effect with zero configuration, which files and environment values code can read, and how PBSSR reports structured reasons for decisions and redacts errors. Capture output in [diagnostics](../diagnostics_test.go) and [Node integration](../nodejs/nodejs_test.go) tests. Default production output must exclude credentials, tokens, private URLs, bodies, email props, unsafe exception text, stack traces and source maps. Document how development differs in the [usage docs](../DOCS.md).
 
 ### Email (#137, #139, #147)
