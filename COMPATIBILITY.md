@@ -18,13 +18,14 @@ replacement build system or a drop-in deployment adapter for every web framework
 | `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
 | `pbssr-check` CLI | Tested | Bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
-| Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`) | Experimental | Shared `require.Registry` with trusted `FS`/`SourceLoader` overrides |
+| Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`, opt-in `node:async_hooks`) | Experimental | Shared `require.Registry` with trusted `FS`/`SourceLoader` overrides; opt-in `EnableAsyncLocalStorage` exposes minimal `AsyncLocalStorage` (`run`/`getStore` only; requires `nodejs.New`) |
+| Optional `pbssr/asynccontext` (`AsyncLocalStorage`) | Experimental | Minimal `run`/`getStore` wired into Goja Promises, zero-delay timers, `MessageChannel`, and `TryDispatchAsync`/`fetch`; generation-tagged against cross-run resurrection; **not** a security isolation boundary |
 | TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + full-document hydration and `@tanstack/react-router-ssr-query` verified in the standalone Goja/Chromium example with a `node:stream` build stub; progressive HTML streaming remains experimental |
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | Experimental | Custom Go binary required; `$app` queries run synchronously without per-call context |
 | Full TanStack Start / Nuxt / SvelteKit / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
 | React Server Components (RSC) | Unsupported | Deferred for v0.1.0 |
 | Custom PBSSR routing or server-functions RPC | Unsupported | Deferred for v0.1.0; routing remains app-owned |
-| Full Node.js compatibility (`fs`, `net`, `AsyncLocalStorage`, `node:stream`) | Unsupported | Deferred for v0.1.0; Goja is not a Node runtime |
+| Full Node.js compatibility (`fs`, `net`, `node:stream`, full `node:async_hooks`) | Unsupported | Deferred for v0.1.0; Goja is not a Node runtime (`enterWith`/`exit`/`bind`/`snapshot`/`AsyncResource`/`createHook` are unsupported) |
 | Full browser DOM / ECMA-402 CLDR parity | Unsupported | Deferred for v0.1.0; verify locale-sensitive formatting in a browser |
 | Executing untrusted third-party JavaScript | Unsupported | Goja is not a security sandbox for untrusted code |
 
@@ -94,7 +95,7 @@ those Go bindings, and application authorization remains the host's responsibili
 | Forms | URL-encoded and multipart bodies; multipart file bytes are preserved. Invalid/unsupported content types reject. Request bodies are buffered, not streamed uploads. |
 | Timers | Zero-delay timers run on the render loop. Positive delays and repeating intervals are not a wall-clock scheduler. Avoid timer-based retry/sleep and positive-delay `AbortSignal.timeout` in SSR code. |
 | Cancellation | Render context cancellation interrupts JS and cancels backend contexts. `AbortController` cancels individual fetch calls. Go handlers and direct host bindings must cooperate with context cancellation to stop their own work. |
-| Node APIs | Optional `nodejs` module supplies selected compatibility APIs. This is not a complete Node runtime; Node-only frameworks need an adapter or may be incompatible. |
+| Node APIs | Optional `nodejs` module supplies selected compatibility APIs, plus opt-in minimal `AsyncLocalStorage` (`run`/`getStore` only; `enterWith`, `exit`, `disable`, `bind`, `snapshot`, and `AsyncResource` are unsupported). `AsyncLocalStorage` is **not** a security isolation boundary; authenticated/private requests still require fresh VMs. This is not a complete Node runtime; Node-only frameworks need an adapter or may be incompatible. |
 | Intl | Partial Gregorian/Latin-digit formatting, common numeric date layouts and localized names; not full ECMA-402/CLDR parity. Calendars, numbering systems, date-style punctuation, and unsupported locales can differ from browsers. |
 | Hydration | Serialize the same data, clock, locale, and timezone used by the server. Verify formatted output in a browser; do not assume identical Intl output for every locale/option. |
 

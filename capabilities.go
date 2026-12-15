@@ -239,7 +239,7 @@ func CapabilitiesForConfig(cfg EffectiveConfig) CapabilityReport {
 			{ID: "node.fs", Status: CapabilityUnsupported, Notes: "Node.js filesystem APIs are not available in Goja SSR"},
 			{ID: "node.net", Status: CapabilityUnsupported, Notes: "Node.js networking APIs are not available in Goja SSR"},
 			{ID: "node.stream", Status: CapabilityUnsupported, Notes: "Node.js streams are not provided; use web.streams or stub in Vite"},
-			{ID: "node.async_hooks", Status: CapabilityUnsupported, Notes: "Node.js async_hooks / AsyncLocalStorage is not available in Goja SSR"},
+			{ID: "node.async_hooks", Status: CapabilityUnsupported, Notes: "full Node.js async_hooks is not built in; opt in to minimal AsyncLocalStorage (run/getStore) via pbssr/asynccontext or nodejs.Options{EnableAsyncLocalStorage: true}"},
 			{ID: "node.child_process", Status: CapabilityUnsupported, Notes: "Node.js child_process is not available in Goja SSR"},
 			{ID: "node.compat", Status: CapabilityUnsupported, Notes: "full Node.js runtime compatibility is not provided by Goja; use Web APIs or optional pbssr/nodejs"},
 		},

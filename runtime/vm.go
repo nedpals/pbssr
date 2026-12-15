@@ -16,9 +16,10 @@ import (
 const defaultMaxTimerTicks = 4096
 
 type timerEntry struct {
-	id   int64
-	fn   goja.Callable
-	args []goja.Value
+	id       int64
+	fn       goja.Callable
+	args     []goja.Value
+	asyncCtx asyncSnapshot
 }
 
 // VM wraps a single pooled Goja runtime and its per-run Web platform state.
@@ -41,6 +42,9 @@ type VM struct {
 	workers          chan struct{}
 	maxPendingAsync  int
 	asyncDone        *asyncRun
+	runGen           uint64
+	asyncProvider    AsyncContextProvider
+	asyncTracker     *vmAsyncTracker
 	startCallbacks   []func(context.Context) error
 	endCallbacks     []func()
 	resetCallbacks   []func()
@@ -65,6 +69,7 @@ func (r *Runtime) newVMState() *VM {
 		activity:             &r.activity,
 		workers:              r.workers,
 		maxPendingAsync:      cfg.MaxPendingAsync,
+		runGen:               1,
 		start:                time.Now(),
 		maxTimerTicks:        cfg.MaxTimerTicks,
 		maxPendingTimers:     cfg.MaxPendingTimers,
@@ -162,6 +167,12 @@ func (v *VM) dispose() error {
 	if v.disposed {
 		return nil
 	}
+	v.invalidateAsyncContext()
+	if v.vm != nil {
+		v.vm.SetAsyncContextTracker(nil)
+	}
+	v.asyncProvider = nil
+	v.asyncTracker = nil
 	v.disposed = true
 	v.clearTimers()
 	hooks := v.disposeCallbacks
@@ -193,6 +204,7 @@ func (v *VM) cleanGlobals() {
 }
 
 func (v *VM) beginRun(ctx context.Context) {
+	v.runGen++
 	v.activeCtx = ctx
 	v.subCtx, v.cancelSubs = context.WithCancel(ctx)
 	v.asyncDone = &asyncRun{pending: make(map[*asyncTask]struct{}), wake: make(chan struct{}, 1)}
@@ -210,6 +222,7 @@ func (v *VM) run(ctx context.Context, fn func(context.Context, *VM) error) (err 
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("pbssr: panic during render: %v", rec)
 		}
+		v.invalidateAsyncContext()
 		v.cancelPendingAsync()
 		v.clearTimers()
 		if cleanupErr := cleanupHooks("run end", v.endCallbacks); cleanupErr != nil {
@@ -231,6 +244,7 @@ func (v *VM) run(ctx context.Context, fn func(context.Context, *VM) error) (err 
 }
 
 func (v *VM) reset() error {
+	v.invalidateAsyncContext()
 	if err := cleanupHooks("reset", v.resetCallbacks); err != nil {
 		return err
 	}
@@ -269,8 +283,14 @@ func (v *VM) DrainZeroTimers(settled func() bool) error {
 		}
 		entry := v.zeroTimers.Remove(v.zeroTimers.Front()).(timerEntry)
 		delete(v.timers, entry.id)
-		if _, err := entry.fn(goja.Undefined(), entry.args...); err != nil {
-			return err
+		var callErr error
+		func() {
+			release := v.restoreAsyncContext(entry.asyncCtx)
+			defer release()
+			_, callErr = entry.fn(goja.Undefined(), entry.args...)
+		}()
+		if callErr != nil {
+			return callErr
 		}
 	}
 	return nil
@@ -325,7 +345,7 @@ func (v *VM) Await(val goja.Value) (goja.Value, error) {
 				}
 			}
 			if v.asyncDone != nil && len(v.asyncDone.pending) > 0 {
-				if err := v.asyncDone.completeNext(v.activeCtx); err != nil {
+				if err := v.asyncDone.completeNext(v.activeCtx, v); err != nil {
 					return nil, err
 				}
 				continue

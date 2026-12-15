@@ -29,7 +29,8 @@ type asyncRun struct {
 }
 
 type asyncTask struct {
-	cancel context.CancelFunc
+	cancel   context.CancelFunc
+	asyncCtx asyncSnapshot // owner-only: captured in TryDispatchAsync, restored in completeNext
 }
 
 type asyncResult struct {
@@ -75,7 +76,10 @@ func (v *VM) TryDispatchAsync(fn func(context.Context) func()) (func(), error) {
 	}
 
 	ctx, cancel := context.WithCancel(v.subCtx)
-	task := &asyncTask{cancel: cancel}
+	task := &asyncTask{
+		cancel:   cancel,
+		asyncCtx: v.captureAsyncContext(),
+	}
 	run.pending[task] = struct{}{}
 	v.activity.Go(func() {
 		result := asyncResult{task: task}
@@ -131,7 +135,7 @@ func (r *asyncRun) close() {
 	r.mu.Unlock()
 }
 
-func (r *asyncRun) completeNext(ctx context.Context) error {
+func (r *asyncRun) completeNext(ctx context.Context, v *VM) error {
 	for {
 		r.mu.Lock()
 		if len(r.ready) > 0 {
@@ -140,6 +144,8 @@ func (r *asyncRun) completeNext(ctx context.Context) error {
 			r.ready = r.ready[1:]
 			r.mu.Unlock()
 
+			snap := result.task.asyncCtx
+			result.task.asyncCtx = asyncSnapshot{}
 			r.finish(result.task)
 			if err := ctx.Err(); err != nil {
 				return err
@@ -148,7 +154,11 @@ func (r *asyncRun) completeNext(ctx context.Context) error {
 				panic(result.panicked)
 			}
 			if result.complete != nil {
-				result.complete()
+				func() {
+					release := v.restoreAsyncContext(snap)
+					defer release()
+					result.complete()
+				}()
 			}
 			return nil
 		}

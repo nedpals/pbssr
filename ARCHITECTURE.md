@@ -84,6 +84,15 @@ Each run owns a distinct queue. Its identity tags workers and cancel handles wit
 
 The [limits](COMPATIBILITY.md#pooling-caching-and-resource-limits) count a worker until it exits, even across cancellation, VM disposal or bundle reload. [Async tests](runtime/async_test.go) hold workers across those boundaries and exercise concurrent admission.
 
+### Optional async context (`AsyncContextProvider` and `AsyncLocalStorage`)
+
+`pbssr/runtime` owns a single optional Goja `AsyncContextTracker` adapter per VM behind `VM.SetAsyncContextProvider(runtime.AsyncContextProvider)`. Registering a second provider on the same VM fails with `runtime.ErrDuplicateAsyncContextProvider` rather than silently overwriting the first.
+
+- **Boundary coverage:** The runtime captures and restores provider snapshots under exclusive VM ownership across Goja Promise / microtask jobs (via `SetAsyncContextTracker`), zero-delay timers (`setTimeout`, `setInterval`, `setImmediate`, and `MessageChannel` `postMessage` delivery), and `TryDispatchAsync` / `DispatchAsync` completion callbacks (including `pbssr/fetch` subrequests and async extensions).
+- **Generation-tagged snapshots:** Every captured snapshot carries the VM's monotonic run generation (`runGen`). Run entry, run exit, reset, cancellation, recycle, and disposal advance or invalidate the generation and unwind any unbalanced tracker frames so expired snapshots from a prior or canceled run are discarded rather than resurrected into a subsequent pooled run.
+- **Minimal `AsyncLocalStorage` (`pbssr/asynccontext` and `pbssr/nodejs`):** `pbssr/asynccontext` builds immutable copy-on-write frame maps keyed by per-instance storage IDs, implementing only `new AsyncLocalStorage()`, `run(store, callback, ...args)`, and `getStore()`. `pbssr/nodejs` exposes `node:async_hooks` and `async_hooks` (`{ AsyncLocalStorage }`) opt-in via `nodejs.New(nodejs.Options{EnableAsyncLocalStorage: true})` and rejects `nodejs.Init` with `nodejs.ErrAsyncLocalStorageRequiresModule`. Unsupported Node `async_hooks` APIs (`enterWith`, `exit`, `disable`, `AsyncLocalStorage.bind`, `AsyncLocalStorage.snapshot`, `AsyncResource`, `createHook`, `executionAsyncId`) remain omitted.
+- **Not an isolation boundary:** `AsyncLocalStorage` propagates context within a single VM execution; it does **not** isolate module-scoped closures or heap state across requests. Authenticated or private requests still require fresh VMs (see [docs/security-model.md](docs/security-model.md)).
+
 ### Closing a runtime
 
 `Close()` rejects new work, wakes slot waiters with `ErrClosed` and starts idle disposal without waiting for active owners. It is safe to call repeatedly, including from a hook.
@@ -145,7 +154,7 @@ Goja is a pure-Go ECMAScript interpreter without a JIT compiler. Several constra
 - Memory scales linearly with `PoolSize`: Each pooled `*goja.Runtime` holds its own JS heap for the bundle (~1.45 MiB per VM for the minimal React 19 fixture, and higher for large router/editor bundles). Size `PoolSize` and `MaxConcurrent` to container RAM and configure `MaxRendersPerVM` and `MaxIdleTime`.
 - Non-blocking delayed timers: Timers with `delay > 0` are ignored so background timers (such as TanStack Query's 5-minute `gcTime`) do not stall SSR. Code that waits on a real wall-clock `setTimeout(fn, 50)` delay to settle a render promise fails with an unsettled promise error.
 - Direct `$app` cancellation: Subrequests through `fetch()` receive the render `context.Context` and must honor cancellation when `RenderTimeout` expires. Direct `$app` queries bound via `pocketbase.BindJSVM` run synchronously in Go until the query returns because PocketBase's `core.App` query helpers do not accept a per-call context.
-- ES2020 target and partial Web/Node surface: Bundles must target ES2020 (or earlier) as self-contained IIFEs without Node-only built-ins (`fs`, `net`, `node:stream`, `AsyncLocalStorage`). Browser APIs like `WeakRef`, `CompressionStream`, and `Intl.Segmenter` are not implemented, and `Intl.DateTimeFormat` ships localized month/weekday names for common languages with English fallback.
+- ES2020 target and partial Web/Node surface: Bundles must target ES2020 (or earlier) as self-contained IIFEs without Node-only built-ins (`fs`, `net`, `node:stream`, full `node:async_hooks`; minimal opt-in `AsyncLocalStorage` with `run`/`getStore` is available via `pbssr/asynccontext` or `pbssr/nodejs`). Browser APIs like `WeakRef`, `CompressionStream`, and `Intl.Segmenter` are not implemented, and `Intl.DateTimeFormat` ships localized month/weekday names for common languages with English fallback.
 - Trusted bundles only: Goja is not a security sandbox for untrusted code. `RenderTimeout`, `MaxConcurrent`, `AllowFetch`, `AllowJSCredentials` (`false` by default), `MaxFetchCount`, and buffer limits bound accidental bugs and runaway renders in first-party bundles.
 
 ## Public integration contract

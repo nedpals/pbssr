@@ -523,6 +523,28 @@ renderer := pbssr.New(pbssr.Config{
 
 Treat custom registries, source loaders, native modules, and `fs.FS` implementations as trusted capabilities. Provide only the files intended for module loading. With `os.DirFS`, the host must also control symlinks because the filesystem follows them.
 
+### Optional async context and minimal `AsyncLocalStorage`
+
+Async context tracking is off by default. Opt in via `pbssr/asynccontext` (standalone `globalThis.AsyncLocalStorage`) or `pbssr/nodejs` (`require("node:async_hooks")` and `require("async_hooks")`):
+
+```go
+rt := runtime.New(runtime.Config{
+	Bundle: runtime.BundleFS(bundleFS, "server/entry-server.cjs"),
+	Modules: []runtime.Module{
+		nodejs.New(nodejs.Options{
+			EnableAsyncLocalStorage: true,
+		}),
+	},
+})
+```
+
+- **Supported surface:** `new AsyncLocalStorage()`, `als.run(store, callback, ...args)`, and `als.getStore()` backed by immutable copy-on-write frames so concurrent `Promise.all` branches and independent `AsyncLocalStorage` instances do not interfere.
+- **Propagated async boundaries:** Goja Promises / `async`/`await` / `queueMicrotask` (via the single runtime-owned Goja `AsyncContextTracker` adapter), zero-delay timers (`setTimeout`, `setInterval`, `setImmediate`), `MessageChannel` (`postMessage` delivery), and `VM.TryDispatchAsync` / `VM.DispatchAsync` completions (which automatically covers `pbssr/fetch` subrequests and async extensions).
+- **Provider seam and duplicate rejection:** Custom modules can register a single `runtime.AsyncContextProvider` (`Capture() any`, `Restore(snapshot any) (release func())`) per VM via `vm.SetAsyncContextProvider(provider)`. Duplicate registration returns `runtime.ErrDuplicateAsyncContextProvider` without overwriting the existing provider. Calling `nodejs.Init` (the raw `*goja.Runtime` escape hatch) with `EnableAsyncLocalStorage: true` fails explicitly with `nodejs.ErrAsyncLocalStorageRequiresModule` because it lacks `*runtime.VM` lifecycle hooks.
+- **Generation expiry:** Every captured snapshot is tagged with the active VM run generation. Snapshots from bundle initialization, prior pooled runs, canceled runs, recycled VMs, or shut-down runtimes are discarded and cannot resurrect expired request state.
+- **Unsupported Node `async_hooks` APIs:** `enterWith`, `exit`, `disable`, `AsyncLocalStorage.bind`, `AsyncLocalStorage.snapshot`, `AsyncResource`, `createHook`, `executionAsyncId`, `triggerAsyncId`, and `asyncWrapProviders` are intentionally omitted rather than partially stubbed.
+- **Not a security isolation boundary:** `AsyncLocalStorage` is a request-context propagation convenience only—it does **not** isolate tenants, module-scoped JS closures, or heap state on a pooled VM. Authenticated or private requests still require fresh VMs (see [docs/security-model.md](docs/security-model.md)).
+
 For the complete extension authoring contract—including single-owner Goja threading rules, VM lifecycle hooks, `TryDispatchAsync` admission, named native import bundler bridges, TypeScript declarations, and dev shims—see [docs/extensions.md](docs/extensions.md) and the standalone runnable examples in [examples/extensions](examples/extensions/README.md).
 
 ## Hosting sites with net/http

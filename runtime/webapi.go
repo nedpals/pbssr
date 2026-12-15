@@ -249,7 +249,11 @@ func installTimers(vm *goja.Runtime, v *VM) {
 		if len(v.timers) >= v.maxPendingTimers {
 			panic(vm.NewTypeError("pbssr: pending timer limit reached"))
 		}
-		entry := timerEntry{id: id, fn: fn}
+		entry := timerEntry{
+			id:       id,
+			fn:       fn,
+			asyncCtx: v.captureAsyncContext(),
+		}
 		if len(call.Arguments) > firstArg {
 			entry.args = append([]goja.Value(nil), call.Arguments[firstArg:]...)
 		}

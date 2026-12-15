@@ -31,6 +31,7 @@ import (
 	"github.com/dop251/goja_nodejs/require"
 	nodeurl "github.com/dop251/goja_nodejs/url"
 	"github.com/dop251/goja_nodejs/util"
+	"github.com/nedpals/playground/pbssr/asynccontext"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -46,6 +47,12 @@ var (
 	// ErrDuplicateRegistry indicates require() is already installed on a VM,
 	// such as when two nodejs modules or hooks are attached to the same runtime.
 	ErrDuplicateRegistry = errors.New("pbssr/nodejs: duplicate require registry on VM")
+
+	// ErrAsyncLocalStorageRequiresModule indicates EnableAsyncLocalStorage was
+	// requested via nodejs.Init instead of nodejs.New. AsyncLocalStorage requires
+	// *runtime.VM lifecycle hooks and async context tracking, which raw
+	// *goja.Runtime OnInitVM hooks do not have.
+	ErrAsyncLocalStorageRequiresModule = errors.New("pbssr/nodejs: EnableAsyncLocalStorage requires nodejs.New(Options) in runtime.Config.Modules (nodejs.Init lacks *runtime.VM lifecycle access)")
 )
 
 // Options configures the goja_nodejs modules installed by New or Init.
@@ -101,6 +108,19 @@ type Options struct {
 	// of pbssr's default NODE_ENV="production") without exposing host os.Environ().
 	// The map is cloned defensively at construction.
 	Env map[string]string
+
+	// EnableAsyncLocalStorage opts into a minimal node:async_hooks / async_hooks
+	// module exporting { AsyncLocalStorage } (run and getStore only), wired into
+	// pbssr/runtime's per-VM AsyncContextTracker adapter.
+	//
+	// Requires nodejs.New(Options) in runtime.Config.Modules; calling nodejs.Init
+	// with EnableAsyncLocalStorage fails with ErrAsyncLocalStorageRequiresModule.
+	// Unsupported Node async_hooks APIs (enterWith, exit, disable, bind, snapshot,
+	// AsyncResource, createHook, executionAsyncId) are omitted rather than stubbed.
+	//
+	// AsyncLocalStorage is NOT a security isolation boundary. Authenticated or
+	// private requests still require fresh VMs.
+	EnableAsyncLocalStorage bool
 }
 
 type module struct {
@@ -111,6 +131,9 @@ type module struct {
 
 	loggerMu  sync.RWMutex
 	vmLoggers map[*goja.Runtime]func(level string, args ...any)
+
+	alsMu sync.RWMutex
+	vmALS map[*goja.Runtime]*goja.Object
 }
 
 func newModule(opts Options) *module {
@@ -150,6 +173,9 @@ func Init(opts Options) func(*goja.Runtime) error {
 		if vm == nil {
 			return errors.New("pbssr/nodejs: nil goja runtime")
 		}
+		if m.opts.EnableAsyncLocalStorage {
+			return ErrAsyncLocalStorageRequiresModule
+		}
 		if m.initErr != nil {
 			return m.initErr
 		}
@@ -167,6 +193,21 @@ func (m *module) InitVM(v *runtime.VM) error {
 	}
 
 	gojaVM := v.Goja()
+	if existing := gojaVM.Get("require"); existing != nil && !goja.IsUndefined(existing) && !goja.IsNull(existing) {
+		return fmt.Errorf("%w: require() is already installed on this VM; combine NativeModules into one nodejs.New(Options) module", ErrDuplicateRegistry)
+	}
+
+	if m.opts.EnableAsyncLocalStorage {
+		ctor, err := asynccontext.Attach(v)
+		if err != nil {
+			return fmt.Errorf("pbssr/nodejs: enable async_hooks: %w", err)
+		}
+		m.setVMALS(gojaVM, ctor)
+		v.OnDispose(func() {
+			m.deleteVMALS(gojaVM)
+		})
+	}
+
 	if m.opts.EnableConsole && m.opts.Logger == nil {
 		if logger := v.Logger(); logger != nil {
 			m.setVMLogger(gojaVM, logger)
@@ -222,6 +263,28 @@ func (m *module) vmLogger(vm *goja.Runtime) func(level string, args ...any) {
 	return logger
 }
 
+func (m *module) setVMALS(vm *goja.Runtime, ctor *goja.Object) {
+	m.alsMu.Lock()
+	if m.vmALS == nil {
+		m.vmALS = make(map[*goja.Runtime]*goja.Object)
+	}
+	m.vmALS[vm] = ctor
+	m.alsMu.Unlock()
+}
+
+func (m *module) deleteVMALS(vm *goja.Runtime) {
+	m.alsMu.Lock()
+	delete(m.vmALS, vm)
+	m.alsMu.Unlock()
+}
+
+func (m *module) vmALSConstructor(vm *goja.Runtime) *goja.Object {
+	m.alsMu.RLock()
+	ctor := m.vmALS[vm]
+	m.alsMu.RUnlock()
+	return ctor
+}
+
 // Chain combines multiple OnInitVM hooks into a single hook executed in order.
 // Nil hooks are skipped.
 func Chain(hooks ...func(*goja.Runtime) error) func(*goja.Runtime) error {
@@ -260,9 +323,17 @@ func (m *module) buildRegistry(nativeModules map[string]require.ModuleLoader) (*
 		if m.opts.Registry == nil && isReservedBuiltin(name) {
 			return nil, fmt.Errorf("%w: %q is managed by the default sandboxed registry (supply Options.Registry to override)", ErrNativeModuleConflict, name)
 		}
+		if m.opts.EnableAsyncLocalStorage && (name == "async_hooks" || name == "node:async_hooks") {
+			return nil, fmt.Errorf("%w: %q is managed by EnableAsyncLocalStorage", ErrNativeModuleConflict, name)
+		}
 	}
 
 	if m.opts.Registry != nil {
+		if m.opts.EnableAsyncLocalStorage {
+			asyncHooksLoader := m.makeAsyncHooksLoader()
+			m.opts.Registry.RegisterNativeModule("async_hooks", asyncHooksLoader)
+			m.opts.Registry.RegisterNativeModule("node:async_hooks", asyncHooksLoader)
+		}
 		for _, name := range names {
 			m.opts.Registry.RegisterNativeModule(name, nativeModules[name])
 		}
@@ -297,6 +368,12 @@ func (m *module) buildRegistry(nativeModules map[string]require.ModuleLoader) (*
 	consoleLoader := m.makeConsoleLoader()
 	reg.RegisterNativeModule(console.ModuleName, consoleLoader)
 	reg.RegisterNativeModule("node:"+console.ModuleName, consoleLoader)
+
+	if m.opts.EnableAsyncLocalStorage {
+		asyncHooksLoader := m.makeAsyncHooksLoader()
+		reg.RegisterNativeModule("async_hooks", asyncHooksLoader)
+		reg.RegisterNativeModule("node:async_hooks", asyncHooksLoader)
+	}
 
 	for _, name := range names {
 		reg.RegisterNativeModule(name, nativeModules[name])
@@ -425,6 +502,17 @@ func (m *module) makeConsoleLoader() require.ModuleLoader {
 				_ = exports.Set("dir", logFn)
 			}
 		}
+	}
+}
+
+func (m *module) makeAsyncHooksLoader() require.ModuleLoader {
+	return func(vm *goja.Runtime, mod *goja.Object) {
+		ctor := m.vmALSConstructor(vm)
+		if ctor == nil {
+			panic(vm.NewTypeError("pbssr/nodejs: node:async_hooks is unavailable on this VM"))
+		}
+		exports := mod.Get("exports").(*goja.Object)
+		_ = exports.Set("AsyncLocalStorage", ctor)
 	}
 }
 
