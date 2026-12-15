@@ -373,6 +373,25 @@ describe('DocumentHeadAssets and DocumentBodyAssets', () => {
     expect(ServerDocumentBodyAssets).toBe(DocumentBodyAssets);
   });
 
+  it('preserves inline script text through full-document rendering', () => {
+    const content = `
+  const label = '<!-- keep me -->';
+  const markup = '<link rel="stylesheet" href="/inside-script.css">';
+`;
+    const template = `<!-- <script src="/ignored.js"></script> -->
+<link rel="stylesheet" href="/site.css">
+<script>${content}</script>`;
+    const assets = extractTemplateAssets(template);
+
+    expect(assets.inlineScripts).toEqual([{ content }]);
+    expect(assets.scripts).toEqual([]);
+    expect(assets.stylesheets).toEqual(['/site.css']);
+
+    const html = renderToString(createElement(DocumentBodyAssets, { assets }));
+    const parsed = new DOMParser().parseFromString(html, 'text/html');
+    expect(parsed.querySelector('script')?.textContent).toBe(content);
+  });
+
   it('preserves tag order, attributes, inline Vite dev scripts, and CSP nonces without duplicating assets', () => {
     const devTemplate = `<!doctype html>
 <html lang="en">

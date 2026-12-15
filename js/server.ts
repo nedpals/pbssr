@@ -471,10 +471,9 @@ export interface TemplateAssets {
   bodyAssets?: TemplateScriptAsset[];
 }
 
-const HTML_COMMENT = /<!--[\s\S]*?-->/g;
 const ATTR_PAIR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-const LINK_TAG = /<link\b((?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/?>/gi;
-const SCRIPT_TAG = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script>/gi;
+// Consume comments and script bodies as units so their contents are not scanned for assets.
+const TEMPLATE_ASSET_TAG = /<!--[\s\S]*?-->|<link\b((?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/?>|<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script>/gi;
 const EXECUTABLE_SCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript']);
 const SAFE_LINK_ATTRS = new Set([
   'as',
@@ -546,7 +545,6 @@ function parseTagAttributes(rawAttrs: string): Map<string, string> {
  * `DocumentBodyAssets` or `renderReactStream`).
  */
 export function extractTemplateAssets(template: string): TemplateAssets {
-  const cleaned = template.replace(HTML_COMMENT, '');
   const scripts: string[] = [];
   const stylesheets: string[] = [];
   const modulePreloads: string[] = [];
@@ -557,27 +555,27 @@ export function extractTemplateAssets(template: string): TemplateAssets {
   const seenStylesheets = new Set<string>();
   const seenPreloads = new Set<string>();
 
-  LINK_TAG.lastIndex = 0;
-  for (let match = LINK_TAG.exec(cleaned); match !== null; match = LINK_TAG.exec(cleaned)) {
-    const attrs = parseTagAttributes(match[1] ?? '');
-    const href = attrs.get('href')?.trim();
-    if (!href || !isSafeAssetUrl(href)) continue;
-    const relTokens = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-    const safeAttrs = pickSafeAttributes(attrs, SAFE_LINK_ATTRS);
-    if (relTokens.includes('stylesheet') && !seenStylesheets.has(href)) {
-      seenStylesheets.add(href);
-      stylesheets.push(href);
-      headAssets.push(safeAttrs ? { rel: 'stylesheet', href, attributes: safeAttrs } : { rel: 'stylesheet', href });
-    } else if (relTokens.includes('modulepreload') && !seenPreloads.has(href)) {
-      seenPreloads.add(href);
-      modulePreloads.push(href);
-      headAssets.push(safeAttrs ? { rel: 'modulepreload', href, attributes: safeAttrs } : { rel: 'modulepreload', href });
+  for (const [, linkAttributes, scriptAttributes, content] of template.matchAll(TEMPLATE_ASSET_TAG)) {
+    if (linkAttributes !== undefined) {
+      const attrs = parseTagAttributes(linkAttributes);
+      const href = attrs.get('href')?.trim();
+      if (!href || !isSafeAssetUrl(href)) continue;
+      const relTokens = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+      const safeAttrs = pickSafeAttributes(attrs, SAFE_LINK_ATTRS);
+      if (relTokens.includes('stylesheet') && !seenStylesheets.has(href)) {
+        seenStylesheets.add(href);
+        stylesheets.push(href);
+        headAssets.push(safeAttrs ? { rel: 'stylesheet', href, attributes: safeAttrs } : { rel: 'stylesheet', href });
+      } else if (relTokens.includes('modulepreload') && !seenPreloads.has(href)) {
+        seenPreloads.add(href);
+        modulePreloads.push(href);
+        headAssets.push(safeAttrs ? { rel: 'modulepreload', href, attributes: safeAttrs } : { rel: 'modulepreload', href });
+      }
+      continue;
     }
-  }
 
-  SCRIPT_TAG.lastIndex = 0;
-  for (let match = SCRIPT_TAG.exec(cleaned); match !== null; match = SCRIPT_TAG.exec(cleaned)) {
-    const attrs = parseTagAttributes(match[1] ?? '');
+    if (scriptAttributes === undefined) continue;
+    const attrs = parseTagAttributes(scriptAttributes);
     const rawType = attrs.get('type')?.trim();
     const normalizedType = (rawType ?? '').toLowerCase().split(';', 1)[0]!.trim();
     if (!EXECUTABLE_SCRIPT_TYPES.has(normalizedType)) continue;
@@ -598,8 +596,7 @@ export function extractTemplateAssets(template: string): TemplateAssets {
       }
       continue;
     }
-    const content = (match[2] ?? '').trim();
-    if (content) {
+    if (content?.trim()) {
       const inlineEntry: TemplateInlineScript = {
         ...(rawType ? { type: rawType } : {}),
         content,
