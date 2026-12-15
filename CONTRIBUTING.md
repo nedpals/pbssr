@@ -17,8 +17,9 @@ The Go runtime and the npm package live side by side under `pbssr/`:
 - `pbssr/nodejs/`: separate Go sub-module wrapping `goja_nodejs`.
 - `pbssr/examples/vanilla/`: zero-bundler Go + JS starter app.
 - `pbssr/examples/ssr-fixtures/`: bundled React 19, Preact, and Vue 3 integration tests.
+- `pbssr/examples/email-delivery/`: pinned external module with offline stdlib MIME, `go-mail`, PocketBase, and Resend delivery examples.
 
-Keep the core `pbssr` Go module free of PocketBase, `goja_nodejs`, and CGO dependencies. Optional integrations belong in their own sub-modules or npm subpaths.
+Keep the core `pbssr` Go module free of PocketBase, `goja_nodejs`, provider mail SDKs, and CGO dependencies. Optional integrations belong in their own sub-modules, external examples, or npm subpaths.
 
 ## Running checks
 
@@ -35,6 +36,7 @@ cd pbssr && go vet ./... && go test -race ./...
 cd pbssr/pocketbase && go vet ./... && go test -race ./...
 cd pbssr/nodejs && go vet ./... && go test -race ./...
 cd pbssr/examples/vanilla && go vet ./... && go test -race ./...
+cd pbssr/examples/email-delivery && go vet ./... && go test -race ./...
 cd pbssr && pnpm install --frozen-lockfile && pnpm run typecheck && pnpm run build && pnpm test
 cd pbssr/examples/ssr-fixtures && pnpm install --frozen-lockfile && pnpm run build && PBSSR_REQUIRE_FIXTURES=1 go test -race ./...
 ```
@@ -80,7 +82,7 @@ Run the full workspace suite and the clean tarball consumer check before tagging
 ./pbssr/scripts/verify-pack.sh
 ```
 
-`check.sh` runs `go vet` and `go test -race` across all Go modules, builds and tests the `pbssr` npm package, and runs `examples/ssr-fixtures` with `PBSSR_REQUIRE_FIXTURES=1`. `verify-pack.sh` packs the npm tarball, verifies no Go or source/test files leaked into it, installs it into a temporary external consumer project, and runs `tsc`, `vite build`, and `pbssr-check`.
+`check.sh` runs `go vet` and `go test -race` across all Go modules (including the pinned `examples/email-delivery` recipes), builds and tests the `pbssr` npm package, and runs `examples/ssr-fixtures` with `PBSSR_REQUIRE_FIXTURES=1`. `verify-pack.sh` packs the npm tarball, verifies no Go or source/test files leaked into it, compiles and tests the pinned email delivery examples, installs the tarball into a temporary external consumer project, and runs `tsc`, `vite build`, and `pbssr-check`.
 
 ### Coordinated v0.1.0 release checklist
 

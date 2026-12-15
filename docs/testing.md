@@ -34,7 +34,7 @@ Go consumer tests run offline against **prebuilt bundles**—no Node process, Vi
 ## Testing boundaries
 
 - **Browser tests stay in the browser:** `pbssrtest` verifies real Goja SSR output, status codes, headers, privacy/cache isolation, loader counts, and bootstrap JSON. Keep Playwright/Chromium tests for client hydration, service workers, and interactive DOM behavior.
-- **Mail delivery stays separate:** `emailtest` renders transport-independent `email.Message` (`Subject`, `HTML`, `Text`) values in fresh VMs. Keep PocketBase mail client, Resend HTTP transport, SMTP, and MIME serialization in separate offline fake-client or fake-transport tests.
+- **Mail delivery stays separate:** `emailtest` renders transport-independent `email.Message` (`Subject`, `HTML`, `Text`) values in fresh VMs. Keep PocketBase mail client, Resend HTTP transport, SMTP, and MIME serialization in separate offline fake-client or fake-transport tests. See [email.md](email.md) and the pinned external module [examples/email-delivery](../examples/email-delivery/README.md) for tested go-mail, stdlib MIME, PocketBase, and Resend recipes.
 - **No arbitrary TypeScript schema validation claim:** `email.Template[P]` and `emailtest.Render[P]` provide Go compile-time prop typing; they do not validate arbitrary TypeScript runtime prop schemas inside the JavaScript bundle without an explicit contract.
 
 ## Examples
@@ -92,4 +92,4 @@ func TestWelcomeEmail(t *testing.T) {
 }
 ```
 
-See runnable examples in `pbssr/pbssrtest/example_test.go` and `pbssr/email/emailtest/example_test.go`.
+See runnable examples in `pbssr/pbssrtest/example_test.go`, `pbssr/email/emailtest/example_test.go`, and the offline delivery module `pbssr/examples/email-delivery`.

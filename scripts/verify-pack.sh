@@ -137,4 +137,19 @@ echo "==> Executing built output in Goja via pbssr-check"
   go run ./cmd/pbssr-check -dir "$consumer/dist"
 )
 
+echo "==> Compiling and testing pinned email delivery examples offline"
+core_deps="$(
+  cd "$pbssr_root"
+  go list -deps . ./email/emailtest ./pbssrtest
+)"
+if grep -Eq 'github\.com/(wneessen/go-mail|resend/resend-go|pocketbase/pocketbase)' <<< "$core_deps"; then
+  echo "ERROR: provider mail SDK leaked into core pbssr or runtime testing helpers" >&2
+  exit 1
+fi
+(
+  cd "$pbssr_root/examples/email-delivery"
+  go vet ./...
+  go test ./...
+)
+
 echo "PASS: verify-pack.sh succeeded"
