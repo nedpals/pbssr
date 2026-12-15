@@ -96,12 +96,36 @@ remain open for dependency updates and re-verification.
 [Vitest advisory 1](https://github.com/advisories/GHSA-82fw-gwwq-j7x9)
 [Vitest advisory 2](https://github.com/advisories/GHSA-qxg6-89mg-rqv8)
 
+## Platform and fuzz checks
+
+The PBSSR workflow retains the Linux Go race suite and Vite 5–8 matrix. Its
+native core jobs run vet and the full core Go suite on macOS with the race
+detector and on Windows with CGO disabled. The filesystem tests run on both
+platforms. The legacy root lifetime test skips on Windows because an open
+root prevents renaming the directory it holds.
+
+The PBSSR fuzz workflow runs the expanded nine-target script for three seconds
+per target on pull requests. Weekly and manual runs use 30 seconds per target
+once the workflow is on the default branch.
+The bootstrap encoding property test remains part of the JavaScript suites.
+
+Local verification on macOS arm64 from the branch based on
+`e4c4f71d` ([#218](https://github.com/nedpals/playground/pull/218)):
+
+| Command from `pbssr/` | Result |
+| --- | --- |
+| `go vet ./...` and `go test -race -count=1 ./...` | Vet and the race suite passed across all 12 core packages on macOS. |
+| `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...` | Cross-target vet passed for Windows amd64. |
+| `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -count=1 -exec /usr/bin/true ./...` | All 12 core test binaries cross-compiled. The command substitutes `true` for test execution. Native Windows test results require a Windows runner. |
+| `./scripts/fuzz.sh 3s` | All nine targets passed with two workers per target and 273,987 total executions. |
+
 ## Remaining release gates
 
 - Run the hosted Linux and Vite 5–8 matrix, native Windows and hosted macOS filesystem
   jobs, and browser hydration checks. The [master run after #209](https://github.com/nedpals/playground/actions/runs/49485807900)
-  had 14 jobs and zero executed steps. Scheduled fuzzing and mandatory hosted
-  release checks remain workflow work.
+  had 14 jobs and zero executed steps. Record results for the native platform
+  jobs and the pull request, scheduled, and manual fuzz runs once hosted runners
+  execute them.
 - Verify the mandatory built-bundle, real-Goja consumer workflows under
   [Place App #138](https://github.com/nedpals/playground/issues/138) and
   [WebDavao #139](https://github.com/nedpals/playground/issues/139). Include

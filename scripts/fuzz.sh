@@ -11,6 +11,9 @@ run_fuzz() {
 }
 
 run_fuzz . FuzzLoadBuildManifestRawJSON
+run_fuzz . FuzzLoadBuildManifestPaths
+run_fuzz . FuzzSiteMountPaths
+run_fuzz . FuzzCopyPageHeaders
 run_fuzz . FuzzCacheKeyAndPartition
 run_fuzz ./fetch FuzzNormalizeFetchURL
 run_fuzz ./fetch FuzzExtractHeadersAndBody
