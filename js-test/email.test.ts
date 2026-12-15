@@ -230,7 +230,7 @@ export default defineEmails({
   welcome: {
     component: Welcome,
     subject: ({ name }) => \`Welcome \${name}\`,
-    previewProps: { name: 'Preview' },
+    previewProps: { name: 'SyntheticEmailPreviewSample' },
   },
 });
 
@@ -274,6 +274,15 @@ export { format };
     expect(fs.existsSync(path.join(distDir, 'server/entry-server.cjs'))).toBe(true);
     expect(fs.existsSync(path.join(distDir, 'server/entry-email.cjs'))).toBe(true);
 
+    const clientDir = path.join(distDir, 'client');
+    for (const entry of fs.readdirSync(clientDir, { recursive: true, withFileTypes: true })) {
+      expect(entry.name).not.toMatch(/__emails|entry-email/);
+      if (entry.isFile()) {
+        const contents = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+        expect(contents).not.toMatch(/__emails|Email Previews|__PB_EMAIL__|SyntheticEmailPreviewSample/);
+      }
+    }
+
     const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
     expect(manifest).toEqual({
       version: 1,
@@ -284,6 +293,8 @@ export { format };
     });
 
     const emailBundleCode = fs.readFileSync(path.join(distDir, 'server/entry-email.cjs'), 'utf8');
+    expect(emailBundleCode).not.toMatch(/__emails|Email Previews/);
+    expect(emailBundleCode).toContain('SyntheticEmailPreviewSample');
     const sandbox: Record<string, unknown> = {
       Buffer,
       MessageChannel,

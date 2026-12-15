@@ -144,6 +144,13 @@ commitment the adapters report errors through their error handling. See the
 [response header tests](../response_headers_test.go), [PocketBase tests](../pocketbase/response_headers_test.go)
 and [usage docs](../DOCS.md#set-response-headers).
 
+The [header fuzz target](../response_properties_test.go) exercises the shared
+Go merge with synthetic header values, case variants and cache ages. The
+[net/http Site tests](../site_fallback_test.go) check stream failures after
+headers commit, both before the first chunk and after it flushes. The
+[PocketBase JS hook test](../pocketbase/adapter_test.go) checks that the hook
+receives the error after a flush and that PocketBase preserves the partial response.
+
 Site preserves SSR responses by default. A host can configure a callback or
 opt in to the built shell for render failures, and separately opt in to fallback
 for buffered 5xx or non-HTML 2xx responses. Options errors, authorization denials,
@@ -156,6 +163,12 @@ and [fallback configuration](../DOCS.md#page-fallback).
 Keep source immutable by default. Validate its size, the manifest, entry point, templates and mount. Keep public and private roots separate and prevent symlinks from taking file reads outside the allowed root. Never let a request select code to run.
 
 Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization and global resolution before atomic publication. Explicit [startup validation](../DOCS.md#startup-validation) checks [HTTP](../renderer_validate_test.go) and [email](../email/email_test.go) exports before publishing a candidate. Site also checks its page template, configured client directory and active built-in fallback shell. Manifest syntax and path checks run during Site construction. These checks establish the entry shape and asset availability. Application tests must still exercise real requests and output encoding. Document deployment in [architecture](../ARCHITECTURE.md).
+
+The [manifest and mount fuzz targets](../site_path_properties_test.go) use an
+in-memory descriptor and literal site paths. They exercise file and directory
+names, split-layout overlap, legacy descriptor forms and mount prefix boundaries.
+The disk [split-root](../client_root_test.go) and [flat-root](../legacy_static_test.go)
+regressions cover filesystem identity and root lifetime separately.
 
 ### Browser output (#128, #134)
 
@@ -172,6 +185,17 @@ Check which defaults take effect with zero configuration, which files and enviro
 ### Email (#137, #139, #147)
 
 Check that calls with personal data always get a fresh VM. Test template selection and default permissions. Use [email](../email/email_test.go) and [mailer](../pocketbase/mailer_test.go) tests with fake delivery to verify that different recipients get fresh renders and that rendering alone makes no network calls or deliveries by default. Document the behavior in the [usage docs](../DOCS.md).
+
+The [Vite email build test](../js-test/email.test.ts) checks that the public
+output omits preview middleware markers, the email runtime global and the
+synthetic preview props. Preview props can remain in the private server email
+bundle. After building `web/dist`, the [Place App](../../place-app/server/static_test.go)
+and [WebDavao](../../webdavao-site/server/route_matcher_test.go) Go tests check
+404s for the default development gallery, a real template and its response
+formats, and email bundle URLs through each production static router.
+This evidence covers the local split builds and their default preview path.
+Container packaging, deployed proxy routes and custom preview mounts still
+need their own checks before making broader production claims.
 
 ## Before release
 

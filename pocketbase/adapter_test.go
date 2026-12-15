@@ -373,13 +373,18 @@ globalThis.__PB_SSR__ = {
         headers: { "Content-Type": "text/plain; charset=utf-8" }
       });
     }
-    if (u.pathname === "/hook-stream") {
+    if (u.pathname === "/hook-stream" || u.pathname === "/hook-stream-error") {
       const enc = new TextEncoder();
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue(enc.encode("stream-a-"));
-          controller.enqueue(enc.encode("stream-b"));
-          controller.close();
+          if (u.pathname === "/hook-stream") {
+            controller.enqueue(enc.encode("stream-b"));
+            controller.close();
+          }
+        },
+        pull(controller) {
+          controller.error(new Error("fixture hook stream failure"));
         }
       });
       return new Response(stream, {
@@ -458,17 +463,32 @@ routerAdd("GET", "/hook-fresh", (e) => {
 routerAdd("GET", "/hook-stream", (e) => {
   $ssr.fetch(e, { stream: true });
 });
+
+routerAdd("GET", "/hook-stream-error", (e) => {
+  try {
+    $ssr.fetch(e, { stream: true });
+  } catch (err) {
+    observeHookError(err.message);
+    throw err;
+  }
+});
 `
 	if err := os.WriteFile(filepath.Join(hooksDir, "ssr.pb.js"), []byte(hookScript), 0o600); err != nil {
 		t.Fatalf("write hook script: %v", err)
 	}
 
+	var hookErrors []string
 	if err := jsvm.Register(app, jsvm.Config{
 		HooksDir: hooksDir,
 		TypesDir: hooksDir,
 		OnInit: func(vm *goja.Runtime) {
 			if err := pbadapter.RegisterJSVM(vm, renderer); err != nil {
 				t.Fatalf("RegisterJSVM: %v", err)
+			}
+			if err := vm.Set("observeHookError", func(message string) {
+				hookErrors = append(hookErrors, message)
+			}); err != nil {
+				t.Fatal(err)
 			}
 		},
 	}); err != nil {
@@ -534,6 +554,15 @@ routerAdd("GET", "/hook-stream", (e) => {
 	mux.ServeHTTP(streamRec, httptest.NewRequest(http.MethodGet, "/hook-stream", nil))
 	if streamRec.Code != http.StatusOK || streamRec.Body.String() != "stream-a-stream-b" {
 		t.Fatalf("GET /hook-stream code=%d body=%q, want 200 stream-a-stream-b", streamRec.Code, streamRec.Body.String())
+	}
+
+	failedStream := httptest.NewRecorder()
+	mux.ServeHTTP(failedStream, httptest.NewRequest(http.MethodGet, "/hook-stream-error", nil))
+	if failedStream.Code != http.StatusOK || failedStream.Body.String() != "stream-a-" || !failedStream.Flushed {
+		t.Fatalf("GET /hook-stream-error = %d %q, flushed=%t", failedStream.Code, failedStream.Body.String(), failedStream.Flushed)
+	}
+	if len(hookErrors) != 1 || !strings.Contains(hookErrors[0], "fixture hook stream failure") {
+		t.Fatalf("hook caught errors = %q, want one fixture stream failure", hookErrors)
 	}
 
 	// 5. Test $ssr.isSubrequest directly with a subrequest-tagged *http.Request.

@@ -12,6 +12,16 @@ import (
 const fallbackTestBundle = `globalThis.__PB_SSR__ = { fetch(req) {
   switch (new URL(req.url).pathname) {
     case '/throw': throw new Error('internal detail');
+    case '/stream-empty':
+    case '/stream-partial':
+      const partial = new URL(req.url).pathname === '/stream-partial';
+      return new Response(new ReadableStream({
+        start(c) {
+          if (partial) c.enqueue('first');
+          else c.error(new Error('fixture stream failure'));
+        },
+        pull(c) { c.error(new Error('fixture stream failure')); }
+      }), { status: 202 });
     case '/unavailable': return new Response('upstream unavailable', { status: 503, headers: { 'Retry-After': '60' } });
     case '/json': return new Response('{"page":true}', { headers: { 'Content-Type': 'application/json' } });
     case '/denied': return new Response('denied', { status: 403, headers: { 'Content-Type': 'text/plain' } });
@@ -19,6 +29,42 @@ const fallbackTestBundle = `globalThis.__PB_SSR__ = { fetch(req) {
     case '/empty': return new Response(null, { status: 204, headers: { 'Content-Type': 'application/json' } });
   }
 }};`
+
+func TestSiteStreamFailureCommitBoundary(t *testing.T) {
+	var observed []error
+	site, err := NewSite(SiteConfig{
+		Stream:          true,
+		FallbackToShell: true,
+		PublicFS:        fstest.MapFS{"index.html": {Data: []byte("shell marker")}},
+		Renderer:        Config{BundleBytes: []byte(fallbackTestBundle)},
+		OnError:         func(_ *http.Request, err error) { observed = append(observed, err) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = site.Close() })
+	for _, tc := range []struct {
+		path, body, detail string
+		status             int
+		flushed            bool
+	}{
+		{"/throw", "shell marker", "internal detail", http.StatusOK, false},
+		{"/stream-empty", "", "fixture stream failure", http.StatusAccepted, false},
+		{"/stream-partial", "first", "fixture stream failure", http.StatusAccepted, true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			observed = nil
+			w := httptest.NewRecorder()
+			site.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if w.Code != tc.status || w.Body.String() != tc.body || w.Flushed != tc.flushed {
+				t.Fatalf("response = %d %q, flushed=%t", w.Code, w.Body.String(), w.Flushed)
+			}
+			if len(observed) != 1 || !strings.Contains(observed[0].Error(), tc.detail) {
+				t.Fatalf("OnError = %v, want one error containing %q", observed, tc.detail)
+			}
+		})
+	}
+}
 
 func TestSiteDefaultPreservesSSRResponses(t *testing.T) {
 	site, err := NewSite(SiteConfig{

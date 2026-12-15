@@ -568,7 +568,7 @@ func NormalizeMountPath(configured string) (string, error) {
 		return "", nil
 	}
 	publicPath := url.URL{Path: mount}
-	if !strings.HasPrefix(mount, "/") || path.Clean(mount) != mount || publicPath.EscapedPath() != mount {
+	if mount == "/" || !strings.HasPrefix(mount, "/") || path.Clean(mount) != mount || publicPath.EscapedPath() != mount {
 		return "", fmt.Errorf("pbssr: invalid site mount path %q", configured)
 	}
 	return mount, nil
