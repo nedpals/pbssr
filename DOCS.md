@@ -242,6 +242,17 @@ Use `var jsErr *runtime.JSError` and `errors.As(err, &jsErr)` to inspect excepti
 
 Treat the error and its fields as private. `Error()` omits the separate stack field, but a message can contain request values. The default Handler and Site send generic HTTP errors for render failures. Keep details out of custom fallbacks, responses and production logs.
 
+### Testing runtimes and extensions (`runtime/runtimetest`)
+
+Import the optional `github.com/nedpals/playground/pbssr/runtime/runtimetest` package to test real Goja bundles, snippets, and custom `runtime.Module` extensions with standard `go test` and `go test -bench`—without mocking Goja, weakening production defaults, or starting an HTTP server, Node process, or browser:
+
+- **Real `*runtime.Runtime` with deterministic cleanup:** `runtimetest.New(tb, cfg)` constructs a real runtime with production defaults intact and registers bounded `Shutdown`/`Close` cleanup on `tb.Cleanup` so idle VMs and `OnDispose` hooks finish before the test or subtest returns. Use `runtimetest.Context(tb)` for bounded test contexts and `BundleSource`, `BundleMapFS`, or `SnippetBundle` for in-memory sources (including external source maps inside `fstest.MapFS`).
+- **Explicit async snippet evaluation:** `runtimetest.Eval[T]`, `EvalRaw`, `EvalBytes`, and `Exec` wrap a snippet body in an explicit ES2020 `async function()` entry and settle Promises through the real `VM.Await` loop (timers, microtasks, and `TryDispatchAsync`). They do not claim top-level `await` support and never leak raw `*goja.Runtime` or `goja.Value` handles past VM disposal.
+- **Fresh vs pooled VM guarantees:**
+  - **Fresh VMs (`CallFresh`, `CallBytesFresh`, `InvokeFresh`, `RunFresh`, `ScenarioFresh`):** required for sensitive, authenticated, or tenant-scoped workloads. Each call gets a single-use Goja heap and runs `OnDispose` immediately on exit, preventing module-scoped JS closures or singleton caches from leaking across runs. Go host stores remain shared unless isolated by the caller.
+  - **Pooled VMs (`CallPooled`, `CallBytesPooled`, `InvokePooled`, `RunPooled`, `ScenarioCold`, `ScenarioWarm`, `ScenarioReused`, `ScenarioConcurrent`):** use only for audited pure/public workloads and for exercising `OnReset`, global/storage cleanup, warmup, recycling, and concurrent execution. Pass `runtimetest.AllScenarios()` to `runtimetest.RunScenarios` for pure workloads, or `[]runtimetest.Scenario{runtimetest.ScenarioFresh}` for sensitive workloads.
+- **Deterministic barriers & public lifecycle observation:** Use `runtimetest.Gate` and `runtimetest.RunConcurrent` instead of `time.Sleep`, and attach `runtimetest.WithObserver(cfg)` alongside `rt.Stats()` / `runtimetest.StatsDelta` to assert lifecycle events through public contracts. See [docs/extensions.md](docs/extensions.md#8-independent-real-vm-testing) for examples.
+
 ### Email sources
 
 Pass `email.Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(files, "server/entry-email.cjs")}}` for an explicit source. It wins over every legacy source and keeps its own reload setting. Email's non-empty `GlobalName` overrides `Runtime.GlobalName`, then defaults to `__PB_EMAIL__`.

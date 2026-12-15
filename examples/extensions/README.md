@@ -24,7 +24,7 @@ directly against real Goja VMs without an HTTP listener or SSR site.
 - `js/dev-shim.ts`: Explicit Node / `vite dev` shim for `"app:kv"` plus an explicit throwing helper for native-only capabilities.
 - `js/entry.ts`: TypeScript entry importing `"app:kv"` and calling `syncExt` and `asyncKV`.
 - `js/bundle-bridge.mjs`: Explicit esbuild bridge plugin compiling `import { get, has } from "app:kv"` to `globalThis.require("app:kv")` with clear missing-capability errors (never an empty stub).
-- `js/entry.cjs`: Compiled ES2020 IIFE bundle embedded by `main.go` and exercised by `extensions_test.go`.
+- `js/entry.cjs`: Compiled ES2020 IIFE bundle embedded by `main.go` and exercised by `extensions_test.go` and `runtimetest_example_test.go`.
 
 ## Running
 

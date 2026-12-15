@@ -244,19 +244,62 @@ Wire this across three explicit pieces (all demonstrated in
 
 ## 8. Independent real-VM testing
 
-Test extensions directly against `pbssr/runtime` using `runtime.New`, `rt.Validate`,
-`runtime.Call[T]`, `rt.Invoke`, and `rt.Shutdown`—without starting an HTTP listener,
-SSR site, or browser:
+Test extensions directly against `pbssr/runtime`—or with the optional thin
+helpers in `pbssr/runtime/runtimetest`—without starting an HTTP listener, SSR
+site, Node process, or browser:
 
-- Exercise pooled reuse, `CallOptions{FreshVM: true}`, and `rt.Shutdown` to verify
-  `OnRunStart`, `OnRunEnd`, `OnReset`, and `OnDispose`.
-- Test Promise fulfillment, Promise rejection (`*runtime.JSError`), `context.Context`
-  cancellation with channel barriers (not sleeps), `MaxPendingAsync` / `MaxAsyncWorkers`
-  refusal, and stale async completions returning after timeout or VM retirement.
-- Test module ordering, partial `InitVM` failure cleanup, duplicate registry rejection,
-  and missing native capability failures.
+```go
+func TestKVExtension(t *testing.T) {
+	store := asyncmod.NewMemoryStore(map[string]string{"hello": "world"})
+	rt := runtimetest.New(t, runtime.Config{
+		Bundle: runtimetest.BundleSource("kv.cjs", `
+			globalThis.__PB_SSR__ = {
+				async read(key) { return await asyncKV.get(key); },
+			};
+		`),
+		Modules: []runtime.Module{asyncmod.New(store)},
+	})
+
+	got, err := runtimetest.CallFresh[string](rt, runtimetest.Context(t), "read", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "world" {
+		t.Fatalf("got %q", got)
+	}
+}
+```
+
+- **Real execution, zero mocks:** `runtimetest.New` constructs a real
+  `*runtime.Runtime` with production security defaults intact, registers
+  deterministic `Shutdown`/`Close` cleanup on `testing.TB.Cleanup`, and returns
+  ordinary Go and `pbssr/runtime` types (never leaking `*goja.Runtime` or
+  `goja.Value` past VM ownership).
+- **Snippet evaluation:** `runtimetest.Eval[T]`, `EvalRaw`, `EvalBytes`, `Exec`,
+  and `SnippetBundle` wrap a JS function body in an explicit ES2020
+  `async function()` entry and settle Promises through the real `VM.Await` loop
+  (not imaginary top-level `await`).
+- **Fresh vs pooled guarantees:**
+  - **Fresh VMs required** (`CallFresh`, `InvokeFresh`, `CallBytesFresh`,
+    `RunFresh`, `ScenarioFresh`): use for sensitive, authenticated, or
+    tenant-scoped workloads to guarantee JS heap isolation (no retained
+    module-scoped closures or singleton caches) and immediate `OnDispose`
+    cleanup on exit. Go host stores remain shared unless isolated by the caller.
+  - **Pooled VMs** (`CallPooled`, `InvokePooled`, `CallBytesPooled`,
+    `RunPooled`, `ScenarioCold`, `ScenarioWarm`, `ScenarioReused`,
+    `ScenarioConcurrent`): use only for audited pure/public workloads and for
+    verifying `OnRunStart`, `OnRunEnd`, `OnReset`, global/storage cleanup,
+    warmup, recycling, and concurrent execution.
+- **Deterministic synchronization & observability:** Use `runtimetest.Gate` and
+  `runtimetest.RunConcurrent` for channel-barrier cancellation and concurrency
+  tests (never `time.Sleep`), and `runtimetest.WithObserver` + `rt.Stats()` /
+  `runtimetest.StatsDelta` to assert lifecycle events without accessing private
+  pool internals.
+- **Reusable across tests and benchmarks:** Because helpers accept `testing.TB`,
+  the same setup works in both `*testing.T` tests and `*testing.B` benchmarks.
 - Run with `-race -count=10`.
 
-See [examples/extensions/extensions_test.go](../examples/extensions/extensions_test.go)
-for a complete standalone test suite. Additional optional real-VM testing helpers
-(`runtime/runtimetest`) are tracked under #145.
+See [examples/extensions/extensions_test.go](../examples/extensions/extensions_test.go),
+[examples/extensions/runtimetest_example_test.go](../examples/extensions/runtimetest_example_test.go),
+and [runtime/runtimetest/example_test.go](../runtime/runtimetest/example_test.go)
+for complete standalone tests and benchmarks.
