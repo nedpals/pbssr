@@ -180,7 +180,7 @@ strict per-runtime policy:
   `nodejs.Options.NativeModules` map.
 - **Strict validation and conflict rejection:** Empty native module names and `nil`
   loaders fail initialization with `nodejs.ErrInvalidNativeModule`. On the default
-  sandboxed registry (`Options.Registry == nil`), attempting to override PBSSR-managed
+  restricted registry (`Options.Registry == nil`), attempting to override PBSSR-managed
   builtins (`"process"`, `"node:process"`, `"console"`, `"node:console"`) fails with
   `nodejs.ErrNativeModuleConflict`.
 - **No native ESM loader in Goja:** PBSSR does not add a custom native ESM module

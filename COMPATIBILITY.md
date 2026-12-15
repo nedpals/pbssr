@@ -4,6 +4,49 @@ PBSSR executes a trusted JavaScript `fetch(Request, context) -> Response` entry 
 Goja (or arbitrary JS entrypoints via `pbssr/runtime`'s `Runtime.Call` / `Runtime.Run`, with `pbssr/fetch` as a bolt-on `runtime.Module`). React and PocketBase are optional. It is an SSR runtime with adapters, not a
 replacement build system or a drop-in deployment adapter for every web framework.
 
+## Supported toolchain versions
+
+This table lists the versions declared by the repository and exercised by its fixtures and CI configuration. A version outside a tested line may work, but it is not covered by the compatibility claims in this document.
+
+| Toolchain | Supported declaration | Exercised in this repository |
+| --- | --- | --- |
+| Go | 1.27 or later; each Go module declares `go 1.27.0` | Local documentation verification on Go 1.27.0 (darwin/arm64); CI uses `go-version-file` in module `go.mod` files and runs the race suite, plus macOS CGO=1 and Windows CGO=0 jobs |
+| Node.js | `engines.node >=20` in the `pbssr` npm package; build and development only | CI uses Node 24; local verification uses Node 24.18.0. Deployed Go binaries and prebuilt-bundle tests do not require Node |
+| pnpm | `11.9.0` (`packageManager`) | CI and repository scripts use pnpm 11.9.0 with frozen lockfiles |
+| Vite | peer dependency `>=5.0.0 <9.0.0` | CI matrix runs Vite 5, 6, 7, and 8; repository lockfiles and local verification use Vite 6.4.6 |
+| React and React DOM | optional peer dependency `>=18.0.0 <20.0.0` | `examples/ssr-fixtures` and `examples/react-vite` lock React 19.3.1; `examples/tanstack-router` locks React 19.3.0 |
+| React Email | optional peer dependency `>=5.0.0` | Root workspace and email fixtures lock `react-email` 6.11.19 |
+| TypeScript | Fixture toolchain, not an npm peer dependency | Repository fixtures lock TypeScript 5.9.3 |
+| PocketBase | `pbssr/pocketbase` module requires `github.com/pocketbase/pocketbase v0.40.4` | Adapter and email delivery fixtures use PocketBase 0.40.4 |
+| Optional mailer examples | Pinned in the external `examples/email-delivery` module | `github.com/wneessen/go-mail` v0.8.2 and `github.com/resend/resend-go/v3` v3.17.0 |
+| Repository test tooling | Private workspace; not a public support requirement | Vitest 4.1.12, jsdom 26.1.0, and Vite 6.4.6 |
+
+## Versioned compatibility report
+
+Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `Experimental`, `Partial`, and `Unsupported`. The report covers the current repository snapshot; no published package or standalone repository is claimed yet.
+
+| Area | Version exercised | Status | Fixture and verification evidence |
+| --- | --- | --- | --- |
+| Core Go runtime, `net/http` `Site` and `Handler`, `ResponseCache`, `pbssr-check` | Go 1.27.0; Goja `v0.0.0-20261117132507-c18a77e471d9` | Tested | `pbssr` Go tests and race suite; `examples/vanilla`, `examples/react-vite`, and `examples/ssr-fixtures` |
+| Vite build, native dev, library mode, and immutable generation publication | Vite 5, 6, 7, 8; locked 6.4.6 | Tested | CI Vite matrix; `js-test/vite.test.ts`, `js-test/email.test.ts`; `pbssrLibrary` and `pbssrEmail` bundle tests |
+| Plain JavaScript SSR and native HTML forms | Vite-free `examples/vanilla` bundle | Tested | `examples/vanilla` Go tests and embedded binary smoke test |
+| React 19 rendering, streaming, and hydration | React 19.3.1 (fixtures), 19.3.0 (TanStack example) | Tested | `examples/ssr-fixtures`, `examples/react-vite`, `js-test/react.test.ts`, and Chromium hydration tests |
+| Preact SSR | Preact 10.29.8, preact-render-to-string 6.8.3 | Tested | `examples/ssr-fixtures` and `js-test/react.test.ts`; client hydration remains application-owned |
+| Vue 3 SSR | Vue 3.5.47, `@vue/server-renderer` 3.5.47 | Tested | `examples/ssr-fixtures`; client hydration remains application-owned |
+| PocketBase adapter | PocketBase 0.40.4 | Tested | `pbssr/pocketbase` Go tests and `examples/email-delivery` |
+| Email rendering and offline delivery recipes | `react-email` 6.11.19; go-mail 0.8.2; PocketBase 0.40.4; Resend SDK 3.17.0 | Tested | `pbssr/email` tests and `examples/email-delivery` offline MIME and fake delivery tests |
+| Built-in Web Platform APIs (Fetch, Streams, URL, encoding, crypto, Intl) | PBSSR Goja runtime and pinned WPT revision | Partial | `runtime/testdata/wpt/README.md` records 107 pinned WPT cases and 53 local contracts; common Intl formats work, full DOM and ECMA-402 CLDR parity do not |
+| Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`, opt-in `AsyncLocalStorage`) | `goja_nodejs` pinned in `pbssr/nodejs/go.mod`; `AsyncLocalStorage` exposes `run`/`getStore` only | Experimental | `pbssr/nodejs` tests; full Node APIs and the rest of `async_hooks` are unsupported |
+| Optional `pbssr/asynccontext` | Minimal `AsyncLocalStorage` with `run`/`getStore` | Experimental | `pbssr/asynccontext` differential tests and runtime async-context tests; not an isolation boundary |
+| TanStack Router SSR | `@tanstack/react-router` 1.170.46, Query 5.104.1, `@tanstack/react-router-ssr-query` 1.167.3 | Experimental | `examples/tanstack-router` Goja and Chromium checks; full-document hydration works, progressive streaming remains experimental |
+| PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | PocketBase 0.40.4 JSVM bindings | Experimental | `pbssr/pocketbase` tests; custom Go binary required; `$app` queries run synchronously without per-call context |
+| Full TanStack Start, Nuxt, SvelteKit, and Astro deployment adapters | Not implemented | Unsupported | No deployment adapters in this repository |
+| React Server Components | Not implemented | Unsupported | No RSC support or fixture |
+| Custom PBSSR routing or server-functions RPC | Not implemented | Unsupported | Routing remains application-owned |
+| Full Node.js compatibility (`fs`, `net`, `node:stream`, full `node:async_hooks`) | Not implemented | Unsupported | Goja is not a Node runtime; see the optional adapter limits above |
+| Full browser DOM and ECMA-402 CLDR parity | Not implemented | Unsupported | Use a browser for locale-sensitive rendering and hydration verification |
+| Executing untrusted third-party JavaScript | Not supported | Unsupported | PBSSR runs trusted application bundles and extensions in the Go process; Goja does not provide an isolation boundary for untrusted code |
+
 ## Compatibility matrix
 
 | Capability | Status | Notes |
@@ -46,6 +89,8 @@ TanStack hydration tests. Application router and state policy remain app-owned. 
 and `build.mjs` for its compile-time feature flags.
 
 ## Pick an onboarding path
+
+The [quickstarts](docs/getting-started.md) walk through a standalone `net/http` app, adding PBSSR to an existing Go app, runtime-only invocation, email rendering, and PocketBase.
 
 **HTML and native forms:** start with [the vanilla app](examples/vanilla/README.md).
 Run `go run . -dev`, edit the JavaScript/HTML, and refresh. It requires neither Node

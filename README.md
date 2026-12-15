@@ -184,12 +184,17 @@ pbssr/
 
 ## Documentation
 
+- [docs/getting-started.md](docs/getting-started.md): Quickstarts for standalone `net/http`, existing Go apps, runtime-only calls, email, and PocketBase.
+- [docs/testing.md](docs/testing.md): Testing guide for Go `httptest` tests, `pbssrtest`, `fetchtest`, `emailtest`, `runtimetest`, Vitest, `pbssr-check`, security checks, and contributors.
+- [docs/deployment.md](docs/deployment.md): Embedded binaries, Docker build stages, ARM builds, and multiple mounts.
 - [DOCS.md](DOCS.md): Complete Go, PocketBase, Vite, streaming, caching, and Web API reference.
 - [WEB.md](WEB.md): Detailed JavaScript document assembly and hydration guide.
 - [TANSTACK.md](TANSTACK.md): TanStack Router and Query integration, including document hydration and shell fallback.
-- [docs/profiling-1000-items.md](docs/profiling-1000-items.md): Profiling setup for a React 19 1000-item SSR page, cached Site/fresh/pooled comparisons, Preact/plain/paginated/streaming render alternatives, phase/alloc indicators, and measured bottlenecks.
+- [docs/extensions.md](docs/extensions.md): Extension authoring, lifecycle hooks, async admission, and `pbssr/nodejs`.
 - [docs/email.md](docs/email.md): Standalone email rendering and pinned offline delivery recipes (stdlib MIME, go-mail, PocketBase, Resend).
-- [COMPATIBILITY.md](COMPATIBILITY.md): Exercised frameworks, runtime limits, and cache/isolation rules.
+- [docs/security.md](docs/security.md) and [docs/security-model.md](docs/security-model.md): Application security choices, current limits, and verification evidence.
+- [docs/profiling-1000-items.md](docs/profiling-1000-items.md): Profiling setup for a React 19 1000-item SSR page, cached Site/fresh/pooled comparisons, Preact/plain/paginated/streaming render alternatives, phase/alloc indicators, and measured bottlenecks.
+- [COMPATIBILITY.md](COMPATIBILITY.md): Supported toolchain versions, versioned compatibility report, framework fixtures, and runtime limits.
 - [ARCHITECTURE.md](ARCHITECTURE.md): Design trade-offs and Goja engine boundaries.
 - [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md): Notes on framework conventions and metaframework boundaries.
 

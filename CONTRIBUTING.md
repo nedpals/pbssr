@@ -56,6 +56,8 @@ PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -race -run '^TestDocumen
 
 ## Guidelines
 
+The [testing guide](docs/testing.md) covers Go `httptest` patterns, the optional SSR, Fetch, email, and runtime test helpers, Vitest, `pbssr-check`, security checks, and contributor CI checks.
+
 1. Test JS shims and Vite build changes in real Goja in addition to Node or JSDOM. `pbssr/js-test/vite.test.ts` runs `go run ./cmd/pbssr-check -dir <dist>` to catch Goja ES2020 and runtime regressions.
 2. Run Go tests with `-race`. Pooled VM reuse, parallel `fetch()` subrequests, and `ResponseCache` invalidation are concurrent paths.
 3. Preserve security defaults: keep `AllowJSCredentials` off by default, keep SSRF dial filtering on the default outbound transport, and never forward host `SubrequestHeaders` cross-origin.

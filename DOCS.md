@@ -2,6 +2,8 @@
 
 Reference guide for **pbssr** (Peanut Butter Sandwich Spread Renderer, aka PocketBase SSR).
 
+Start with the [quickstarts](docs/getting-started.md) for a runnable path, the [testing guide](docs/testing.md) for test layers and helpers, or the [deployment recipes](docs/deployment.md) for packaging and hosting.
+
 ## Contents
 
 1. [How pbssr works](#how-pbssr-works)
