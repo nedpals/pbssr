@@ -327,6 +327,16 @@ HTTP adapters report oversized request headers as 431. The default error respons
 
 Configure `http.Server.MaxHeaderBytes`, `ReadHeaderTimeout`, `ReadTimeout`, and `WriteTimeout` (or equivalent proxy/server controls) in the host. Go parses the request line and headers before PBSSR runs. The host also owns transport deadlines and limits for work done by middleware before SSR. The renderer's timeout covers the render, and socket reads and writes need host deadlines. These provisional limits bound data crossing the SSR HTTP boundary. JavaScript can already have allocated the body or headers it returns, and PBSSR shares the Go process heap.
 
+Set the host deadlines against end-to-end request time. Reserve time for
+header parsing, body reads and middleware before the render timeout starts.
+Allow for writing the response after a buffered render and for the intended
+duration of any stream. Set proxy timeouts consistently with the host and make
+custom handlers and transports honor cancellation. VM and byte limits do not
+bound every Go allocation or replace process-level memory and admission limits.
+
+See the [consumer resource measurements](PERFORMANCE-BASELINE.md#consumer-resource-limits)
+for the current limits against production builds and local fixture workloads.
+
 ### Executing renders
 
 Use `Fetch` for buffered responses (needed when inspecting status/headers or wrapping in `ResponseCache`) and `ServeFetch` to flush `ReadableStream` chunks incrementally to an `http.ResponseWriter`:

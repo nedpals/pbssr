@@ -49,3 +49,44 @@ benchmarks in `examples/ssr-fixtures` (including cached and streaming variants).
 It also does not establish the full release benchmark coverage in #140: cold
 compile, matched pooled versus fresh workloads, email, retained memory, and
 native/binary calls remain to be measured. No claim is made about those cases.
+
+## Consumer resource limits
+
+Measured on `74660773` with Go 1.27.4 (darwin/arm64), Node 24.18.0, and each
+project's pinned pnpm version. Both web apps used frozen lockfiles and built
+their production client, SSR and email outputs.
+
+| Consumer | SSR entry bytes | Email entry bytes | Largest external map bytes |
+| --- | ---: | ---: | ---: |
+| Place App | 2,005,525 | 954,165 | 14,992,668 |
+| WebDavao | 480,173 | 967,162 | 2,795,828 |
+
+| Consumer fixture workload | Responses | Largest HTTP response bytes | Max Fetch attempts | Max simultaneous Fetch calls per render | Max combined Fetch body bytes per render |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Place App end-to-end SSR scenarios | 36 | 46,334 | 2 | 1 | 912 |
+| WebDavao seeded content pages | 50 | 54,734 | 2 | 1 | 3,442 |
+
+The Place workload repeats `TestSSREndToEnd` three times with its built
+frontend. The WebDavao workload seeds a fresh local PocketBase database for
+each of ten repetitions and requests the home page, events index, sample
+event, newsletter index and sample newsletter issue via its Go router.
+Both run without the race detector. A temporary Go test overlay records
+Place response Content-Length and WebDavao recorder body size. It uses the
+existing Fetch ledger to record admission count, maximum active calls, and
+the difference between initial and remaining body allowance at run end.
+Only nine Place renders entered Fetch. Several scenarios intentionally served
+a shell, redirect, or error. All fifty WebDavao pages rendered successfully.
+The overlay records counts and sizes only. It changes no configured limits.
+
+The measured entries fit the fixed 16 MiB cap. Place's SSR map is already
+about 89% of its separate 16 MiB allowance, so reducing the map ceiling would
+leave little room for growth. The largest measured HTTP response was below
+1% of the 8 MiB SSR ceiling. Keep the current defaults for these workloads.
+In particular, avoid lowering the per-call or aggregate Fetch limits based on
+small fixtures alone.
+
+These are bounded local reads against fixture data. They do not measure upload
+sizes, live traffic, slow peers, production concurrency, or retained heap.
+The results do not justify adding a shared application limiter. Revisit
+admission, timeout, and byte defaults with representative large payloads and
+sustained concurrent traffic before calling #127 fully calibrated.
