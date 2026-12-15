@@ -96,7 +96,10 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			}
 			code := http.StatusInternalServerError
 			switch {
-			case errors.Is(err, ErrBusy), errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound):
+			case errors.Is(err, ErrBusy):
+				code = http.StatusServiceUnavailable
+				setBusyRetryAfter(w.Header())
+			case errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound):
 				code = http.StatusServiceUnavailable
 			case errors.Is(err, ErrRequestBodyTooLarge):
 				code = http.StatusRequestEntityTooLarge
@@ -160,6 +163,14 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			fail(err, true, "render_error", 0)
 		}
 	})
+}
+
+const busyRetryAfterSeconds = "1"
+
+func setBusyRetryAfter(h http.Header) {
+	if h != nil && h.Get("Retry-After") == "" {
+		h.Set("Retry-After", busyRetryAfterSeconds)
+	}
 }
 
 func writeProxyOriginError(w http.ResponseWriter) {

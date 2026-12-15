@@ -717,3 +717,186 @@ func TestCoreWebAPIsAndNoFetchByDefault(t *testing.T) {
 		t.Fatalf("expected window === globalThis when ExposeWindow=true, got %v (%v)", hasWin, err)
 	}
 }
+
+func TestRuntimeAcquireTimeout(t *testing.T) {
+	t.Run("negative AcquireTimeout fails immediately and preserves sentinel", func(t *testing.T) {
+		cfg := (runtime.Config{AcquireTimeout: -1}).Normalized()
+		if cfg.AcquireTimeout != -1 {
+			t.Fatalf("Normalized().AcquireTimeout = %v, want -1", cfg.AcquireTimeout)
+		}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		r := newTestRuntime(t, `var __PB_SSR__ = {};`, func(c *runtime.Config) {
+			c.MaxConcurrent = 1
+			c.AcquireTimeout = -1
+		})
+
+		done := make(chan error, 1)
+		go func() {
+			done <- r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+
+		<-entered
+		err := r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error { return nil })
+		close(release)
+		if holdErr := <-done; holdErr != nil {
+			t.Fatalf("holder Run failed: %v", holdErr)
+		}
+		if !errors.Is(err, runtime.ErrBusy) {
+			t.Fatalf("concurrent Run = %v, want ErrBusy", err)
+		}
+	})
+
+	t.Run("positive AcquireTimeout queues burst until release", func(t *testing.T) {
+		hold1Entered := make(chan struct{})
+		hold2Entered := make(chan struct{})
+		release1 := make(chan struct{})
+		release2 := make(chan struct{})
+		firstBurstEntered := make(chan struct{})
+		var firstBurstOnce sync.Once
+
+		r := newTestRuntime(t, `var __PB_SSR__ = {};`, func(c *runtime.Config) {
+			c.MaxConcurrent = 2
+			c.AcquireTimeout = 2 * time.Second
+		})
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		runHolder := func(entered, release chan struct{}) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs <- r.Run(t.Context(), runtime.RunOptions{}, func(ctx context.Context, _ *runtime.VM) error {
+					close(entered)
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+			}()
+		}
+
+		runHolder(hold1Entered, release1)
+		runHolder(hold2Entered, release2)
+		<-hold1Entered
+		<-hold2Entered
+
+		const burstCount = 6
+		burstStarted := make(chan struct{}, burstCount)
+		for range burstCount {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				burstStarted <- struct{}{}
+				errs <- r.Run(t.Context(), runtime.RunOptions{}, func(ctx context.Context, _ *runtime.VM) error {
+					firstBurstOnce.Do(func() { close(firstBurstEntered) })
+					select {
+					case <-release2:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+			}()
+		}
+		for range burstCount {
+			<-burstStarted
+		}
+
+		close(release1)
+		<-firstBurstEntered
+		close(release2)
+
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("expected all burst runs to succeed, got %v", err)
+			}
+		}
+	})
+
+	t.Run("positive AcquireTimeout expires with ErrBusy and respects ctx cancellation", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		r := newTestRuntime(t, `var __PB_SSR__ = {};`, func(c *runtime.Config) {
+			c.MaxConcurrent = 1
+			c.AcquireTimeout = 40 * time.Millisecond
+			c.RenderTimeout = 5 * time.Second
+		})
+
+		done := make(chan error, 1)
+		go func() {
+			done <- r.Run(t.Context(), runtime.RunOptions{}, func(ctx context.Context, _ *runtime.VM) error {
+				close(entered)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		}()
+		<-entered
+
+		if err := r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error { return nil }); !errors.Is(err, runtime.ErrBusy) {
+			t.Fatalf("expired wait = %v, want ErrBusy", err)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("holder Run failed: %v", err)
+		}
+
+		// Cancellation exits promptly even with a long AcquireTimeout.
+		entered2 := make(chan struct{})
+		release2 := make(chan struct{})
+		rLong := newTestRuntime(t, `var __PB_SSR__ = {};`, func(c *runtime.Config) {
+			c.MaxConcurrent = 1
+			c.AcquireTimeout = 5 * time.Second
+			c.RenderTimeout = 10 * time.Second
+		})
+		done2 := make(chan error, 1)
+		go func() {
+			done2 <- rLong.Run(t.Context(), runtime.RunOptions{}, func(ctx context.Context, _ *runtime.VM) error {
+				close(entered2)
+				select {
+				case <-release2:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		}()
+		<-entered2
+
+		waitCtx, cancel := context.WithCancel(t.Context())
+		waitStarted := make(chan struct{})
+		waitDone := make(chan error, 1)
+		go func() {
+			close(waitStarted)
+			waitDone <- rLong.Run(waitCtx, runtime.RunOptions{}, func(context.Context, *runtime.VM) error { return nil })
+		}()
+		<-waitStarted
+		cancel()
+
+		select {
+		case err := <-waitDone:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled wait = %v, want context.Canceled", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("canceled waiter did not exit promptly")
+		}
+		close(release2)
+		if err := <-done2; err != nil {
+			t.Fatalf("second holder Run failed: %v", err)
+		}
+	})
+}

@@ -321,6 +321,7 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | --- | --- | --- |
 | `RenderTimeout` | `3s` | Per-render deadline; cancels Goja and active subrequests |
 | `MaxConcurrent` | `max(2, min(8, GOMAXPROCS))` | Active render concurrency cap |
+| `AcquireTimeout` | `0` (`New`) / `2s` (`NewSite`, `RegisterSite`) | Slot wait bound before returning `ErrBusy` (also bounded by request `ctx` and `RenderTimeout`); `< 0` always fails immediately |
 | `PoolSize` | `MaxConcurrent` | Max idle initialized VMs kept warm across GC cycles |
 | `MaxRendersPerVM` | `500` | Recycles pooled VMs to bound JS module-cache heap growth |
 | `MaxIdleTime` | `5m` | Evicts idle VMs on subsequent acquisition |
@@ -422,7 +423,7 @@ Check errors with `errors.Is`:
 
 - `pbssr.ErrBundleNotFound`: bundle file missing on disk or in `BundleFS`.
 - `pbssr.ErrBundleTooLarge` signals an entry over the [bundle limit](#bundle-byte-limits).
-- `pbssr.ErrBusy`: all `MaxConcurrent` render slots are in use (and `AcquireTimeout` elapsed).
+- `pbssr.ErrBusy`: all `MaxConcurrent` render slots are in use (and `AcquireTimeout` elapsed). Without a fallback, `Handler`, `Site`, and `pbssr/pocketbase` return HTTP `503 Service Unavailable` with `Retry-After: 1` (preserving any host-set `Retry-After` header).
 - `pbssr.ErrClosed`: renderer was closed via `Close()`.
 - `pbssr.ErrRequestBodyTooLarge` / `pbssr.ErrResponseBodyTooLarge`: body limit exceeded.
 - `pbssr.ErrFetchLimitExceeded`: render exceeded `MaxFetchCount`.
@@ -613,7 +614,7 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
-`SiteConfig.Handler` supplies the fallback target for the [selected Fetch policy](#renderer-configuration-precedence). Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. Site reports a streamed render failure through `OnError`. It can run the configured fallback before headers are sent. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
+`SiteConfig.Handler` supplies the fallback target for the [selected Fetch policy](#renderer-configuration-precedence). When `AcquireTimeout` is zero on both `Renderer` and `Renderer.Runtime`, `NewSite` defaults it to `2s` (bounded by the request context and `RenderTimeout`) so short concurrent bursts queue briefly instead of returning `503` immediately; set a negative `AcquireTimeout` (for example `-1`) to fail fast, in which case default busy `503` responses include `Retry-After: 1` (preserving any host-set `Retry-After`). Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. Site reports a streamed render failure through `OnError`. It can run the configured fallback before headers are sent. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Renderer.Logger` (or `slog.Default()`).
 
 `Site` exposes `ServeHTTP`, `Handle`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
 
@@ -742,7 +743,10 @@ The catch-all handles `GET` and `HEAD` pages by default. Set `AllowMethods` to a
 another method to the catch-all. Explicit routes use the method you register
 with PocketBase. The default page handler takes its origin from PocketBase's
 Application URL unless you supply one, and uses a fresh VM for authenticated
-requests. JS warnings and errors go to `app.Logger()`. Grant explicit API routes through `SiteConfig.Renderer.AllowFetch` for in-process requests through the PocketBase router.
+requests. Like `pbssr.NewSite`, `RegisterSite` defaults `Renderer.AcquireTimeout`
+to `2s` so short bursts queue briefly; set a negative value (for example `-1`)
+to fail immediately with HTTP `503` and `Retry-After: 1` (unless a fallback or
+host-set `Retry-After` handles it). JS warnings and errors go to `app.Logger()`. Grant explicit API routes through `SiteConfig.Renderer.AllowFetch` for in-process requests through the PocketBase router.
 
 Register API routes before `RegisterSite`. If an existing route already owns
 the root `GET` or methodless catch-all, PBSSR logs a warning and skips the root

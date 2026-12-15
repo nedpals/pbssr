@@ -23,6 +23,8 @@ import (
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
+const defaultSiteAcquireTimeout = 2 * time.Second
+
 // SiteConfig configures a framework-agnostic net/http Site hosting a built frontend.
 type SiteConfig struct {
 	// MountPath is the public path prefix for this site's build. Empty and "/" mount at the root.
@@ -41,6 +43,8 @@ type SiteConfig struct {
 	// Warmup pre-initializes up to Warmup VMs in NewSite when Warmup > 0 and Dev is false.
 	Warmup int
 	// Renderer overrides bounded defaults for the underlying SSR Renderer.
+	// When AcquireTimeout is zero on both Renderer and Renderer.Runtime, Site defaults it to 2s
+	// so short concurrent bursts queue briefly; set a negative value (for example -1) to fail immediately.
 	// Runtime.Bundle retains its own reload policy. Site fixes legacy sources
 	// when PublicFS is set or Dev is false. The selected Fetch policy
 	// uses SiteConfig.Handler if it has no handler of its own.
@@ -114,6 +118,9 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 		c.BuildDir = "" // Legacy disk default does not apply to embedded Sites.
 	}
 	r := c.runtimeConfig()
+	if r.AcquireTimeout == 0 {
+		r.AcquireTimeout = defaultSiteAcquireTimeout
+	}
 	if !hasSource(r) {
 		entry := "server/entry-server.cjs"
 		if manifest != nil {
@@ -709,7 +716,10 @@ func writeSiteError(w http.ResponseWriter, err error) {
 	}
 	code := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, ErrBusy), errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound), errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, ErrBusy):
+		code = http.StatusServiceUnavailable
+		setBusyRetryAfter(w.Header())
+	case errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound), errors.Is(err, fs.ErrNotExist):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, ErrRequestHeadersTooLarge):
 		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())

@@ -96,8 +96,9 @@ type Config struct {
 	RenderTimeout time.Duration
 	// MaxConcurrent limits concurrent renders. Zero defaults to max(2, min(8, GOMAXPROCS)); negative is unlimited.
 	MaxConcurrent int
-	// AcquireTimeout optionally waits up to this duration for a render slot before returning ErrBusy.
-	// Zero rejects immediately when all slots are busy.
+	// AcquireTimeout waits up to this duration for a render slot before returning ErrBusy.
+	// Zero rejects immediately for New, and defaults to 2s for NewSite and pocketbase.RegisterSite.
+	// Negative values always reject immediately when all slots are busy.
 	AcquireTimeout time.Duration
 	// PoolSize sets the maximum number of idle initialized VMs retained across requests.
 	// Zero defaults to MaxConcurrent (or max(2, GOMAXPROCS) if MaxConcurrent < 0).

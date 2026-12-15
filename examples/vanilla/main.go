@@ -57,6 +57,8 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		Origin:       origin,
 		AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
 		Renderer: pbssr.Config{
+			// Site defaults AcquireTimeout to 2s so short bursts queue briefly;
+			// set a negative value (e.g. -1) to fail fast with 503 + Retry-After.
 			MaxRequestBodyBytes: 4096,
 			Fetch: fetch.Config{
 				Handler: mux,

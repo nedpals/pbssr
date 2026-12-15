@@ -1,6 +1,7 @@
 package pbssr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -40,14 +41,29 @@ func TestHandlerRoutesDocumentsActionsAndSubrequests(t *testing.T) {
 
 func TestHandlerErrorMappingAndFallback(t *testing.T) {
 	for _, test := range []struct {
-		err    error
-		status int
-	}{{ErrBusy, 503}, {ErrClosed, 503}, {ErrBundleNotFound, 503}, {ErrRequestBodyTooLarge, 413}, {errors.New("private stack trace"), 500}} {
+		err        error
+		status     int
+		retryAfter string
+	}{
+		{ErrBusy, 503, "1"},
+		{ErrClosed, 503, ""},
+		{ErrBundleNotFound, 503, ""},
+		{ErrRequestBodyTooLarge, 413, ""},
+		{context.DeadlineExceeded, 504, ""},
+		{errors.New("private stack trace"), 500, ""},
+	} {
 		w := httptest.NewRecorder()
 		Handler(New(Config{}), HandlerOptions{Options: func(*http.Request) (FetchOptions, error) { return FetchOptions{}, test.err }}).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
-		if w.Code != test.status || strings.Contains(w.Body.String(), "private stack") {
-			t.Fatalf("%v: %d %q", test.err, w.Code, w.Body.String())
+		if w.Code != test.status || strings.Contains(w.Body.String(), "private stack") || w.Header().Get("Retry-After") != test.retryAfter {
+			t.Fatalf("%v: %d retry-after=%q %q", test.err, w.Code, w.Header().Get("Retry-After"), w.Body.String())
 		}
+	}
+	// Preserve host-set Retry-After on ErrBusy.
+	wCustom := httptest.NewRecorder()
+	wCustom.Header().Set("Retry-After", "9")
+	Handler(New(Config{}), HandlerOptions{Options: func(*http.Request) (FetchOptions, error) { return FetchOptions{}, ErrBusy }}).ServeHTTP(wCustom, httptest.NewRequest("GET", "/", nil))
+	if wCustom.Code != http.StatusServiceUnavailable || wCustom.Header().Get("Retry-After") != "9" {
+		t.Fatalf("host Retry-After: %d retry-after=%q", wCustom.Code, wCustom.Header().Get("Retry-After"))
 	}
 	observed := false
 	w := httptest.NewRecorder()

@@ -35,7 +35,9 @@ type SiteConfig struct {
 	Warmup int
 	// OnReady is called with the initialized *Site inside OnServe after routes and hooks are prepared.
 	OnReady func(*Site)
-	// Renderer overrides bounded site defaults. Source defaults to PublicDir/server/entry-server.cjs.
+	// Renderer overrides bounded site defaults (including the default 2s AcquireTimeout;
+	// set a negative AcquireTimeout to fail immediately when all slots are busy).
+	// Source defaults to PublicDir/server/entry-server.cjs.
 	// Logger defaults to forwarding error/warn to app.Logger().
 	Renderer pbssr.Config
 	// Cache enables production response caching; development always renders fresh.

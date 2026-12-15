@@ -2,6 +2,7 @@
 package pocketbase
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -334,10 +335,14 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 	}
 	status := http.StatusInternalServerError
 	switch {
+	case errors.Is(err, pbssr.ErrBusy), errors.Is(err, pbssr.ErrClosed):
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, pbssr.ErrBundleNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, pbssr.ErrRequestBodyTooLarge):
 		status = http.StatusRequestEntityTooLarge
+	case errors.Is(err, context.DeadlineExceeded):
+		status = http.StatusGatewayTimeout
 	case errors.Is(err, pbssr.ErrResponseHeadersTooLarge), errors.Is(err, pbssr.ErrResponseBodyTooLarge):
 		status = http.StatusBadGateway
 	}
@@ -352,8 +357,17 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		return router.NewNotFoundError("", renderErrorDetails(re.App, err))
 	}
 	switch {
+	case errors.Is(err, pbssr.ErrBusy):
+		if re.Response != nil && re.Response.Header().Get("Retry-After") == "" {
+			re.Response.Header().Set("Retry-After", "1")
+		}
+		return router.NewApiError(http.StatusServiceUnavailable, "", renderErrorDetails(re.App, err))
+	case errors.Is(err, pbssr.ErrClosed):
+		return router.NewApiError(http.StatusServiceUnavailable, "", renderErrorDetails(re.App, err))
 	case errors.Is(err, pbssr.ErrRequestBodyTooLarge):
 		return router.NewApiError(http.StatusRequestEntityTooLarge, "", nil)
+	case errors.Is(err, context.DeadlineExceeded):
+		return router.NewApiError(http.StatusGatewayTimeout, "", renderErrorDetails(re.App, err))
 	case errors.Is(err, pbssr.ErrResponseHeadersTooLarge), errors.Is(err, pbssr.ErrResponseBodyTooLarge):
 		return router.NewApiError(http.StatusBadGateway, "", nil)
 	}

@@ -55,6 +55,8 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		Handler:           apiMux,
 		Warmup:            1,
 		Renderer: pbssr.Config{
+			// Site defaults AcquireTimeout to 2s so short bursts queue briefly;
+			// set a negative value (e.g. -1) to fail fast with 503 + Retry-After.
 			Fetch: fetch.Config{
 				AllowFetch: func(req *http.Request) bool {
 					return req.URL.Path == "/api/posts" && req.Method == http.MethodGet
