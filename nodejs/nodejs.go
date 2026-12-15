@@ -1,9 +1,11 @@
 // Package nodejs provides an optional goja_nodejs integration for pbssr.
 //
-// It returns a pbssr.Config.OnInitVM hook that shares a sandboxed require.Registry
-// across pooled VMs and enables safe Node.js compatibility modules (buffer, util,
-// url, and opt-in formatted console) while keeping pbssr's non-blocking SSR timers,
-// sandboxed process.env, and Web Platform URL/URLSearchParams intact by default.
+// Pass New(Options) into runtime.Config.Modules (or pbssr.Config.Runtime.Modules)
+// to attach a per-runtime sandboxed require.Registry across pooled VMs and enable
+// safe Node.js compatibility modules (buffer, util, url, and opt-in formatted
+// console) while keeping pbssr's non-blocking SSR timers, sandboxed process.env,
+// and Web Platform URL/URLSearchParams intact by default. Init(Options) remains
+// available as the raw *goja.Runtime OnInitVM escape hatch.
 //
 // Note: goja_nodejs/eventloop and goja_nodejs/process are intentionally not enabled.
 // eventloop creates and owns its own goja.Runtime and blocks on non-zero timers, which
@@ -19,7 +21,9 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
@@ -27,14 +31,29 @@ import (
 	"github.com/dop251/goja_nodejs/require"
 	nodeurl "github.com/dop251/goja_nodejs/url"
 	"github.com/dop251/goja_nodejs/util"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-// Options configures the goja_nodejs modules installed by Init.
+var (
+	// ErrInvalidNativeModule indicates an empty native module name or nil loader
+	// in Options.NativeModules.
+	ErrInvalidNativeModule = errors.New("pbssr/nodejs: invalid native module")
+
+	// ErrNativeModuleConflict indicates an Options.NativeModules entry conflicts
+	// with a sandboxed builtin managed by pbssr/nodejs's default registry.
+	ErrNativeModuleConflict = errors.New("pbssr/nodejs: native module conflict")
+
+	// ErrDuplicateRegistry indicates require() is already installed on a VM,
+	// such as when two nodejs modules or hooks are attached to the same runtime.
+	ErrDuplicateRegistry = errors.New("pbssr/nodejs: duplicate require registry on VM")
+)
+
+// Options configures the goja_nodejs modules installed by New or Init.
 type Options struct {
 	// Registry optionally supplies a trusted goja_nodejs require.Registry.
 	// A supplied registry controls its own loaders and process modules. PBSSR's
 	// default file-loading restriction and process module bindings only apply
-	// when Init constructs the registry.
+	// when New/Init constructs the registry.
 	Registry *require.Registry
 
 	// FS optionally allows require() to load relative/absolute module files from
@@ -51,7 +70,11 @@ type Options struct {
 	// Ignored when Registry is set.
 	PathResolver require.PathResolver
 
-	// NativeModules optionally registers custom Go-backed modules on the registry.
+	// NativeModules optionally registers custom Go-backed modules on the
+	// per-runtime registry. The map is cloned defensively at construction.
+	// Names must be non-empty with non-nil loaders; when Registry is nil,
+	// overriding sandboxed builtins ("process", "node:process", "console",
+	// "node:console") returns ErrNativeModuleConflict.
 	NativeModules map[string]require.ModuleLoader
 
 	// DisableBuffer skips installing the global Buffer constructor.
@@ -65,48 +88,138 @@ type Options struct {
 	EnableGlobalURL bool
 
 	// EnableConsole replaces pbssr's global console with a util.format-backed console
-	// (preserving log, info, warn, error, debug, trace, and dir). When Logger is set,
-	// formatted output is routed to Logger instead of stdout/stderr.
+	// (preserving log, info, warn, error, debug, trace, and dir). When Logger is set
+	// (or when New attaches to a runtime with Config.Logger), formatted output is
+	// routed to that logger instead of stdout/stderr.
 	EnableConsole bool
 
 	// Logger receives formatted console output when EnableConsole is true.
-	// Uses the same signature as pbssr.Config.Logger.
+	// Uses the same signature as runtime.Config.Logger / pbssr.Config.Logger.
 	Logger func(level string, args ...any)
 
 	// Env optionally adds allowlisted key/value pairs to process.env (merged on top
 	// of pbssr's default NODE_ENV="production") without exposing host os.Environ().
+	// The map is cloned defensively at construction.
 	Env map[string]string
 }
 
-// Init builds a pbssr.Config.OnInitVM hook that enables selected goja_nodejs modules
-// on every VM created by a pbssr.Renderer.
-//
-// The underlying require.Registry is created once and shared safely across pooled VMs,
-// while each VM receives its own isolated module instance cache.
-func Init(opts Options) func(*goja.Runtime) error {
-	envCopy := maps.Clone(opts.Env)
-	reg := buildRegistry(opts)
+type module struct {
+	opts    Options
+	envCopy map[string]string
+	reg     *require.Registry
+	initErr error
 
+	loggerMu  sync.RWMutex
+	vmLoggers map[*goja.Runtime]func(level string, args ...any)
+}
+
+func newModule(opts Options) *module {
+	envCopy := maps.Clone(opts.Env)
+	nativeCopy := maps.Clone(opts.NativeModules)
+	opts.Env = nil
+	opts.NativeModules = nil
+
+	m := &module{
+		opts:    opts,
+		envCopy: envCopy,
+	}
+	m.reg, m.initErr = m.buildRegistry(nativeCopy)
+	return m
+}
+
+// New builds a runtime.Module that enables selected goja_nodejs modules on every
+// VM created by a runtime.Runtime or pbssr.Renderer.
+//
+// Each New call constructs its own per-runtime require.Registry (never an ambient
+// process-wide registry), shared safely across that runtime's pooled VMs while
+// each VM receives its own isolated CommonJS module instance cache. Options.Env
+// and Options.NativeModules are cloned defensively at construction.
+func New(opts Options) runtime.Module {
+	return newModule(opts)
+}
+
+// Init builds a raw *goja.Runtime OnInitVM escape hatch that enables selected
+// goja_nodejs modules on every VM created by a runtime.Runtime or pbssr.Renderer.
+// Prefer New(opts) in runtime.Config.Modules for standard module composition.
+//
+// The underlying require.Registry is created per Init call and shared safely
+// across pooled VMs, while each VM receives its own isolated module instance cache.
+func Init(opts Options) func(*goja.Runtime) error {
+	m := newModule(opts)
 	return func(vm *goja.Runtime) error {
 		if vm == nil {
 			return errors.New("pbssr/nodejs: nil goja runtime")
 		}
-
-		applyAllowlistedEnv(vm, envCopy)
-		reg.Enable(vm)
-
-		if !opts.DisableBuffer {
-			buffer.Enable(vm)
+		if m.initErr != nil {
+			return m.initErr
 		}
-		if opts.EnableGlobalURL {
-			nodeurl.Enable(vm)
-		}
-		if opts.EnableConsole {
-			console.Enable(vm)
-		}
-
-		return nil
+		return m.initGoja(vm)
 	}
+}
+
+// InitVM implements runtime.Module.
+func (m *module) InitVM(v *runtime.VM) error {
+	if v == nil || v.Goja() == nil {
+		return errors.New("pbssr/nodejs: nil runtime VM")
+	}
+	if m.initErr != nil {
+		return m.initErr
+	}
+
+	gojaVM := v.Goja()
+	if m.opts.EnableConsole && m.opts.Logger == nil {
+		if logger := v.Logger(); logger != nil {
+			m.setVMLogger(gojaVM, logger)
+			v.OnDispose(func() {
+				m.deleteVMLogger(gojaVM)
+			})
+		}
+	}
+
+	return m.initGoja(gojaVM)
+}
+
+func (m *module) initGoja(vm *goja.Runtime) error {
+	if existing := vm.Get("require"); existing != nil && !goja.IsUndefined(existing) && !goja.IsNull(existing) {
+		return fmt.Errorf("%w: require() is already installed on this VM; combine NativeModules into one nodejs.New(Options) module", ErrDuplicateRegistry)
+	}
+
+	applyAllowlistedEnv(vm, m.envCopy)
+	m.reg.Enable(vm)
+
+	if !m.opts.DisableBuffer {
+		buffer.Enable(vm)
+	}
+	if m.opts.EnableGlobalURL {
+		nodeurl.Enable(vm)
+	}
+	if m.opts.EnableConsole {
+		console.Enable(vm)
+	}
+
+	return nil
+}
+
+func (m *module) setVMLogger(vm *goja.Runtime, logger func(level string, args ...any)) {
+	m.loggerMu.Lock()
+	if m.vmLoggers == nil {
+		m.vmLoggers = make(map[*goja.Runtime]func(level string, args ...any))
+	}
+	m.vmLoggers[vm] = logger
+	m.loggerMu.Unlock()
+}
+
+func (m *module) deleteVMLogger(vm *goja.Runtime) {
+	m.loggerMu.Lock()
+	delete(m.vmLoggers, vm)
+	m.loggerMu.Unlock()
+}
+
+func (m *module) vmLogger(vm *goja.Runtime) func(level string, args ...any) {
+	m.loggerMu.RLock()
+	logger := m.vmLoggers[vm]
+	m.loggerMu.RUnlock()
+	return logger
 }
 
 // Chain combines multiple OnInitVM hooks into a single hook executed in order.
@@ -126,26 +239,46 @@ func Chain(hooks ...func(*goja.Runtime) error) func(*goja.Runtime) error {
 	}
 }
 
-func buildRegistry(opts Options) *require.Registry {
-	if opts.Registry != nil {
-		for name, loader := range opts.NativeModules {
-			if loader != nil {
-				opts.Registry.RegisterNativeModule(name, loader)
-			}
+func isReservedBuiltin(name string) bool {
+	switch name {
+	case "process", "node:process", console.ModuleName, "node:" + console.ModuleName:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *module) buildRegistry(nativeModules map[string]require.ModuleLoader) (*require.Registry, error) {
+	names := slices.Sorted(maps.Keys(nativeModules))
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("%w: native module name must not be empty", ErrInvalidNativeModule)
 		}
-		return opts.Registry
+		if nativeModules[name] == nil {
+			return nil, fmt.Errorf("%w: native module %q has nil loader", ErrInvalidNativeModule, name)
+		}
+		if m.opts.Registry == nil && isReservedBuiltin(name) {
+			return nil, fmt.Errorf("%w: %q is managed by the default sandboxed registry (supply Options.Registry to override)", ErrNativeModuleConflict, name)
+		}
+	}
+
+	if m.opts.Registry != nil {
+		for _, name := range names {
+			m.opts.Registry.RegisterNativeModule(name, nativeModules[name])
+		}
+		return m.opts.Registry, nil
 	}
 
 	var reqOpts []require.Option
 	switch {
-	case opts.SourceLoader != nil:
-		reqOpts = append(reqOpts, require.WithLoader(opts.SourceLoader))
-		if opts.PathResolver != nil {
-			reqOpts = append(reqOpts, require.WithPathResolver(opts.PathResolver))
+	case m.opts.SourceLoader != nil:
+		reqOpts = append(reqOpts, require.WithLoader(m.opts.SourceLoader))
+		if m.opts.PathResolver != nil {
+			reqOpts = append(reqOpts, require.WithPathResolver(m.opts.PathResolver))
 		}
-	case opts.FS != nil:
+	case m.opts.FS != nil:
 		reqOpts = append(reqOpts,
-			require.WithLoader(fsSourceLoader(opts.FS)),
+			require.WithLoader(fsSourceLoader(m.opts.FS)),
 			require.WithPathResolver(fsPathResolver),
 		)
 	default:
@@ -161,17 +294,15 @@ func buildRegistry(opts Options) *require.Registry {
 	reg.RegisterNativeModule("node:process", sandboxedProcessLoader)
 
 	// Bridge console / node:console so require("console") matches global console behavior.
-	consoleLoader := makeConsoleLoader(opts.EnableConsole, opts.Logger)
+	consoleLoader := m.makeConsoleLoader()
 	reg.RegisterNativeModule(console.ModuleName, consoleLoader)
 	reg.RegisterNativeModule("node:"+console.ModuleName, consoleLoader)
 
-	for name, loader := range opts.NativeModules {
-		if loader != nil {
-			reg.RegisterNativeModule(name, loader)
-		}
+	for _, name := range names {
+		reg.RegisterNativeModule(name, nativeModules[name])
 	}
 
-	return reg
+	return reg, nil
 }
 
 func denyFileLoader(string) ([]byte, error) {
@@ -257,7 +388,8 @@ func sandboxedProcessLoader(vm *goja.Runtime, module *goja.Object) {
 	_ = module.Set("exports", procVal)
 }
 
-func makeConsoleLoader(enableFormatted bool, logger func(level string, args ...any)) require.ModuleLoader {
+func (m *module) makeConsoleLoader() require.ModuleLoader {
+	enableFormatted := m.opts.EnableConsole
 	return func(vm *goja.Runtime, module *goja.Object) {
 		if !enableFormatted {
 			if existing := vm.Get("console"); existing != nil && !goja.IsUndefined(existing) && !goja.IsNull(existing) {
@@ -266,6 +398,10 @@ func makeConsoleLoader(enableFormatted bool, logger func(level string, args ...a
 			}
 		}
 
+		logger := m.opts.Logger
+		if logger == nil {
+			logger = m.vmLogger(vm)
+		}
 		if logger != nil {
 			u := util.New(vm)
 			exports := module.Get("exports").(*goja.Object)

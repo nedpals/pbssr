@@ -497,27 +497,33 @@ The five Fetch limits in the [defaults table](#renderer-defaults) are provisiona
 | Core platform | `TextEncoder`, `TextDecoder`, `AbortController`, `AbortSignal`, `Event`, `CustomEvent`, `EventTarget`, `DOMException`, `MessageChannel`, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, `performance.now()`, `console`, per-request `localStorage` and `sessionStorage` |
 | Go-backed `Intl` and `crypto` | `Intl.DateTimeFormat` (real IANA `timeZone` via `time.LoadLocation`), `Intl.NumberFormat`, `Intl.Collator`, `Intl.PluralRules`, `Intl.ListFormat`, `Intl.Locale`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (`digest` SHA-1/256/384/512, HMAC `importKey`/`sign`/`verify`) |
 
-### Optional `pbssr/nodejs` module
+### Optional `pbssr/nodejs` module and custom extensions
 
-Add selected Node compatibility APIs via `Config.OnInitVM` without adding `goja_nodejs` to the core module:
+Add selected Node compatibility APIs and per-runtime named native modules via `nodejs.New(Options)` in `Runtime.Modules` (or `runtime.Config.Modules`) without adding `goja_nodejs` to the core module:
 
 ```go
 renderer := pbssr.New(pbssr.Config{
-	BundleFS:   bundleFS,
-	BundlePath: "server/entry-server.cjs",
-	OnInitVM: nodejs.Chain(
-		nodejs.Init(nodejs.Options{
-			FS:  bundleFS, // omit to disable filesystem require()
-			Env: map[string]string{"PUBLIC_APP_NAME": "MyApp"},
-		}),
-		pbadapter.BindJSVM(app),
-	),
+	Runtime: runtime.Config{
+		Bundle: runtime.BundleFS(bundleFS, "server/entry-server.cjs"),
+		Modules: []runtime.Module{
+			nodejs.New(nodejs.Options{
+				FS:  bundleFS, // omit to disable filesystem require()
+				Env: map[string]string{"PUBLIC_APP_NAME": "MyApp"},
+				NativeModules: map[string]require.ModuleLoader{
+					"app:kv": kvLoader,
+				},
+			}),
+		},
+		OnInitVM: pbadapter.BindJSVM(app),
+	},
 })
 ```
 
-`nodejs.Init` shares a `require.Registry` across pooled VMs. The registry PBSSR constructs blocks file loading by default and binds `require("process")` and `require("node:process")` to the renderer's limited environment. A supplied `Options.Registry` controls its own modules and loaders, bypassing those PBSSR defaults. For example, a plain Goja Node registry can load disk modules, and a registered Node process module can expose host environment variables. `Options.Env` adds values to the renderer's global `process.env`. It does not restrict what a supplied registry exposes.
+`nodejs.New` constructs a per-runtime `require.Registry` (never an ambient process-wide registry) shared safely across that runtime's pooled VMs, defensively clones `Options.Env` and `Options.NativeModules` at construction, and rejects invalid/conflicting native module entries or duplicate `require()` installation on the same VM. `nodejs.Init` (and `nodejs.Chain`) remain available as the raw `*goja.Runtime` `OnInitVM` escape hatch. The default registry blocks file loading and binds `require("process")` and `require("node:process")` to the renderer's limited environment. A supplied `Options.Registry` controls its own modules and loaders, bypassing those PBSSR defaults. For example, a plain Goja Node registry can load disk modules, and a registered Node process module can expose host environment variables. `Options.Env` adds values to the renderer's global `process.env`; it does not restrict what a supplied registry exposes.
 
 Treat custom registries, source loaders, native modules, and `fs.FS` implementations as trusted capabilities. Provide only the files intended for module loading. With `os.DirFS`, the host must also control symlinks because the filesystem follows them.
+
+For the complete extension authoring contract—including single-owner Goja threading rules, VM lifecycle hooks, `TryDispatchAsync` admission, named native import bundler bridges, TypeScript declarations, and dev shims—see [docs/extensions.md](docs/extensions.md) and the standalone runnable examples in [examples/extensions](examples/extensions/README.md).
 
 ## Hosting sites with net/http
 

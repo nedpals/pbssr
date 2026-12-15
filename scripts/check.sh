@@ -3,7 +3,7 @@ set -euo pipefail
 
 pbssr_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-for module in . nodejs pocketbase examples/vanilla; do
+for module in . nodejs pocketbase examples/vanilla examples/extensions; do
   (
     cd "$pbssr_root/$module"
     go vet ./...
@@ -15,6 +15,7 @@ done
   cd "$pbssr_root"
   pnpm install --frozen-lockfile
   pnpm run typecheck
+  pnpm exec tsc -p examples/extensions/js/tsconfig.json --noEmit
   pnpm run build
   pnpm test
 )
