@@ -123,14 +123,35 @@ Go 1.27.5 supplies the patched standard library for this release verification.
 `CGO_ENABLED=0 go build ./...` passed for all 11 modules on both Go 1.27.0
 and Go 1.27.5.
 
-`pnpm audit --prod` exited 0 with zero findings. `pnpm audit --json` exited 1
-with two critical Tinypool records and three moderate Vitest or
-`@vitest/mocker` records across four unique advisory IDs. These findings
-remain open for dependency updates and re-verification.
-[Tinypool advisory 1](https://github.com/advisories/GHSA-5gmw-xhrv-c9v3)
-[Tinypool advisory 2](https://github.com/advisories/GHSA-85c8-ppgw-ccpr)
-[Vitest advisory 1](https://github.com/advisories/GHSA-82fw-gwwq-j7x9)
-[Vitest advisory 2](https://github.com/advisories/GHSA-qxg6-89mg-rqv8)
+PBSSR npm audits were repeated on 2026-12-15 with pnpm 11.9.0 after frozen
+installs of the `563cdd99` baseline and the remediated workspace lockfile.
+
+| Command from `pbssr/` | Baseline | Remediated |
+| --- | --- | --- |
+| `pnpm audit --prod --json` | Exit 0, zero findings | Exit 0, zero findings |
+| `pnpm audit --json` | Exit 1, 2 critical and 3 moderate records | Exit 0, zero findings |
+
+The five baseline development records corresponded to four advisories.
+
+| Registry record(s) | Locked package | Severity | Advisory |
+| --- | --- | --- | --- |
+| 1241260 | `tinypool@1.1.1` | Critical | [GHSA-5gmw-xhrv-c9v3](https://github.com/advisories/GHSA-5gmw-xhrv-c9v3) |
+| 1241261 | `tinypool@1.1.1` | Critical | [GHSA-85c8-ppgw-ccpr](https://github.com/advisories/GHSA-85c8-ppgw-ccpr) |
+| 1193683, 1193684 | `vitest@3.2.7`, `@vitest/mocker@3.2.7` | Moderate | [GHSA-82fw-gwwq-j7x9](https://github.com/advisories/GHSA-82fw-gwwq-j7x9) |
+| 1242767 | `@vitest/mocker@3.2.7` | Moderate | [GHSA-qxg6-89mg-rqv8](https://github.com/advisories/GHSA-qxg6-89mg-rqv8) |
+
+The private test workspace locks Vitest and `@vitest/mocker` at 4.1.12, which
+includes both Vitest fixes. The updated lockfile has no Tinypool dependency.
+The runner uses Vite 6.4.6 as its host and the plugin tests load the root
+project's Vite. [Vitest 4.1.12 release](https://github.com/vitest-dev/vitest/releases/tag/v4.1.12)
+
+Production audits returned exit 0 with zero findings in all four compatibility
+installs. Full audits were also clean on Vite 6.4.6, 7.3.8, and 8.4.4.
+The Vite 5.4.21 install returned exit 1 from the full audit with 1 high,
+7 moderate, and 1 low development record, eight on `vite@5.4.21` and one on
+`esbuild@0.21.5`. The Vite project currently provides security updates for
+Vite 6.4 and newer supported lines.
+[Vite release support](https://vite.dev/releases#supported-versions)
 
 ## Platform and fuzz checks
 

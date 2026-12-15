@@ -790,7 +790,8 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
         }
       });
     },
-    async closeBundle() {
+    async closeBundle(error) {
+      if (error) return;
       if (!resolvedConfig || resolvedConfig.command !== 'build' || resolvedConfig.build.ssr || buildingSsr) return;
       if (process.env.VITEST && !enableInTest) return;
 
