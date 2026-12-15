@@ -85,7 +85,9 @@ export function createBoundaryGuardPlugin(mode: 'client' | 'ssr'): Plugin {
         const bareId = cleanId.startsWith('node:') ? cleanId.slice(5) : cleanId;
         const nodejsHint = NODEJS_POLYFILL_MODULES.has(bareId)
           ? `, or use "pbssr/nodejs" instead of "${cleanId}"`
-          : '';
+          : bareId === 'stream'
+            ? ', use nodeStreamStubs() from "pbssr/vite" for unused barrel imports, or alias to "readable-stream" if Node streams are called at runtime'
+            : '';
         throw new Error(
           `pb-ssr: Goja SSR runtime does not include Node.js built-in "${cleanId}"${fromSuffix}. Remove the Node dependency, stub it with clientOnlyPackages/clientStubs${nodejsHint}.`,
         );

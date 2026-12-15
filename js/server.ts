@@ -1,10 +1,19 @@
 export interface DocumentOptions {
   rootId?: string;
   bootstrapId?: string;
+  /** Optional CSP nonce applied to the serialized bootstrap `<script>` element. */
+  nonce?: string;
   /** Vite's conventional SSR outlet. Empty-root div templates remain supported. */
   outlet?: string;
   /** Optional head marker (single or paired comment like `<!--NAME-->...<!--/NAME-->`). */
   headMarker?: string;
+}
+
+export type RenderMode = 'full' | 'head-only' | 'shell';
+
+export interface BootstrapScriptOptions {
+  id?: string;
+  nonce?: string;
 }
 
 export interface DocumentPage<T> {
@@ -14,6 +23,30 @@ export interface DocumentPage<T> {
   status?: number;
   headers?: HeadersInit;
 }
+
+export interface HeadOnlyDocumentPage {
+  headHtml?: string;
+  status?: number;
+  headers?: HeadersInit;
+}
+
+export interface ShellDocumentPage {
+  headHtml?: string;
+  status?: number;
+  headers?: HeadersInit;
+}
+
+export interface HtmlResponseOptions {
+  status?: number;
+  headers?: HeadersInit;
+  /** Prepend `<!doctype html>` when missing. @default true */
+  doctype?: boolean;
+}
+
+export type RenderDocumentModeInput<T = unknown> =
+  | ({ mode: 'full' } & DocumentPage<T>)
+  | ({ mode: 'head-only' } & HeadOnlyDocumentPage)
+  | ({ mode: 'shell' } & ShellDocumentPage);
 
 export interface StreamDocumentPage<T = unknown> {
   stream: ReadableStream<Uint8Array>;
@@ -40,6 +73,17 @@ export function serializeBootstrap(value: unknown): string {
   if (json === undefined) throw new TypeError('pbssr: bootstrap must be JSON-serializable');
   return json.replace(/[<>&\u2028\u2029]/g, (character) =>
     '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+/** Build an XSS-safe `application/json` bootstrap `<script>` element string. */
+export function createBootstrapScript(
+  value: unknown,
+  options: string | BootstrapScriptOptions = {},
+): string {
+  const opts = typeof options === 'string' ? { id: options } : options;
+  const id = escapeDocumentId(opts.id ?? '__PB_SSR_DATA__');
+  const nonceAttr = opts.nonce ? ` nonce="${escapeDocumentId(opts.nonce)}"` : '';
+  return `<script id="${id}" type="application/json"${nonceAttr}>${serializeBootstrap(value)}</script>`;
 }
 
 interface Replacement {
@@ -129,7 +173,7 @@ function splitDocumentTemplate<T>(
     throw new Error('pbssr: document template requires exactly one root/outlet');
   }
   const bootstrap = page.bootstrap === undefined ? '' :
-    `\n<script id="${escapeDocumentId(options.bootstrapId ?? '__PB_SSR_DATA__')}" type="application/json">${serializeBootstrap(page.bootstrap)}</script>`;
+    `\n${createBootstrapScript(page.bootstrap, { id: options.bootstrapId, nonce: options.nonce })}`;
 
   const rootIndex = template.indexOf(root);
   const afterRootOffset = rootIndex + root.length;
@@ -188,6 +232,134 @@ export function renderDocument<T>(
     status: page.status ?? 200,
     headers: buildDocumentHeaders(page.headers),
   });
+}
+
+function assembleHeadAndEmptyBody(
+  template: string,
+  headHtml: string | undefined,
+  options: DocumentOptions = {},
+): string {
+  if (typeof template !== 'string' || template.length === 0) {
+    throw new TypeError('pbssr: document template must be a non-empty string');
+  }
+
+  const outlet = options.outlet ?? '<!--ssr-outlet-->';
+  const usingOutlet = options.outlet !== undefined || template.includes(outlet);
+  const replacements: Replacement[] = [];
+  let rootRange: { start: number; end: number } | undefined;
+
+  if (usingOutlet) {
+    if (!outlet || options.headMarker === outlet || template.split(outlet).length !== 2) {
+      throw new Error('pbssr: document template requires exactly one root/outlet');
+    }
+    const idx = template.indexOf(outlet);
+    rootRange = { start: idx, end: idx + outlet.length };
+    replacements.push({ index: idx, length: outlet.length, value: '' });
+  } else if (options.rootId !== undefined) {
+    const emptyRoot = `<div id="${escapeHtml(options.rootId)}"></div>`;
+    if (options.headMarker === emptyRoot || template.split(emptyRoot).length !== 2) {
+      throw new Error('pbssr: document template requires exactly one root/outlet');
+    }
+    const idx = template.indexOf(emptyRoot);
+    rootRange = { start: idx, end: idx + emptyRoot.length };
+  }
+
+  if (headHtml !== undefined) {
+    const headReplacement = resolveHeadReplacement(template, headHtml, options.headMarker);
+    if (headReplacement) {
+      if (
+        rootRange &&
+        headReplacement.index < rootRange.end &&
+        headReplacement.index + headReplacement.length > rootRange.start
+      ) {
+        throw new Error('pbssr: head marker cannot overlap root/outlet');
+      }
+      replacements.push(headReplacement);
+    }
+  }
+
+  return applyReplacements(template, replacements);
+}
+
+/**
+ * Wrap a complete HTML document string in an HTML `Response`, ensuring a
+ * `<!doctype html>` prefix (unless disabled) and default UTF-8 HTML content type.
+ */
+export function createHtmlResponse(
+  html: string,
+  options: HtmlResponseOptions = {},
+): Response {
+  const needsDoctype = options.doctype !== false && !/^\s*<!doctype\s+html\b/i.test(html);
+  return new Response(needsDoctype ? `<!doctype html>${html}` : html, {
+    status: options.status ?? 200,
+    headers: buildDocumentHeaders(options.headers),
+  });
+}
+
+/**
+ * Render head/SEO metadata into `template` without rendering full body markup
+ * or emitting any bootstrap payload. Route metadata and privacy policies remain
+ * application-owned.
+ */
+export function renderHeadOnlyDocument(
+  template: string,
+  page: HeadOnlyDocumentPage = {},
+  options: DocumentOptions = {},
+): Response {
+  const html = assembleHeadAndEmptyBody(template, page.headHtml, options);
+  return new Response(html, {
+    status: page.status ?? 200,
+    headers: buildDocumentHeaders(page.headers),
+  });
+}
+
+/**
+ * Render a client/offline shell HTML document from `template`, preserving
+ * template assets, branding, fallback head (unless `headHtml` is explicitly
+ * provided), status, and headers without emitting body markup or bootstrap data.
+ */
+export function renderShellDocument(
+  template: string,
+  page: ShellDocumentPage = {},
+  options: DocumentOptions = {},
+): Response {
+  const html = assembleHeadAndEmptyBody(template, page.headHtml, options);
+  return new Response(html, {
+    status: page.status ?? 200,
+    headers: buildDocumentHeaders(page.headers),
+  });
+}
+
+/**
+ * Framework-neutral document renderer dispatching across `full`, `head-only`,
+ * and `shell` render modes while keeping routing, metadata, and privacy policies
+ * application-owned.
+ */
+export function renderDocumentMode<T = unknown>(
+  template: string,
+  input: RenderDocumentModeInput<T>,
+  options: DocumentOptions = {},
+): Response {
+  switch (input.mode) {
+    case 'full':
+      return renderDocument(template, input, options);
+    case 'head-only':
+      return renderHeadOnlyDocument(
+        template,
+        { headHtml: input.headHtml, status: input.status, headers: input.headers },
+        options,
+      );
+    case 'shell':
+      return renderShellDocument(
+        template,
+        { headHtml: input.headHtml, status: input.status, headers: input.headers },
+        options,
+      );
+    default: {
+      const unknownMode = (input as { mode?: unknown }).mode;
+      throw new TypeError(`pbssr: unsupported render mode ${JSON.stringify(unknownMode)}`);
+    }
+  }
 }
 
 /** Stream an HTML body into a document template with optional head and bootstrap state. */
@@ -263,7 +435,26 @@ export function extractHoistedHeadTags(rawHtml: string, markerAttribute = 'data-
 export interface TemplateInlineScript {
   type?: string;
   content: string;
+  attributes?: Record<string, string>;
 }
+
+export interface TemplateLinkAsset {
+  rel: 'stylesheet' | 'modulepreload';
+  href: string;
+  attributes?: Record<string, string>;
+}
+
+export type TemplateScriptAsset =
+  | {
+      src: string;
+      type?: string;
+      attributes?: Record<string, string>;
+    }
+  | {
+      content: string;
+      type?: string;
+      attributes?: Record<string, string>;
+    };
 
 export interface TemplateAssets {
   /** External executable `<script src="...">` URLs (including Vite hashed entries and `/@vite/client`). */
@@ -274,6 +465,10 @@ export interface TemplateAssets {
   modulePreloads: string[];
   /** Executable inline `<script>` blocks (such as Vite dev's React Refresh preamble). */
   inlineScripts: TemplateInlineScript[];
+  /** Ordered stylesheet and modulepreload links preserving template order and safe attributes. */
+  headAssets?: TemplateLinkAsset[];
+  /** Ordered executable inline and external scripts preserving template order and safe attributes. */
+  bodyAssets?: TemplateScriptAsset[];
 }
 
 const HTML_COMMENT = /<!--[\s\S]*?-->/g;
@@ -281,6 +476,49 @@ const ATTR_PAIR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|
 const LINK_TAG = /<link\b((?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/?>/gi;
 const SCRIPT_TAG = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script>/gi;
 const EXECUTABLE_SCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript']);
+const SAFE_LINK_ATTRS = new Set([
+  'as',
+  'blocking',
+  'crossorigin',
+  'disabled',
+  'fetchpriority',
+  'hreflang',
+  'integrity',
+  'media',
+  'nonce',
+  'referrerpolicy',
+  'title',
+  'type',
+]);
+const SAFE_SCRIPT_ATTRS = new Set([
+  'async',
+  'blocking',
+  'crossorigin',
+  'defer',
+  'fetchpriority',
+  'integrity',
+  'nomodule',
+  'nonce',
+  'referrerpolicy',
+]);
+
+function isSafeAssetUrl(url: string): boolean {
+  const normalized = url.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  return !normalized.startsWith('javascript:') && !normalized.startsWith('vbscript:');
+}
+
+function pickSafeAttributes(
+  attrs: Map<string, string>,
+  allowed: Set<string>,
+): Record<string, string> | undefined {
+  let result: Record<string, string> | undefined;
+  for (const [name, value] of attrs.entries()) {
+    if (!allowed.has(name)) continue;
+    if (!result) result = {};
+    result[name] = value;
+  }
+  return result;
+}
 
 function decodeHtmlAttr(value: string): string {
   return value
@@ -304,7 +542,8 @@ function parseTagAttributes(rawAttrs: string): Map<string, string> {
 
 /**
  * Extract Vite-built client script, stylesheet, modulepreload, and inline script assets
- * from `context.template` for full-document renderers (such as TanStack Router or `renderReactStream`).
+ * from `context.template` for full-document renderers (such as `DocumentHeadAssets` /
+ * `DocumentBodyAssets` or `renderReactStream`).
  */
 export function extractTemplateAssets(template: string): TemplateAssets {
   const cleaned = template.replace(HTML_COMMENT, '');
@@ -312,6 +551,8 @@ export function extractTemplateAssets(template: string): TemplateAssets {
   const stylesheets: string[] = [];
   const modulePreloads: string[] = [];
   const inlineScripts: TemplateInlineScript[] = [];
+  const headAssets: TemplateLinkAsset[] = [];
+  const bodyAssets: TemplateScriptAsset[] = [];
   const seenScripts = new Set<string>();
   const seenStylesheets = new Set<string>();
   const seenPreloads = new Set<string>();
@@ -320,14 +561,17 @@ export function extractTemplateAssets(template: string): TemplateAssets {
   for (let match = LINK_TAG.exec(cleaned); match !== null; match = LINK_TAG.exec(cleaned)) {
     const attrs = parseTagAttributes(match[1] ?? '');
     const href = attrs.get('href')?.trim();
-    if (!href) continue;
+    if (!href || !isSafeAssetUrl(href)) continue;
     const relTokens = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const safeAttrs = pickSafeAttributes(attrs, SAFE_LINK_ATTRS);
     if (relTokens.includes('stylesheet') && !seenStylesheets.has(href)) {
       seenStylesheets.add(href);
       stylesheets.push(href);
+      headAssets.push(safeAttrs ? { rel: 'stylesheet', href, attributes: safeAttrs } : { rel: 'stylesheet', href });
     } else if (relTokens.includes('modulepreload') && !seenPreloads.has(href)) {
       seenPreloads.add(href);
       modulePreloads.push(href);
+      headAssets.push(safeAttrs ? { rel: 'modulepreload', href, attributes: safeAttrs } : { rel: 'modulepreload', href });
     }
   }
 
@@ -337,22 +581,36 @@ export function extractTemplateAssets(template: string): TemplateAssets {
     const rawType = attrs.get('type')?.trim();
     const normalizedType = (rawType ?? '').toLowerCase().split(';', 1)[0]!.trim();
     if (!EXECUTABLE_SCRIPT_TYPES.has(normalizedType)) continue;
+    const safeAttrs = pickSafeAttributes(attrs, SAFE_SCRIPT_ATTRS);
 
     const src = attrs.get('src')?.trim();
     if (src) {
+      if (!isSafeAssetUrl(src)) continue;
       if (!seenScripts.has(src)) {
         seenScripts.add(src);
         scripts.push(src);
+        const entry: TemplateScriptAsset = {
+          src,
+          ...(rawType ? { type: rawType } : {}),
+          ...(safeAttrs ? { attributes: safeAttrs } : {}),
+        };
+        bodyAssets.push(entry);
       }
       continue;
     }
     const content = (match[2] ?? '').trim();
     if (content) {
-      inlineScripts.push(rawType ? { type: rawType, content } : { content });
+      const inlineEntry: TemplateInlineScript = {
+        ...(rawType ? { type: rawType } : {}),
+        content,
+        ...(safeAttrs ? { attributes: safeAttrs } : {}),
+      };
+      inlineScripts.push(inlineEntry);
+      bodyAssets.push(inlineEntry);
     }
   }
 
-  return { scripts, stylesheets, modulePreloads, inlineScripts };
+  return { scripts, stylesheets, modulePreloads, inlineScripts, headAssets, bodyAssets };
 }
 
 export type RequestHandler<Context = unknown> = (request: Request, context: Context) => Response | Promise<Response>;

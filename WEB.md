@@ -22,8 +22,14 @@ export default {
 };
 ```
 
-`renderDocument` safely serializes JSON into `__PB_SSR_DATA__`, preserves literal
+`renderDocument` safely serializes JSON into `__PB_SSR_DATA__` (via `createBootstrapScript`), preserves literal
 replacement tokens in content, and rejects missing/duplicate roots or markers. For
+selective render modes without framework coupling, `pbssr/server` also exports
+`renderHeadOnlyDocument` (head/SEO tags with an empty root and no bootstrap payload),
+`renderShellDocument` (client/offline shell preserving template assets and fallback branding),
+`renderDocumentMode` (`'full' | 'head-only' | 'shell'`), and `createHtmlResponse`
+(for complete `<html>...</html>` strings). Route matching, metadata computation,
+branding, and privacy policies stay in the application. For
 streaming responses, `renderDocumentStream` and `StreamDocumentPage` stream a
 `ReadableStream<Uint8Array>` directly into the split template (and `createRequestHandler`
 handles `StreamDocumentPage` automatically).
@@ -121,4 +127,4 @@ a shared lifecycle, not a full framework router or compiler adapter.
 
 ## Existing framework handlers
 
-Export a native `(request, context) => Response` handler directly. Full-document renderers (such as TanStack Router or `renderReactStream`) can call `extractTemplateAssets(context.template)` from `pbssr/server` to read Vite's hashed `scripts`, `stylesheets`, `modulePreloads`, and dev `inlineScripts` directly out of `context.template`. PBSSR also accepts `createRequestHandler(renderPage)` from `pbssr/server`: it assembles returned page objects using `context.template`, while returning framework-owned Responses unchanged. The outlet follows Vite's conventional `<!--ssr-outlet-->`; it is not a framework router or hydration protocol. Full metaframework bundles still require compatibility proof for their runtime dependencies.
+Export a native `(request, context) => Response` handler directly. Full-document renderers (such as TanStack Router or `renderReactStream`) can call `extractTemplateAssets(context.template)` from `pbssr/server` to read Vite's hashed `scripts`, `stylesheets`, `modulePreloads`, dev `inlineScripts`, and ordered `headAssets` / `bodyAssets` descriptors directly out of `context.template`, then render them with `<DocumentHeadAssets assets={assets} nonce={nonce} />` and `<DocumentBodyAssets assets={assets} nonce={nonce} />` from `pbssr/react` (or `pbssr/react-server`). Do not wrap a full-document Response in `renderDocument` on the same template, or assets would be inserted twice. PBSSR also accepts `createRequestHandler(renderPage)` from `pbssr/server`: it assembles returned page objects using `context.template`, while returning framework-owned Responses unchanged. For dependencies with dead `node:stream` barrel imports that never run under `browser`/`worker` conditions, spread `nodeStreamStubs()` from `pbssr/vite` into `clientStubs` (or alias to `pbssr/node-stream-stub`); any accidental runtime call throws `PBSSR_NODE_STREAM_UNSUPPORTED`, and libraries that truly execute Node streams should alias `node:stream` to upstream `readable-stream` instead. The outlet follows Vite's conventional `<!--ssr-outlet-->`; it is not a framework router or hydration protocol. Full metaframework bundles still require compatibility proof for their runtime dependencies.

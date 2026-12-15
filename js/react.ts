@@ -2,6 +2,18 @@ import { cloneElement, createElement, Fragment, isValidElement, StrictMode, useE
 import { createRoot, hydrateRoot, type Root, type RootOptions } from 'react-dom/client';
 import { mountDocument, type MountDocumentOptions } from './client.js';
 
+export {
+  DocumentBodyAssets,
+  DocumentHeadAssets,
+  type DocumentAssetsProps,
+} from './react-document.js';
+export type {
+  TemplateAssets,
+  TemplateInlineScript,
+  TemplateLinkAsset,
+  TemplateScriptAsset,
+} from './server.js';
+
 export interface MountReactOptions<T> extends Omit<MountDocumentOptions<T, Root>, 'hydrate' | 'render'> {
   reactOptions?: RootOptions;
   /** Runs once after the root commits, including under React StrictMode. */

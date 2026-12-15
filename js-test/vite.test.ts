@@ -6,7 +6,21 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { build, createLogger, createServer, type Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import pbssrDefault, { pbssr } from '../js/vite.js';
+import pbssrDefault, { createNodeStreamStubSource, nodeStreamStubs, pbssr } from '../js/vite.js';
+import nodeStreamStubDefault, {
+  addAbortSignal,
+  compose,
+  destroy,
+  Duplex,
+  finished,
+  NODE_STREAM_UNSUPPORTED_CODE,
+  PassThrough,
+  pipeline,
+  Readable,
+  Stream,
+  Transform,
+  Writable,
+} from '../js/node-stream-stub.js';
 import {
   createBoundaryGuardPlugin,
   createClientStubPlugin,
@@ -109,6 +123,7 @@ describe('createBoundaryGuardPlugin', () => {
       /Goja SSR runtime does not include Node\.js built-in "fs"/,
     );
     expect(() => resolveId('node:buffer', '/app/src/entry-server.ts')).toThrow(/pbssr\/nodejs/);
+    expect(() => resolveId('node:stream', '/app/src/entry-server.ts')).toThrow(/nodeStreamStubs\(\).*readable-stream/);
     expect(resolveId('\0pb-ssr-stub:node:stream', '/app/src/entry-server.ts')).toBeNull();
     expect(resolveId('react', '/app/src/entry-server.ts')).toBeNull();
   });
@@ -859,4 +874,135 @@ export function fetch(req: { url: string }) {
     expect(capFailure).toContain('manifest:');
     expect(capFailure).toContain('node.fs');
   }, 120_000);
+});
+
+describe('consolidated fail-fast node:stream compatibility helpers', () => {
+  it('exports fail-fast classes and functions from pbssr/node-stream-stub with actionable errors', () => {
+    expect(Readable.prototype).toBeInstanceOf(Stream);
+    expect(Writable.prototype).toBeInstanceOf(Stream);
+    expect(Duplex.prototype).toBeInstanceOf(Stream);
+    expect(Transform.prototype).toBeInstanceOf(Duplex);
+    expect(PassThrough.prototype).toBeInstanceOf(Transform);
+    expect(nodeStreamStubDefault.PassThrough).toBe(PassThrough);
+    expect(nodeStreamStubDefault.Readable).toBe(Readable);
+
+    const calls: Array<[string, () => unknown]> = [
+      ['Stream', () => new Stream()],
+      ['Readable', () => new Readable()],
+      ['Readable.from', () => Readable.from([])],
+      ['Readable.fromWeb', () => Readable.fromWeb({} as never)],
+      ['Readable.toWeb', () => Readable.toWeb({} as never)],
+      ['Readable.isDisturbed', () => Readable.isDisturbed({} as never)],
+      ['Readable.isErrored', () => Readable.isErrored({} as never)],
+      ['Readable.isReadable', () => Readable.isReadable({} as never)],
+      ['Writable', () => new Writable()],
+      ['Writable.fromWeb', () => Writable.fromWeb({} as never)],
+      ['Writable.toWeb', () => Writable.toWeb({} as never)],
+      ['Duplex', () => new Duplex()],
+      ['Duplex.from', () => Duplex.from({})],
+      ['Duplex.fromWeb', () => Duplex.fromWeb({} as never)],
+      ['Duplex.toWeb', () => Duplex.toWeb({} as never)],
+      ['Transform', () => new Transform()],
+      ['PassThrough', () => new PassThrough()],
+      ['pipeline', () => pipeline()],
+      ['finished', () => finished()],
+      ['compose', () => compose()],
+      ['addAbortSignal', () => addAbortSignal()],
+      ['destroy', () => destroy()],
+    ];
+
+    for (const [api, fn] of calls) {
+      let caught: (Error & { code?: string }) | undefined;
+      try {
+        fn();
+      } catch (err) {
+        caught = err as Error & { code?: string };
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught?.code).toBe(NODE_STREAM_UNSUPPORTED_CODE);
+      expect(caught?.message).toContain(`"${api}"`);
+      expect(caught?.message).toContain('readable-stream');
+      expect(caught?.message).toContain('Web Streams');
+    }
+  });
+
+  it('builds an SSR bundle with dead node:stream barrel imports via nodeStreamStubs() and fails fast on runtime calls', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/entry-client.ts"></script></body></html>',
+    );
+    fs.writeFileSync(path.join(root, 'src/entry-client.ts'), 'console.log("client");\n');
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      [
+        'import { PassThrough, Readable } from "node:stream";',
+        'import { pipeline } from "stream";',
+        'export default function fetch(request: Request) {',
+        '  const pathname = new URL(request.url).pathname;',
+        '  if (pathname === "/use-passthrough") {',
+        '    new PassThrough();',
+        '  }',
+        '  if (pathname === "/use-fromweb") {',
+        '    Readable.fromWeb(new ReadableStream());',
+        '  }',
+        '  if (pathname === "/use-pipeline") {',
+        '    pipeline();',
+        '  }',
+        '  return new Response("web-only-ok:" + typeof PassThrough + ":" + typeof Readable.fromWeb);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+
+    const stubs = nodeStreamStubs({ reason: 'Use the Web renderer "renderToReadableStream".' });
+    expect(Object.keys(stubs).sort()).toEqual(['node:stream', 'stream']);
+    expect(createNodeStreamStubSource({ reason: 'line"\nquote' })).toContain('PBSSR_NODE_STREAM_UNSUPPORTED');
+
+    await build({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      plugins: [pbssr({ enableInTest: true, clientStubs: { ...stubs } })],
+    });
+
+    const bundleSource = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const sandbox: Record<string, unknown> = {
+      URL,
+      Request,
+      Response,
+      ReadableStream,
+      Error,
+      Symbol,
+      console,
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bundleSource, sandbox);
+    const rawGlobal = sandbox.__PB_SSR__ as
+      | ((req: Request) => Response)
+      | { default: (req: Request) => Response };
+    const entry = typeof rawGlobal === 'function' ? rawGlobal : rawGlobal.default;
+
+    const okRes = entry(new Request('https://example.test/ok'));
+    expect(await okRes.text()).toBe('web-only-ok:function:function');
+
+    for (const [route, expectedApi] of [
+      ['/use-passthrough', 'PassThrough'],
+      ['/use-fromweb', 'Readable.fromWeb'],
+      ['/use-pipeline', 'pipeline'],
+    ] as const) {
+      let caught: (Error & { code?: string }) | undefined;
+      try {
+        entry(new Request(`https://example.test${route}`));
+      } catch (err) {
+        caught = err as Error & { code?: string };
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught?.code).toBe(NODE_STREAM_UNSUPPORTED_CODE);
+      expect(caught?.message).toContain(`"${expectedApi}"`);
+      expect(caught?.message).toContain('Use the Web renderer "renderToReadableStream".');
+      expect(caught?.message).toContain('readable-stream');
+    }
+  }, 60_000);
 });

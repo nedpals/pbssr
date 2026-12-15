@@ -5,6 +5,18 @@ import ReactDOMServer, {
 import type { ReactNode } from 'react';
 import { extractHoistedHeadTags, type DocumentPage, type StreamDocumentPage } from './server.js';
 
+export {
+  DocumentBodyAssets,
+  DocumentHeadAssets,
+  type DocumentAssetsProps,
+} from './react-document.js';
+export type {
+  TemplateAssets,
+  TemplateInlineScript,
+  TemplateLinkAsset,
+  TemplateScriptAsset,
+} from './server.js';
+
 export interface RenderReactStreamOptions extends RenderToReadableStreamOptions {
   status?: number;
   headers?: HeadersInit;

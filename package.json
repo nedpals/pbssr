@@ -52,6 +52,10 @@
     "./email": {
       "types": "./dist/email.d.ts",
       "import": "./dist/email.js"
+    },
+    "./node-stream-stub": {
+      "types": "./dist/node-stream-stub.d.ts",
+      "import": "./dist/node-stream-stub.js"
     }
   },
   "scripts": {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr"
+	pbssrruntime "github.com/nedpals/playground/pbssr/runtime"
 )
 
 var requiredBundles = []string{
@@ -30,6 +32,7 @@ var requiredBundles = []string{
 	"dist/react-prod.cjs",
 	"dist/preact-app.cjs",
 	"dist/web-platform.cjs",
+	"dist/react-document-modes.cjs",
 }
 
 func ensureBuilt(tb testing.TB) {
@@ -1013,6 +1016,181 @@ func TestVueSSRInPooledVM(t *testing.T) {
 	if renderer.Stats().VMCreations != 1 {
 		t.Fatalf("pooled VM was not reused: %+v", renderer.Stats())
 	}
+}
+
+func TestReactDocumentAssetsAndRenderModes(t *testing.T) {
+	ensureBuilt(t)
+
+	r := pbssr.New(pbssr.Config{
+		BundlePath: "dist/react-document-modes.cjs",
+	})
+	defer r.Close()
+
+	prodTemplate := `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--pbssr-head--><title>Brand Shell Fallback</title><meta name="robots" content="noindex"><!--/pbssr-head-->
+    <script type="module" crossorigin src="/assets/index-ABC123.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-DEF456.js" />
+    <link rel="stylesheet" crossorigin integrity="sha384-css" media="screen" href="/assets/index-GHI789.css" />
+  </head>
+  <body>
+    <div id="root"><!--ssr-outlet--></div>
+  </body>
+</html>`
+
+	devTemplate := `<!doctype html>
+<html lang="en">
+  <head>
+    <script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window);</script>
+    <script type="module" src="/@vite/client"></script>
+    <link rel="stylesheet" href="/src/index.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>`
+
+	t.Run("full-document prod assets and CSP nonce in Goja", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/doc-prod", nil)
+		resp, err := r.Fetch(req, pbssr.FetchOptions{
+			Context: map[string]any{"template": prodTemplate, "nonce": "goja-nonce-42"},
+		})
+		if err != nil {
+			t.Fatalf("Fetch(/doc-prod) failed: %v", err)
+		}
+		body := string(readBody(t, resp))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", resp.StatusCode, body)
+		}
+		if !strings.HasPrefix(body, "<!doctype html>") {
+			t.Fatalf("expected doctype prefix, got:\n%s", body)
+		}
+		if resp.Header.Get("X-Doc-Kind") != "doc-prod" {
+			t.Fatalf("expected X-Doc-Kind=doc-prod, got %q", resp.Header.Get("X-Doc-Kind"))
+		}
+		for _, want := range []string{
+			`<title>Prod Document</title>`,
+			`rel="stylesheet"`,
+			`href="/assets/index-GHI789.css"`,
+			`integrity="sha384-css"`,
+			`media="screen"`,
+			`rel="modulepreload"`,
+			`href="/assets/vendor-DEF456.js"`,
+			`src="/assets/index-ABC123.js"`,
+			`nonce="goja-nonce-42"`,
+			`data-stub-type="function"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("expected %q in prod output, got:\n%s", want, body)
+			}
+		}
+		if strings.Count(body, `/assets/index-ABC123.js`) != 1 {
+			t.Fatalf("expected single script insertion, got:\n%s", body)
+		}
+		if strings.Count(body, `/assets/index-GHI789.css`) != 1 {
+			t.Fatalf("expected single stylesheet insertion, got:\n%s", body)
+		}
+	})
+
+	t.Run("full-document Vite dev inline refresh script ordering in Goja", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/doc-dev", nil)
+		resp, err := r.Fetch(req, pbssr.FetchOptions{
+			Context: map[string]any{"template": devTemplate, "nonce": "dev-nonce"},
+		})
+		if err != nil {
+			t.Fatalf("Fetch(/doc-dev) failed: %v", err)
+		}
+		body := string(readBody(t, resp))
+		refreshIdx := strings.Index(body, "RefreshRuntime.injectIntoGlobalHook")
+		viteClientIdx := strings.Index(body, `src="/@vite/client"`)
+		mainIdx := strings.Index(body, `src="/src/main.tsx"`)
+		if refreshIdx < 0 || viteClientIdx < 0 || mainIdx < 0 {
+			t.Fatalf("missing dev scripts in output:\n%s", body)
+		}
+		if !(refreshIdx < viteClientIdx && viteClientIdx < mainIdx) {
+			t.Fatalf("dev script order broken (refresh=%d, viteClient=%d, main=%d):\n%s", refreshIdx, viteClientIdx, mainIdx, body)
+		}
+		if !strings.Contains(body, `nonce="dev-nonce"`) {
+			t.Fatalf("expected nonce on dev assets:\n%s", body)
+		}
+	})
+
+	t.Run("renderDocumentMode full, head-only, and shell in Goja", func(t *testing.T) {
+		fullResp, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://127.0.0.1/mode/full", nil), pbssr.FetchOptions{
+			Context: map[string]any{"template": prodTemplate},
+		})
+		if err != nil {
+			t.Fatalf("Fetch(/mode/full) failed: %v", err)
+		}
+		fullBody := string(readBody(t, fullResp))
+		if fullResp.StatusCode != http.StatusOK || fullResp.Header.Get("X-Render-Mode") != "full" {
+			t.Fatalf("unexpected full response: status=%d header=%q", fullResp.StatusCode, fullResp.Header.Get("X-Render-Mode"))
+		}
+		if !strings.Contains(fullBody, `<title>Full Mode</title>`) || !strings.Contains(fullBody, `<main>Full Goja Body</main>`) {
+			t.Fatalf("unexpected full HTML:\n%s", fullBody)
+		}
+		if strings.Contains(fullBody, `</script><img`) || !strings.Contains(fullBody, `\u003c/script\u003e`) {
+			t.Fatalf("expected escaped bootstrap JSON in full mode:\n%s", fullBody)
+		}
+
+		headResp, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://127.0.0.1/mode/head-only?missing=1", nil), pbssr.FetchOptions{
+			Context: map[string]any{"template": prodTemplate},
+		})
+		if err != nil {
+			t.Fatalf("Fetch(/mode/head-only) failed: %v", err)
+		}
+		headBody := string(readBody(t, headResp))
+		if headResp.StatusCode != http.StatusNotFound || headResp.Header.Get("X-Robots-Tag") != "noindex, nofollow" {
+			t.Fatalf("unexpected head-only status/headers: %d %v", headResp.StatusCode, headResp.Header)
+		}
+		if !strings.Contains(headBody, `<title>Private Invite</title>`) || !strings.Contains(headBody, `<div id="root"></div>`) {
+			t.Fatalf("unexpected head-only HTML:\n%s", headBody)
+		}
+		for _, forbidden := range []string{"LEAKED_BODY", "LEAKED_SECRET", "__PB_SSR_DATA__", "Brand Shell Fallback"} {
+			if strings.Contains(headBody, forbidden) {
+				t.Fatalf("head-only output leaked %q:\n%s", forbidden, headBody)
+			}
+		}
+
+		shellResp, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://127.0.0.1/mode/shell", nil), pbssr.FetchOptions{
+			Context: map[string]any{"template": prodTemplate},
+		})
+		if err != nil {
+			t.Fatalf("Fetch(/mode/shell) failed: %v", err)
+		}
+		shellBody := string(readBody(t, shellResp))
+		if shellResp.StatusCode != http.StatusOK || shellResp.Header.Get("X-Render-Mode") != "shell" {
+			t.Fatalf("unexpected shell status/headers: %d %v", shellResp.StatusCode, shellResp.Header)
+		}
+		if !strings.Contains(shellBody, `<title>Brand Shell Fallback</title>`) || !strings.Contains(shellBody, `<div id="root"></div>`) {
+			t.Fatalf("unexpected shell HTML:\n%s", shellBody)
+		}
+		if strings.Contains(shellBody, "<!--ssr-outlet-->") || strings.Contains(shellBody, "__PB_SSR_DATA__") {
+			t.Fatalf("shell HTML contained outlet or bootstrap:\n%s", shellBody)
+		}
+	})
+
+	t.Run("fail-fast node:stream stub throws actionable error in Goja", func(t *testing.T) {
+		for _, route := range []string{"/stream-fail", "/stream-static-fail"} {
+			resp, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+route, nil), pbssr.FetchOptions{})
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if err == nil {
+				t.Fatalf("expected fail-fast error on %s, got nil", route)
+			}
+			var jsErr *pbssrruntime.JSError
+			if !errors.As(err, &jsErr) || jsErr.Code != "PBSSR_NODE_STREAM_UNSUPPORTED" {
+				t.Fatalf("expected JSError with PBSSR_NODE_STREAM_UNSUPPORTED on %s, got: %v", route, err)
+			}
+			if !strings.Contains(jsErr.Message, "readable-stream") {
+				t.Fatalf("expected actionable readable-stream guidance on %s, got: %s", route, jsErr.Message)
+			}
+		}
+	})
 }
 
 // allowFixtureRoutes grants only the methods and paths exercised by a test bundle.

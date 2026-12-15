@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement, StrictMode, Suspense, use, useEffect, useId, useState } from 'react';
 import { renderToString } from 'react-dom/server';
-import type { Root } from 'react-dom/client';
+import { hydrateRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountReact } from '../js/react.js';
-import { createRequestHandler, renderDocument } from '../js/server.js';
+import { DocumentBodyAssets, DocumentHeadAssets, mountReact } from '../js/react.js';
+import {
+  DocumentBodyAssets as ServerDocumentBodyAssets,
+  DocumentHeadAssets as ServerDocumentHeadAssets,
+} from '../js/react-server.js';
+import { createRequestHandler, extractTemplateAssets, renderDocument, type TemplateAssets } from '../js/server.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let mounted: Root | undefined;
@@ -360,5 +364,199 @@ describe('mountReact factory input', () => {
     });
 
     expect(onRecoverableError).toHaveBeenCalled();
+  });
+});
+
+describe('DocumentHeadAssets and DocumentBodyAssets', () => {
+  it('re-exports identical components from pbssr/react and pbssr/react-server', () => {
+    expect(ServerDocumentHeadAssets).toBe(DocumentHeadAssets);
+    expect(ServerDocumentBodyAssets).toBe(DocumentBodyAssets);
+  });
+
+  it('preserves tag order, attributes, inline Vite dev scripts, and CSP nonces without duplicating assets', () => {
+    const devTemplate = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/assets/base.css" media="screen" crossorigin="anonymous" integrity="sha384-base" />
+    <link rel="modulepreload" href="/assets/vendor.js" crossorigin />
+    <link rel="modulepreload" href="/assets/shared.js" />
+    <link rel="stylesheet" href="/assets/theme.css" />
+    <script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window);</script>
+    <script type="module" src="/@vite/client"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script defer src="/legacy.js" nomodule></script>
+    <script type="module" src="/src/main.tsx" crossorigin></script>
+  </body>
+</html>`;
+
+    const assets = extractTemplateAssets(devTemplate);
+    // Extracted metadata preserves exact interleaved template order before React's modulepreload hoisting.
+    expect(assets.headAssets?.map((a) => [a.rel, a.href])).toEqual([
+      ['stylesheet', '/assets/base.css'],
+      ['modulepreload', '/assets/vendor.js'],
+      ['modulepreload', '/assets/shared.js'],
+      ['stylesheet', '/assets/theme.css'],
+    ]);
+
+    const html = renderToString(
+      createElement(
+        'html',
+        { lang: 'en' },
+        createElement(
+          'head',
+          null,
+          createElement('title', null, 'My App'),
+          createElement(DocumentHeadAssets, { assets, nonce: 'req-nonce-123' }),
+        ),
+        createElement(
+          'body',
+          null,
+          createElement('div', { id: 'root' }, createElement('main', null, 'hello')),
+          createElement(DocumentBodyAssets, { assets, nonce: 'req-nonce-123' }),
+        ),
+      ),
+    );
+
+    const parsed = new DOMParser().parseFromString(`<!doctype html>${html}`, 'text/html');
+    const headLinks = Array.from(parsed.head.querySelectorAll('link'));
+    const stylesheets = headLinks.filter((el) => el.getAttribute('rel') === 'stylesheet');
+    const preloads = headLinks.filter((el) => el.getAttribute('rel') === 'modulepreload');
+    expect(stylesheets.map((el) => el.getAttribute('href'))).toEqual([
+      '/assets/base.css',
+      '/assets/theme.css',
+    ]);
+    expect(preloads.map((el) => el.getAttribute('href'))).toEqual([
+      '/assets/vendor.js',
+      '/assets/shared.js',
+    ]);
+    expect(stylesheets[0]?.getAttribute('media')).toBe('screen');
+    expect(stylesheets[0]?.getAttribute('crossorigin')).toBe('anonymous');
+    expect(stylesheets[0]?.getAttribute('integrity')).toBe('sha384-base');
+    expect(preloads[0]?.getAttribute('crossorigin')).toBe('');
+    for (const link of headLinks) {
+      expect(link.getAttribute('nonce')).toBe('req-nonce-123');
+    }
+    // No script tags leaked into head.
+    expect(parsed.head.querySelectorAll('script')).toHaveLength(0);
+
+    const bodyScripts = Array.from(parsed.body.querySelectorAll('script'));
+    expect(bodyScripts).toHaveLength(4);
+    expect(bodyScripts[0]?.getAttribute('type')).toBe('module');
+    expect(bodyScripts[0]?.textContent).toContain('RefreshRuntime.injectIntoGlobalHook');
+    expect(bodyScripts[1]?.getAttribute('src')).toBe('/@vite/client');
+    expect(bodyScripts[1]?.getAttribute('type')).toBe('module');
+    expect(bodyScripts[2]?.getAttribute('src')).toBe('/legacy.js');
+    expect(bodyScripts[2]?.hasAttribute('defer')).toBe(true);
+    expect(bodyScripts[2]?.hasAttribute('nomodule')).toBe(true);
+    expect(bodyScripts[2]?.getAttribute('type')).toBeNull();
+    expect(bodyScripts[3]?.getAttribute('src')).toBe('/src/main.tsx');
+    expect(bodyScripts[3]?.getAttribute('crossorigin')).toBe('');
+    for (const script of bodyScripts) {
+      expect(script.getAttribute('nonce')).toBe('req-nonce-123');
+    }
+    // No link tags duplicated in body.
+    expect(parsed.body.querySelectorAll('link')).toHaveLength(0);
+  });
+
+  it('handles empty, null, undefined, and legacy hand-crafted TemplateAssets cleanly', () => {
+    expect(renderToString(createElement(DocumentHeadAssets, { assets: undefined }))).toBe('');
+    expect(renderToString(createElement(DocumentHeadAssets, { assets: null }))).toBe('');
+    expect(renderToString(createElement(DocumentBodyAssets, { assets: undefined }))).toBe('');
+    expect(renderToString(createElement(DocumentBodyAssets, { assets: null }))).toBe('');
+
+    const manualAssets: TemplateAssets = {
+      stylesheets: ['/a.css', '/a.css'],
+      modulePreloads: ['/chunk.js'],
+      inlineScripts: [{ type: 'module', content: 'console.log("init")' }],
+      scripts: ['/entry.js', '/entry.js'],
+    };
+    const headHtml = renderToString(createElement(DocumentHeadAssets, { assets: manualAssets }));
+    expect(headHtml.match(/\/a\.css/g)).toHaveLength(1);
+    expect(headHtml).toContain('rel="modulepreload"');
+    expect(headHtml).not.toContain('nonce=');
+
+    const bodyHtml = renderToString(createElement(DocumentBodyAssets, { assets: manualAssets }));
+    expect(bodyHtml.match(/\/entry\.js/g)).toHaveLength(1);
+    expect(bodyHtml).toContain('type="module"');
+    expect(bodyHtml.indexOf('console.log("init")')).toBeLessThan(bodyHtml.indexOf('/entry.js'));
+  });
+
+  it('blocks hostile URLs and unsafe event-handler attributes even on manual TemplateAssets', () => {
+    const hostileAssets: TemplateAssets = {
+      scripts: [],
+      stylesheets: [],
+      modulePreloads: [],
+      inlineScripts: [],
+      headAssets: [
+        {
+          rel: 'stylesheet',
+          href: '/safe.css?q="><script>alert(1)</script>',
+          attributes: {
+            media: 'screen',
+            onload: 'alert(1)',
+            onerror: 'alert(2)',
+            dangerouslySetInnerHTML: 'hack',
+          },
+        },
+        { rel: 'stylesheet', href: 'javascript:alert(1)' },
+        { rel: 'modulepreload', href: 'vbscript:msgbox(1)' },
+      ],
+      bodyAssets: [
+        { src: 'javascript:alert(3)', type: 'module' },
+        {
+          src: '/app.js',
+          type: 'module',
+          attributes: {
+            integrity: 'sha384-ok',
+            onload: 'alert(4)',
+          },
+        },
+      ],
+    };
+
+    const headHtml = renderToString(createElement(DocumentHeadAssets, { assets: hostileAssets, nonce: 'n"1><x>' }));
+    expect(headHtml).not.toContain('javascript:');
+    expect(headHtml).not.toContain('vbscript:');
+    expect(headHtml).not.toContain('onload');
+    expect(headHtml).not.toContain('onerror');
+    expect(headHtml).not.toContain('<script>');
+    expect(headHtml).toContain('media="screen"');
+    expect(headHtml).toContain('nonce="n&quot;1&gt;&lt;x&gt;"');
+
+    const bodyHtml = renderToString(createElement(DocumentBodyAssets, { assets: hostileAssets }));
+    expect(bodyHtml).not.toContain('javascript:');
+    expect(bodyHtml).not.toContain('onload');
+    expect(bodyHtml).toContain('integrity="sha384-ok"');
+  });
+
+  it('hydrates full-document assets cleanly without recoverable errors or duplicate tags', async () => {
+    const assets = extractTemplateAssets(
+      '<html><head><link rel="stylesheet" href="/app.css" crossorigin /><link rel="modulepreload" href="/v.js" crossorigin /></head><body><div id="root"></div><script type="module" src="/app.js" crossorigin></script></body></html>',
+    );
+    function FullDoc() {
+      return createElement(
+        'div',
+        { id: 'doc-sim' },
+        createElement('header', null, createElement(DocumentHeadAssets, { assets })),
+        createElement('main', null, 'content'),
+        createElement('footer', null, createElement(DocumentBodyAssets, { assets })),
+      );
+    }
+
+    const ssrHtml = renderToString(createElement(FullDoc));
+    document.body.innerHTML = `<div id="host">${ssrHtml}</div>`;
+    const errors = vi.fn();
+    const host = document.getElementById('host')!;
+    await act(async () => {
+      mounted = hydrateRoot(host, createElement(FullDoc), { onRecoverableError: errors });
+    });
+
+    expect(errors).not.toHaveBeenCalled();
+    expect(host.querySelectorAll('link[rel="stylesheet"]')).toHaveLength(1);
+    expect(host.querySelectorAll('link[rel="modulepreload"]')).toHaveLength(1);
+    expect(host.querySelectorAll('script[src="/app.js"]')).toHaveLength(1);
   });
 });

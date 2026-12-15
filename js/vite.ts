@@ -927,4 +927,85 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
   return enforceClientBoundaries ? [createBoundaryGuardPlugin('client'), mainPlugin] : [mainPlugin];
 }
 
+export interface NodeStreamStubOptions {
+  /**
+   * Optional application-specific context appended to the fail-fast runtime error
+   * message (for example, explaining which Web renderer should be used instead).
+   */
+  reason?: string;
+}
+
+/**
+ * Generate ESM source for a fail-fast `node:stream` compatibility stub suitable
+ * for `pbssr({ clientStubs })`.
+ *
+ * Use only for dead `node:stream` barrel imports that are never called at
+ * runtime. Every constructor, static method, and helper function throws an
+ * explicit error with `code = "PBSSR_NODE_STREAM_UNSUPPORTED"`. If Node streams
+ * are actually executed at runtime, alias `node:stream` to upstream
+ * `readable-stream` (plus its `buffer` and `events` dependencies) instead.
+ */
+export function createNodeStreamStubSource(options: NodeStreamStubOptions = {}): string {
+  const extraReason = options.reason?.trim() ? ` ${options.reason.trim()}` : '';
+  const suffix = JSON.stringify(
+    ' from "node:stream" is unavailable in the Goja SSR runtime. ' +
+      'Use Web Streams (ReadableStream/TransformStream) or a Web-standard renderer; ' +
+      'if runtime Node stream execution is required, alias "node:stream" to upstream "readable-stream" instead of this fail-fast stub.' +
+      extraReason,
+  );
+  return [
+    'export const NODE_STREAM_UNSUPPORTED_CODE = "PBSSR_NODE_STREAM_UNSUPPORTED";',
+    `const SUFFIX = ${suffix};`,
+    'function unsupported(api) {',
+    '  const err = new Error("pbssr: \\"" + api + "\\"" + SUFFIX);',
+    '  err.code = NODE_STREAM_UNSUPPORTED_CODE;',
+    '  throw err;',
+    '}',
+    'const INTERNAL_CTOR = Symbol("pbssr.nodeStreamStub");',
+    'export class Stream { constructor(token) { if (token === INTERNAL_CTOR) return; unsupported("Stream"); } }',
+    'export class Readable extends Stream {',
+    '  constructor() { super(INTERNAL_CTOR); unsupported("Readable"); }',
+    '  static from() { unsupported("Readable.from"); }',
+    '  static fromWeb() { unsupported("Readable.fromWeb"); }',
+    '  static toWeb() { unsupported("Readable.toWeb"); }',
+    '  static isDisturbed() { unsupported("Readable.isDisturbed"); }',
+    '  static isErrored() { unsupported("Readable.isErrored"); }',
+    '  static isReadable() { unsupported("Readable.isReadable"); }',
+    '}',
+    'export class Writable extends Stream {',
+    '  constructor() { super(INTERNAL_CTOR); unsupported("Writable"); }',
+    '  static fromWeb() { unsupported("Writable.fromWeb"); }',
+    '  static toWeb() { unsupported("Writable.toWeb"); }',
+    '}',
+    'export class Duplex extends Stream {',
+    '  constructor(token) { super(INTERNAL_CTOR); if (token === INTERNAL_CTOR) return; unsupported("Duplex"); }',
+    '  static from() { unsupported("Duplex.from"); }',
+    '  static fromWeb() { unsupported("Duplex.fromWeb"); }',
+    '  static toWeb() { unsupported("Duplex.toWeb"); }',
+    '}',
+    'export class Transform extends Duplex { constructor(token) { super(INTERNAL_CTOR); if (token === INTERNAL_CTOR) return; unsupported("Transform"); } }',
+    'export class PassThrough extends Transform { constructor() { super(INTERNAL_CTOR); unsupported("PassThrough"); } }',
+    'export function pipeline() { unsupported("pipeline"); }',
+    'export function finished() { unsupported("finished"); }',
+    'export function compose() { unsupported("compose"); }',
+    'export function addAbortSignal() { unsupported("addAbortSignal"); }',
+    'export function destroy() { unsupported("destroy"); }',
+    'export default { NODE_STREAM_UNSUPPORTED_CODE, Stream, Readable, Writable, Duplex, Transform, PassThrough, pipeline, finished, compose, addAbortSignal, destroy };',
+  ].join('\n');
+}
+
+/**
+ * Return a `clientStubs` map (`'node:stream'` and `'stream'`) wired to the
+ * consolidated fail-fast `node:stream` compatibility stub.
+ *
+ * Spread into `pbssr({ clientStubs: { ...nodeStreamStubs() } })`.
+ */
+export function nodeStreamStubs(options: NodeStreamStubOptions = {}): Record<string, string> {
+  const source = createNodeStreamStubSource(options);
+  return {
+    'node:stream': source,
+    stream: source,
+  };
+}
+
 export default pbssr;

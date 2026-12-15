@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createBootstrapScript,
+  createHtmlResponse,
   createRequestHandler,
   extractHoistedHeadTags,
   extractTemplateAssets,
   renderDocument,
+  renderDocumentMode,
   renderDocumentStream,
+  renderHeadOnlyDocument,
+  renderShellDocument,
   serializeBootstrap,
 } from '../js/server.js';
 import { mountDocument } from '../js/client.js';
@@ -347,6 +352,13 @@ describe('extractTemplateAssets', () => {
       stylesheets: ['/assets/index-GHI789.css'],
       modulePreloads: ['/assets/vendor-DEF456.js'],
       inlineScripts: [],
+      headAssets: [
+        { rel: 'modulepreload', href: '/assets/vendor-DEF456.js', attributes: { crossorigin: '' } },
+        { rel: 'stylesheet', href: '/assets/index-GHI789.css', attributes: { crossorigin: '' } },
+      ],
+      bodyAssets: [
+        { src: '/assets/index-ABC123.js', type: 'module', attributes: { crossorigin: '' } },
+      ],
     });
   });
 
@@ -375,6 +387,213 @@ describe('extractTemplateAssets', () => {
           content: 'import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window);',
         },
       ],
+      headAssets: [
+        { rel: 'stylesheet', href: '/styles.css?v=1&lang=en' },
+      ],
+      bodyAssets: [
+        {
+          type: 'module',
+          content: 'import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window);',
+        },
+        { src: '/@vite/client', type: 'module' },
+        { src: '/src/main.tsx', type: 'module' },
+      ],
     });
+  });
+
+  it('preserves interleaved order and safe attributes while stripping unsafe attributes and URLs', () => {
+    const template = `<!doctype html>
+<html>
+  <head>
+    <link rel="stylesheet" href="/a.css" media="screen" integrity="sha384-aaa" crossorigin="anonymous" onload="alert(1)" />
+    <link rel="modulepreload" href="/chunk.js" fetchpriority="high" referrerpolicy="no-referrer" onerror="evil()" />
+    <link rel="stylesheet" href="/b.css" />
+    <link rel="stylesheet" href="javascript:alert(1)" />
+    <link rel="modulepreload" href="  JaVaScRiPt:alert(2)" />
+    <script defer src="/legacy.js" integrity="sha384-bbb" nomodule onclick="hack()"></script>
+    <script type="module" nonce="tmpl-nonce">window.__DEV__ = true;</script>
+    <script src="vbscript:msgbox(1)"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/entry.js" async></script>
+  </body>
+</html>`;
+
+    const assets = extractTemplateAssets(template);
+    expect(assets.headAssets).toEqual([
+      {
+        rel: 'stylesheet',
+        href: '/a.css',
+        attributes: { media: 'screen', integrity: 'sha384-aaa', crossorigin: 'anonymous' },
+      },
+      {
+        rel: 'modulepreload',
+        href: '/chunk.js',
+        attributes: { fetchpriority: 'high', referrerpolicy: 'no-referrer' },
+      },
+      { rel: 'stylesheet', href: '/b.css' },
+    ]);
+    expect(assets.bodyAssets).toEqual([
+      {
+        src: '/legacy.js',
+        attributes: { defer: '', integrity: 'sha384-bbb', nomodule: '' },
+      },
+      {
+        type: 'module',
+        content: 'window.__DEV__ = true;',
+        attributes: { nonce: 'tmpl-nonce' },
+      },
+      {
+        src: '/entry.js',
+        type: 'module',
+        attributes: { async: '' },
+      },
+    ]);
+  });
+});
+
+describe('createBootstrapScript and createHtmlResponse', () => {
+  it('builds XSS-safe bootstrap scripts with escaped id and optional nonce', () => {
+    const tag = createBootstrapScript(
+      { bad: '</script><img src=x onerror=alert(1)>' },
+      { id: 'data"onmouseover="x\r', nonce: 'n"1><script>' },
+    );
+    expect(tag).toContain('id="data&quot;onmouseover=&quot;x&#13;"');
+    expect(tag).toContain('nonce="n&quot;1&gt;&lt;script&gt;"');
+    expect(tag).not.toContain('</script><img');
+    expect(tag).toContain('\\u003c/script\\u003e');
+
+    const shorthand = createBootstrapScript({ ok: true }, '__CUSTOM__');
+    expect(shorthand).toBe('<script id="__CUSTOM__" type="application/json">{"ok":true}</script>');
+  });
+
+  it('wraps complete HTML documents with doctype and default content-type while preserving status/headers', async () => {
+    const res = createHtmlResponse('<html lang="en"><head><title>App</title></head><body></body></html>', {
+      status: 404,
+      headers: { 'x-mode': 'head-only' },
+    });
+    expect(res.status).toBe(404);
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('x-mode')).toBe('head-only');
+    expect(await res.text()).toBe('<!doctype html><html lang="en"><head><title>App</title></head><body></body></html>');
+
+    const alreadyDoctype = createHtmlResponse('<!DOCTYPE html><html></html>', {
+      headers: { 'content-type': 'text/html; charset=iso-8859-1' },
+    });
+    expect(alreadyDoctype.headers.get('content-type')).toBe('text/html; charset=iso-8859-1');
+    expect(await alreadyDoctype.text()).toBe('<!DOCTYPE html><html></html>');
+
+    const noDoctype = createHtmlResponse('<html></html>', { doctype: false });
+    expect(await noDoctype.text()).toBe('<html></html>');
+  });
+});
+
+describe('render modes (full, head-only, shell)', () => {
+  const baseTemplate = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--pbssr-head--><title>Brand Fallback</title><meta name="robots" content="noindex"><!--/pbssr-head-->
+    <link rel="stylesheet" href="/assets/app.css" crossorigin />
+  </head>
+  <body>
+    <div id="root"><!--ssr-outlet--></div>
+    <script type="module" src="/assets/app.js" crossorigin></script>
+  </body>
+</html>`;
+
+  it('renders full mode with body markup, route head, and serialized bootstrap', async () => {
+    const res = renderDocumentMode(baseTemplate, {
+      mode: 'full',
+      html: '<main>Full page</main>',
+      headHtml: '<title>Article $&amp;</title>',
+      bootstrap: { secretSafe: 'public-only', xss: '</script>' },
+      status: 200,
+      headers: { 'x-render-mode': 'full' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('x-render-mode')).toBe('full');
+    const html = await res.text();
+    expect(html).toContain('<title>Article $&amp;</title>');
+    expect(html).not.toContain('Brand Fallback');
+    expect(html).toContain('<div id="root"><main>Full page</main></div>');
+    expect(html).toContain('id="__PB_SSR_DATA__"');
+    expect(html).toContain('\\u003c/script\\u003e');
+  });
+
+  it('renders head-only mode with SEO metadata, empty root, and never emits body or bootstrap payloads', async () => {
+    const res = renderHeadOnlyDocument(
+      baseTemplate,
+      {
+        headHtml: '<title>Invite Link $&</title><meta property="og:title" content="Join">',
+        status: 200,
+        headers: { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'private, no-store' },
+        // Simulate an untyped caller attempting to pass body/private bootstrap.
+        ...({ html: '<main>PRIVATE_BODY</main>', bootstrap: { token: 'TOP_SECRET_TOKEN' } } as object),
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    const html = await res.text();
+    expect(html).toContain('<title>Invite Link $&</title><meta property="og:title" content="Join">');
+    expect(html).not.toContain('Brand Fallback');
+    expect(html).toContain('<div id="root"></div>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/app.css" crossorigin />');
+    expect(html).toContain('<script type="module" src="/assets/app.js" crossorigin></script>');
+    expect(html).not.toContain('PRIVATE_BODY');
+    expect(html).not.toContain('TOP_SECRET_TOKEN');
+    expect(html).not.toContain('__PB_SSR_DATA__');
+  });
+
+  it('renders shell mode preserving fallback branding, assets, status, and headers without bootstrap', async () => {
+    const res = renderShellDocument(baseTemplate, {
+      status: 200,
+      headers: { 'cache-control': 'no-store', 'x-shell': 'offline' },
+      ...({ html: '<p>SHOULD_NOT_APPEAR</p>', bootstrap: { private: true } } as object),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('x-shell')).toBe('offline');
+    const html = await res.text();
+    expect(html).toContain('<title>Brand Fallback</title>');
+    expect(html).toContain('<div id="root"></div>');
+    expect(html).not.toContain('<!--ssr-outlet-->');
+    expect(html).toContain('/assets/app.css');
+    expect(html).toContain('/assets/app.js');
+    expect(html).not.toContain('SHOULD_NOT_APPEAR');
+    expect(html).not.toContain('__PB_SSR_DATA__');
+  });
+
+  it('dispatches head-only and shell through renderDocumentMode and rejects invalid modes', async () => {
+    const headOnlyRes = renderDocumentMode(baseTemplate, {
+      mode: 'head-only',
+      headHtml: '<title>Head Only</title>',
+      status: 404,
+      headers: { 'x-mode': 'head' },
+    });
+    expect(headOnlyRes.status).toBe(404);
+    expect(headOnlyRes.headers.get('x-mode')).toBe('head');
+    const headOnlyHtml = await headOnlyRes.text();
+    expect(headOnlyHtml).toContain('<title>Head Only</title>');
+    expect(headOnlyHtml).toContain('<div id="root"></div>');
+    expect(headOnlyHtml).not.toContain('__PB_SSR_DATA__');
+
+    const shellRes = renderDocumentMode(baseTemplate, {
+      mode: 'shell',
+      status: 503,
+      headers: { 'retry-after': '10' },
+    });
+    expect(shellRes.status).toBe(503);
+    expect(shellRes.headers.get('retry-after')).toBe('10');
+    const shellHtml = await shellRes.text();
+    expect(shellHtml).toContain('<title>Brand Fallback</title>');
+    expect(shellHtml).toContain('<div id="root"></div>');
+
+    expect(() => renderDocumentMode(baseTemplate, { mode: 'invalid' as never })).toThrow(/unsupported render mode/);
+    expect(() => renderShellDocument('')).toThrow(/non-empty string/);
   });
 });

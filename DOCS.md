@@ -834,13 +834,13 @@ options.
 
 ## JavaScript and Vite integration
 
-One npm package (`pbssr`) exposes five isolated subpaths. React and Vite are optional peer dependencies loaded only through their subpaths.
+One npm package (`pbssr`) exposes isolated subpaths (`pbssr/server`, `pbssr/client`, `pbssr/react`, `pbssr/react-server`, `pbssr/vite`, `pbssr/email`, and `pbssr/node-stream-stub`). React, React Email, and Vite are optional peer dependencies loaded only through their subpaths.
 
 ### `pbssr/vite`
 
 ```ts
 import { defineConfig } from 'vite';
-import { pbssr } from 'pbssr/vite';
+import { nodeStreamStubs, pbssr } from 'pbssr/vite';
 
 export default defineConfig({
   plugins: [
@@ -848,6 +848,7 @@ export default defineConfig({
       entry: 'src/entry-server.tsx',           // auto-probes src/entry-server.{tsx,ts,jsx,js}
       clientOnlyPackages: ['mapbox-gl'],       // stubbed in both vite dev SSR and production build
       clientStubs: {
+        ...nodeStreamStubs(),                  // optional fail-fast stub for dead node:stream barrel imports
         'browser-sdk': 'export const init = () => {}; export default {};',
       },
       devSsr: true,                            // live SSR middleware in vite dev
@@ -859,6 +860,8 @@ export default defineConfig({
   ],
 });
 ```
+
+For dependencies that transitively import `node:stream` from a barrel without executing Node streams under `browser`/`worker` conditions, spread `nodeStreamStubs()` (or alias `node:stream` to `pbssr/node-stream-stub` in other bundlers). Every stubbed class or helper throws an explicit `PBSSR_NODE_STREAM_UNSUPPORTED` error if called at runtime rather than silently returning broken no-ops. If your bundle actually calls Node streams at runtime, alias `node:stream` to upstream `readable-stream` (plus its `buffer` and `events` dependencies) instead.
 
 During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle to `dist/server/entry-server.cjs` with a private external source map (`dist/server/entry-server.cjs.map` by default; opt out with `sourcemap: false`, never emitted into `clientDir`), and writes the v2 `dist/server/pbssr-manifest.json` (`kind: "ssr"` plus optional `requires`). Standalone `pbssrEmail()` builds similarly emit private external maps in `dist/server/` and a `kind: "email"` manifest (co-hosted email builds leave the SSR manifest intact). Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, or `server-only`, and SSR builds fail fast if an unstubbed Node.js built-in is imported.
 
@@ -883,13 +886,15 @@ Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020
 ### `pbssr/server`
 
 - `createRequestHandler(render, options?)`: wraps a function returning a `Response`, a `DocumentPage` (`{ html, headHtml?, bootstrap?, status?, headers? }`), or a `StreamDocumentPage` (`{ stream, headHtml?, bootstrap?, status?, headers? }`). Raw `Response` objects pass through untouched.
-- `renderDocument(template, page, options?)`: assembles HTML into `<div id="root"></div>` or Vite's `<!--ssr-outlet-->` and safely serializes `bootstrap` into `<script id="__PB_SSR_DATA__" type="application/json">`. When `index.html` has no head marker and `headHtml` is non-empty, `headHtml` is injected right before `</head>`. You can also wrap static fallback tags in `<!--pbssr-head-->...<!--/pbssr-head-->` in `index.html` so SPA and offline shells ship default metadata while SSR replaces the entire block with route-specific tags.
+- `renderDocument(template, page, options?)`: assembles HTML into `<div id="root"></div>` or Vite's `<!--ssr-outlet-->` and safely serializes `bootstrap` into `<script id="__PB_SSR_DATA__" type="application/json">` via `createBootstrapScript`. When `index.html` has no head marker and `headHtml` is non-empty, `headHtml` is injected right before `</head>`. You can also wrap static fallback tags in `<!--pbssr-head-->...<!--/pbssr-head-->` in `index.html` so SPA and offline shells ship default metadata while SSR replaces the entire block with route-specific tags.
+- `renderHeadOnlyDocument(template, page?, options?)`, `renderShellDocument(template, page?, options?)`, `renderDocumentMode(template, input, options?)`, and `createHtmlResponse(html, options?)`: small framework-neutral helpers for `full`, `head-only`, and `shell` render modes while keeping route matching, metadata computation, branding, and privacy policies application-owned. `head-only` and `shell` never emit body HTML or bootstrap payloads; `shell` preserves template assets and fallback branding/head unless `headHtml` is explicitly provided.
 - `renderDocumentStream(template, page, options?)`: splits `template` around the root/outlet, flushes the `<head>` and Vite CSS/JS prefix immediately, pipes chunks from `page.stream` with backpressure and cancellation propagation, then appends closing tags and the serialized bootstrap script.
-- `extractHoistedHeadTags(rawHtml)`, `extractTemplateAssets(template)`, `serializeBootstrap(value)`, `escapeHtml(value)`.
-- `extractTemplateAssets(template)` parses Vite's built or dev-transformed `context.template` HTML into `{ scripts, stylesheets, modulePreloads, inlineScripts }`, letting full-document renderers (such as TanStack Router or `renderReactStream`) inject Vite's hashed client assets without a custom manifest parser.
+- `extractHoistedHeadTags(rawHtml)`, `extractTemplateAssets(template)`, `createBootstrapScript(value, options?)`, `serializeBootstrap(value)`, `escapeHtml(value)`.
+- `extractTemplateAssets(template)` parses Vite's built or dev-transformed `context.template` HTML into `{ scripts, stylesheets, modulePreloads, inlineScripts, headAssets, bodyAssets }` (preserving order and safe attributes such as `crossorigin`, `integrity`, `media`, `defer`, `async`, `nomodule`, and `nonce`), letting full-document renderers inject Vite's hashed client assets without a custom manifest parser.
 
 ### `pbssr/react-server`
 
+- `DocumentHeadAssets` and `DocumentBodyAssets` (also exported from `pbssr/react` for shared full-document layouts): render extracted `TemplateAssets` `<link>` and `<script>` tags in template order with allowlisted attributes, Vite dev inline preambles, and optional per-request CSP `nonce`, without duplicating asset insertion.
 - `renderReactPage(app, options?)`: runs `renderToString` and extracts React 19's hoisted `<title>`, `<meta>`, and `<link>` elements into `headHtml` (marked with `data-pbssr-head`).
 - `renderReactPageStream(app, options?)`: runs `renderToReadableStream` and returns a `StreamDocumentPage` so React 19 `<Suspense>` streams directly into Vite's `index.html` via `createRequestHandler`.
 - `renderReactStream(app, options?)`: runs `renderToReadableStream` and returns a raw streaming `Response` for full-document `<html>` React trees.
@@ -908,6 +913,7 @@ export default createRequestHandler(async () => ({
 
 ### `pbssr/client` and `pbssr/react`
 
+- `DocumentHeadAssets` and `DocumentBodyAssets` (`pbssr/react` and `pbssr/react-server`): composable React components for full-document layouts (`<html><head>...</head><body>...</body></html>`) that emit `TemplateAssets` stylesheets, modulepreloads, inline Vite dev scripts, and entry scripts in order with safe attribute allowlisting and optional CSP `nonce`.
 - `mountReact(app, options?)` (`pbssr/react`): accepts either a static `ReactNode` or a `(bootstrap) => ReactNode` factory, checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__` (calling `onBootstrapError` or `console.warn` when rejected in `auto` mode), awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted.
 - `mountDocument(options)` (`pbssr/client`): framework-agnostic version accepting `hydrate(root, bootstrap)` and `render(root)` callbacks for Vue, Preact, or custom renderers.
 
@@ -944,9 +950,10 @@ and server query-cache cleanup.
 
 Use TanStack's `createRequestHandler` and render handlers to return a native
 `Response`, and hydrate the complete document with `RouterClient`. PBSSR supplies
-Vite assets through `extractTemplateAssets(context.template)` and hosts the
-response, while `pbssr/vite` accepts a `clientStubs` entry for TanStack's unused
-`node:stream` fallback import. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md)
+Vite assets through `extractTemplateAssets(context.template)` (rendered via
+`DocumentHeadAssets` and `DocumentBodyAssets` in full-document layouts) and hosts
+the response, while `pbssr/vite` exports `nodeStreamStubs()` (and `pbssr/node-stream-stub`)
+for dead `node:stream` barrel imports that fail fast if invoked at runtime. See [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md)
 for the earlier experiments and runtime limits.
 
 ## Checking bundles and deploying

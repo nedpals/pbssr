@@ -1,7 +1,18 @@
 import { build } from 'esbuild';
 import { mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 mkdirSync(new URL('./dist', import.meta.url), { recursive: true });
+
+const nodeStreamStubPath = fileURLToPath(new URL('../../js/node-stream-stub.ts', import.meta.url));
+const nodeStreamStubPlugin = {
+  name: 'pbssr-node-stream-stub',
+  setup(buildApi) {
+    buildApi.onResolve({ filter: /^(?:node:)?stream$/ }, () => ({
+      path: nodeStreamStubPath,
+    }));
+  },
+};
 
 const sharedConfig = {
   bundle: true,
@@ -48,6 +59,12 @@ const entries = [
   {
     entryPoints: ['src/web-platform.ts'],
     outfile: 'dist/web-platform.cjs',
+  },
+  {
+    entryPoints: ['src/react-document-modes.tsx'],
+    outfile: 'dist/react-document-modes.cjs',
+    jsx: 'automatic',
+    plugins: [nodeStreamStubPlugin],
   },
 ];
 
