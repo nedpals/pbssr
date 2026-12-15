@@ -246,6 +246,8 @@ upstreams, long streams, or a multi-renderer production workload.
 A separate repeatable workload and profiling workflow for a React 19 1000-item
 SSR page is documented in [docs/profiling-1000-items.md](docs/profiling-1000-items.md).
 It records phase timings via `Server-Timing`, per-stage and full-page benchmark
-allocations, cached-hit/miss comparisons alongside fresh/pooled and parallel
-throughput, and CPU/allocation profile hotspots. Use that report as the
+allocations, cached-hit/miss comparisons and cached public `Site` hosting
+(including invalidation, coalescing, stale-while-revalidate, privacy bypass,
+and response-writer throughput), Preact/plain/paginated/streaming render
+alternatives, and CPU/allocation profile hotspots. Use that report as the
 baseline for follow-up render-pipeline improvements.

@@ -24,11 +24,11 @@ if [[ "${PBSSR_PROFILE_REBUILD:-0}" == "1" || ! -f "$fixtures/dist/items-1000.cj
   (cd "$fixtures" && pnpm run build)
 fi
 
-echo "==> phase report (1000-item page)"
+echo "==> phase, site-cache, and render-variant reports (1000-item page)"
 (
   cd "$fixtures"
   PBSSR_PROFILE_ITEMS=1 PBSSR_PROFILE_ITERS="$iters" PBSSR_PROFILE_WARMUP="$warmup" \
-    "$go_bin" test -count=1 -cpu="$cpu" -run '^TestProfileItems1000$' -v .
+    "$go_bin" test -count=1 -cpu="$cpu" -run '^TestProfileItems1000' -v .
 ) | tee "$out_dir/report.txt"
 
 echo "==> benchmarks (pooled, fresh, parallel, stages, cached hit/miss)"
@@ -69,5 +69,28 @@ echo "==> allocation profile (full page, pooled)"
 "$go_bin" tool pprof -top -nodecount=30 -sample_index=alloc_space "$profile_bin" "$out_dir/mem.pprof" > "$out_dir/alloc-space.txt"
 "$go_bin" tool pprof -top -nodecount=30 -sample_index=alloc_objects "$profile_bin" "$out_dir/mem.pprof" > "$out_dir/alloc-objects.txt"
 
+for spec in \
+  "preact:BenchmarkItems1000RenderVariants/preact" \
+  "plain:BenchmarkItems1000RenderVariants/plain" \
+  "react-limit-100:BenchmarkItems1000RenderVariants/react-limit-100" \
+  "stream:BenchmarkItems1000StreamServeFetch"; do
+  name="${spec%%:*}"
+  bench="${spec#*:}"
+  echo "==> allocation profile ($name)"
+  (
+    cd "$fixtures"
+    "$profile_bin" \
+      -test.run '^$' -test.cpu="$cpu" \
+      -test.bench "^${bench}$" \
+      -test.benchmem \
+      -test.benchtime="${mem_runs}x" \
+      -test.memprofile="$out_dir/mem-${name}.pprof" \
+      -test.memprofilerate="$mem_rate"
+  ) | tee "$out_dir/mem-${name}-run.txt"
+  "$go_bin" tool pprof -top -nodecount=15 -sample_index=alloc_space "$profile_bin" "$out_dir/mem-${name}.pprof" > "$out_dir/alloc-space-${name}.txt"
+  "$go_bin" tool pprof -top -nodecount=15 -sample_index=alloc_objects "$profile_bin" "$out_dir/mem-${name}.pprof" > "$out_dir/alloc-objects-${name}.txt"
+done
+
 echo "==> saved reports and profiles under $out_dir"
 echo "    report.txt benchmarks.txt cpu-top.txt cpu-cum.txt alloc-space.txt alloc-objects.txt"
+echo "    alloc-space-{preact,plain,react-limit-100,stream}.txt"

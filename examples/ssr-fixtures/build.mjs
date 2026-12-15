@@ -71,6 +71,21 @@ const entries = [
     outfile: 'dist/items-1000.cjs',
     jsx: 'automatic',
   },
+  {
+    entryPoints: ['src/items-1000-preact.tsx'],
+    outfile: 'dist/items-1000-preact.cjs',
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  },
+  {
+    entryPoints: ['src/items-1000-plain.ts'],
+    outfile: 'dist/items-1000-plain.cjs',
+  },
+  {
+    entryPoints: ['src/items-1000-stream.tsx'],
+    outfile: 'dist/items-1000-stream.cjs',
+    jsx: 'automatic',
+  },
 ];
 
 await Promise.all(

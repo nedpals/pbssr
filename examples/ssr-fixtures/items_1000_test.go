@@ -97,8 +97,12 @@ func newItems1000Handler(payloadRaw []byte) http.Handler {
 }
 
 func newItems1000Renderer(payloadRaw []byte) *pbssr.Renderer {
+	return newItems1000RendererForBundle(payloadRaw, items1000BundlePath)
+}
+
+func newItems1000RendererForBundle(payloadRaw []byte, bundlePath string) *pbssr.Renderer {
 	return pbssr.New(pbssr.Config{
-		BundlePath:     items1000BundlePath,
+		BundlePath:     bundlePath,
 		AllowFetch:     allowFixtureRoutes(items1000Route),
 		Handler:        newItems1000Handler(payloadRaw),
 		RenderTimeout:  10 * time.Second,
