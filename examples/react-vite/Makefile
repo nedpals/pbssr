@@ -23,3 +23,7 @@ check:
 e2e:
 	cd web && pnpm run build
 	node e2e/ssr.mjs
+	node e2e/dev.mjs
+
+e2e-dev:
+	node e2e/dev.mjs

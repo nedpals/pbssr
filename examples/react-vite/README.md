@@ -42,13 +42,17 @@ make check
 make test
 ```
 
-## Run the browser regression check
+## Run the browser regression checks
 
-Build `web/dist` and run the Playwright check against the compiled Go server:
+Build `web/dist` and run the Playwright checks against both the compiled Go server
+and the Vite dev server:
 
 ```sh
 make e2e
 ```
+
+`pnpm run e2e` covers the compiled Goja bundle; `pnpm run e2e:dev` covers Vite
+dev assets, the fallback shell, and browser hydration.
 
 Start the production Go server on `http://127.0.0.1:8080`:
 

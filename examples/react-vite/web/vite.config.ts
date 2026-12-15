@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react(), pbssr()],
   server: {
     proxy: {
-      '/api': 'http://127.0.0.1:8080',
+      '/api': process.env.PBSSR_DEV_API_TARGET ?? 'http://127.0.0.1:8080',
     },
   },
 });

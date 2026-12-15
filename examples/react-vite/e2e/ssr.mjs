@@ -5,46 +5,11 @@ import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const exampleDir = path.resolve(__dirname, '..');
-const repoRoot = path.resolve(exampleDir, '../../..');
-
-async function loadPlaywright() {
-  const require = createRequire(import.meta.url);
-  const candidates = [];
-
-  if (process.env.NODE_PATH) {
-    for (const entry of process.env.NODE_PATH.split(path.delimiter)) {
-      if (entry) {
-        candidates.push(path.join(entry, 'playwright'));
-      }
-    }
-  }
-
-  candidates.push('playwright');
-  candidates.push(path.join(repoRoot, 'place-app/web/node_modules/playwright'));
-
-  for (const candidate of candidates) {
-    try {
-      const resolved = require.resolve(candidate);
-      const mod = await import(pathToFileURL(resolved).href);
-      return mod.default ?? mod;
-    } catch {
-      // Try next candidate.
-    }
-  }
-
-  throw new Error(
-    [
-      'Playwright is not available.',
-      'Install playwright, set NODE_PATH to a directory containing playwright,',
-      `or install dependencies in ${path.join(repoRoot, 'place-app/web')}.`,
-    ].join(' '),
-  );
-}
+const exampleDir = fileURLToPath(new URL('../', import.meta.url));
+const require = createRequire(new URL('../web/package.json', import.meta.url));
+const { chromium } = require('playwright');
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -119,8 +84,6 @@ async function main() {
       `Missing built SSR bundle at ${distBundle}. Run "cd web && pnpm run build" first.`,
     );
   }
-
-  const { chromium } = await loadPlaywright();
 
   let tempDir = null;
   let binPath = process.env.PBSSR_BIN;
