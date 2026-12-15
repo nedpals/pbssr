@@ -71,7 +71,8 @@ func SanitizeHTTPMethod(method string) string {
 }
 
 // EmitDecision sanitizes bounded event metadata, isolates slice ownership, and
-// invokes obs if non-nil. Callers must not hold internal mutexes when calling it.
+// invokes obs if non-nil. A panicking observer does not interrupt the caller.
+// Callers must not hold internal mutexes when calling it.
 func EmitDecision(obs DecisionObserver, ev DecisionEvent) {
 	if obs == nil {
 		return
@@ -82,6 +83,8 @@ func EmitDecision(obs DecisionObserver, ev DecisionEvent) {
 	if len(ev.Reasons) > 0 {
 		ev.Reasons = slices.Clone(ev.Reasons)
 	}
+	// Telemetry must not interrupt work or strand lifecycle cleanup.
+	defer func() { _ = recover() }()
 	obs(ev)
 }
 

@@ -156,7 +156,7 @@ renderer := pbssr.New(pbssr.Config{
 | `lifecycle` | `vm_created`, `vm_retired`, `revision_published`, `revision_rejected`, `closed` | `validation`, `warmup`, `fresh_vm`, `pool_miss`, `max_renders`, `idle_expired`, `revision_superseded`, `validation_complete`, `initial`, `reloaded`, `bundle_not_found`, `bundle_too_large`, `compile_error`, `missing_global`, `entry_invalid`, `close` |
 
 - **Default redaction.** Emitted events and `NewSlogObserver` records never include `Cookie`, `Cookie2`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, arbitrary headers, raw URLs, paths, query strings, URL userinfo, request/response bodies, `FetchOptions.Context` / bootstrap data, email props/recipients/bodies, raw JS arguments, JS exception text/stacks, bundle source code, or filesystem paths. Non-standard HTTP methods are recorded as `"OTHER"`.
-- **Concurrency and lock safety.** Observers are nil-safe, may be invoked concurrently from multiple goroutines, and are never called while internal runtime or cache mutexes are held. Re-entrant calls to `Stats()`, `EffectiveConfig()`, `Cache.Stats()`, or `Runtime.Revision()` from inside an observer will not deadlock.
+- **Concurrency and lock safety.** Observers are nil-safe, may be invoked concurrently from multiple goroutines, and are never called while internal runtime or cache mutexes are held. Re-entrant calls to `Stats()`, `EffectiveConfig()`, `Cache.Stats()`, or `Runtime.Revision()` from inside an observer will not deadlock. PBSSR discards observer panics so they cannot interrupt the operation being observed.
 
 ### Startup validation
 

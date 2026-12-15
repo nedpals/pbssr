@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -566,5 +567,41 @@ func TestAsyncContextConcurrentPoolRace(t *testing.T) {
 	}
 	if st := r.Stats(); st.ActiveRenders != 0 || st.IdleVMs != 0 {
 		t.Fatalf("unexpected stats after shutdown: %+v", st)
+	}
+}
+
+type panicCaptureProvider struct {
+	testContextProvider
+	panicNext bool
+}
+
+func (p *panicCaptureProvider) Capture() any {
+	if p.panicNext {
+		p.panicNext = false
+		panic("capture failed")
+	}
+	return p.testContextProvider.Capture()
+}
+
+func TestAsyncContextCapturePanicReleasesWorkerSlot(t *testing.T) {
+	provider := &panicCaptureProvider{panicNext: true}
+	r := newTestRuntime(t, `globalThis.__PB_SSR__ = {};`, func(c *runtime.Config) {
+		c.MaxAsyncWorkers = 1
+		c.Modules = []runtime.Module{
+			runtime.ModuleFunc(func(v *runtime.VM) error {
+				return v.SetAsyncContextProvider(provider)
+			}),
+		}
+	})
+	worker := func(context.Context) func() { return nil }
+	dispatch := func(_ context.Context, v *runtime.VM) error {
+		_, err := v.TryDispatchAsync(worker)
+		return err
+	}
+	if err := r.Run(t.Context(), runtime.RunOptions{}, dispatch); err == nil || !strings.Contains(err.Error(), "capture failed") {
+		t.Fatalf("dispatch error = %v, want capture panic", err)
+	}
+	if err := r.Run(t.Context(), runtime.RunOptions{}, dispatch); err != nil {
+		t.Fatalf("worker slot unavailable after capture panic: %v", err)
 	}
 }

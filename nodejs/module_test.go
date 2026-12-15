@@ -282,6 +282,16 @@ func TestNativeModuleValidationAndConflicts(t *testing.T) {
 			wantErr: nodejs.ErrNativeModuleConflict,
 		},
 		{
+			name:    "duplicate normalized names",
+			mods:    map[string]require.ModuleLoader{"app:kv": noop, "./app:kv": noop},
+			wantErr: nodejs.ErrNativeModuleConflict,
+		},
+		{
+			name:    "normalized managed console name",
+			mods:    map[string]require.ModuleLoader{"./console": noop},
+			wantErr: nodejs.ErrNativeModuleConflict,
+		},
+		{
 			name:    "conflicts with managed node:console",
 			mods:    map[string]require.ModuleLoader{"node:console": noop},
 			wantErr: nodejs.ErrNativeModuleConflict,

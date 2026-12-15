@@ -375,3 +375,34 @@ func TestLifecycleObserverReentrantAndRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestPanickingObserverDoesNotInterruptShutdown(t *testing.T) {
+	disposed := make(chan struct{})
+	r := newTestRuntime(t, `globalThis.__PB_SSR__ = {};`, func(c *runtime.Config) {
+		c.PoolSize = 1
+		c.Modules = []runtime.Module{
+			runtime.ModuleFunc(func(v *runtime.VM) error {
+				v.OnDispose(func() { close(disposed) })
+				return nil
+			}),
+		}
+		c.Observer = func(ev runtime.DecisionEvent) {
+			if ev.Outcome == "closed" || ev.Outcome == "vm_retired" {
+				panic("observer failed")
+			}
+		}
+	})
+	if err := r.Warmup(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := r.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	select {
+	case <-disposed:
+	default:
+		t.Fatal("shutdown skipped idle VM cleanup")
+	}
+}

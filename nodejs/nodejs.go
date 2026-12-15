@@ -313,6 +313,7 @@ func isReservedBuiltin(name string) bool {
 
 func (m *module) buildRegistry(nativeModules map[string]require.ModuleLoader) (*require.Registry, error) {
 	names := slices.Sorted(maps.Keys(nativeModules))
+	canonicalNames := make(map[string]string, len(names))
 	for _, name := range names {
 		if strings.TrimSpace(name) == "" {
 			return nil, fmt.Errorf("%w: native module name must not be empty", ErrInvalidNativeModule)
@@ -320,10 +321,16 @@ func (m *module) buildRegistry(nativeModules map[string]require.ModuleLoader) (*
 		if nativeModules[name] == nil {
 			return nil, fmt.Errorf("%w: native module %q has nil loader", ErrInvalidNativeModule, name)
 		}
-		if m.opts.Registry == nil && isReservedBuiltin(name) {
+		// Match goja_nodejs's normalization before checking ownership.
+		canonical := path.Clean(name)
+		if previous, ok := canonicalNames[canonical]; ok {
+			return nil, fmt.Errorf("%w: %q and %q resolve to the same native module", ErrNativeModuleConflict, previous, name)
+		}
+		canonicalNames[canonical] = name
+		if m.opts.Registry == nil && isReservedBuiltin(canonical) {
 			return nil, fmt.Errorf("%w: %q is managed by the default sandboxed registry (supply Options.Registry to override)", ErrNativeModuleConflict, name)
 		}
-		if m.opts.EnableAsyncLocalStorage && (name == "async_hooks" || name == "node:async_hooks") {
+		if m.opts.EnableAsyncLocalStorage && (canonical == "async_hooks" || canonical == "node:async_hooks") {
 			return nil, fmt.Errorf("%w: %q is managed by EnableAsyncLocalStorage", ErrNativeModuleConflict, name)
 		}
 	}

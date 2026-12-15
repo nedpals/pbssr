@@ -75,11 +75,17 @@ func (v *VM) TryDispatchAsync(fn func(context.Context) func()) (func(), error) {
 		return nil, ErrAsyncWorkerLimit
 	}
 
+	// Capture can call a host extension. Until the worker takes ownership,
+	// release the slot if setup panics.
+	started := false
+	defer func() {
+		if !started {
+			<-workers
+		}
+	}()
+	snap := v.captureAsyncContext()
 	ctx, cancel := context.WithCancel(v.subCtx)
-	task := &asyncTask{
-		cancel:   cancel,
-		asyncCtx: v.captureAsyncContext(),
-	}
+	task := &asyncTask{cancel: cancel, asyncCtx: snap}
 	run.pending[task] = struct{}{}
 	v.activity.Go(func() {
 		result := asyncResult{task: task}
@@ -89,6 +95,7 @@ func (v *VM) TryDispatchAsync(fn func(context.Context) func()) (func(), error) {
 		}()
 		result.complete = fn(ctx)
 	})
+	started = true
 	return func() { run.cancel(task) }, nil
 }
 
@@ -111,6 +118,7 @@ func (r *asyncRun) finish(task *asyncTask) {
 	delete(r.pending, task)
 	task.cancel()
 	task.cancel = nil
+	task.asyncCtx = asyncSnapshot{}
 }
 
 func (r *asyncRun) cancel(task *asyncTask) {
@@ -128,6 +136,7 @@ func (r *asyncRun) cancel(task *asyncTask) {
 func (r *asyncRun) close() {
 	for task := range r.pending {
 		task.cancel = nil
+		task.asyncCtx = asyncSnapshot{}
 	}
 	r.pending = nil
 	r.mu.Lock()
@@ -145,7 +154,6 @@ func (r *asyncRun) completeNext(ctx context.Context, v *VM) error {
 			r.mu.Unlock()
 
 			snap := result.task.asyncCtx
-			result.task.asyncCtx = asyncSnapshot{}
 			r.finish(result.task)
 			if err := ctx.Err(); err != nil {
 				return err
