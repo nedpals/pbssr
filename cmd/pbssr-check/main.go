@@ -190,8 +190,9 @@ func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 			return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
 		}
 		if manifest != nil {
-			if manifest.EffectiveKind() != pbssr.ManifestKindSSR {
-				return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q bundles)", pbssr.BuildManifestPath, manifest.EffectiveKind(), pbssr.ManifestKindSSR)
+			kind := manifest.EffectiveKind()
+			if kind != pbssr.ManifestKindSSR && kind != pbssr.ManifestKindLibrary {
+				return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q and %q bundles)", pbssr.BuildManifestPath, kind, pbssr.ManifestKindSSR, pbssr.ManifestKindLibrary)
 			}
 			if manifest.ClientDir != "" && manifest.ClientDir != "." {
 				clientPath := filepath.Join(opts.dir, filepath.FromSlash(manifest.ClientDir))
@@ -206,8 +207,10 @@ func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 			res.manifest = manifest
 			res.bundlePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Entry))
 			res.globalName = manifest.EffectiveGlobal()
-			templatePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Template))
-			templateRequired = true
+			if kind == pbssr.ManifestKindSSR {
+				templatePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Template))
+				templateRequired = true
+			}
 		} else {
 			res.bundlePath = filepath.Join(opts.dir, "server", "entry-server.cjs")
 			if _, sErr := os.Stat(filepath.Join(opts.dir, "client", "index.html")); sErr == nil {
@@ -224,12 +227,15 @@ func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 		bundleDir := filepath.Dir(res.bundlePath)
 		parentDir := filepath.Dir(bundleDir)
 		if manifest, mErr := pbssr.LoadBuildManifest(os.DirFS(parentDir)); mErr == nil {
-			if manifest.EffectiveKind() != pbssr.ManifestKindSSR {
-				return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q bundles)", pbssr.BuildManifestPath, manifest.EffectiveKind(), pbssr.ManifestKindSSR)
+			kind := manifest.EffectiveKind()
+			if kind != pbssr.ManifestKindSSR && kind != pbssr.ManifestKindLibrary {
+				return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q and %q bundles)", pbssr.BuildManifestPath, kind, pbssr.ManifestKindSSR, pbssr.ManifestKindLibrary)
 			}
 			res.manifest = manifest
 			res.globalName = manifest.EffectiveGlobal()
-			templatePath = filepath.Join(parentDir, filepath.FromSlash(manifest.Template))
+			if kind == pbssr.ManifestKindSSR {
+				templatePath = filepath.Join(parentDir, filepath.FromSlash(manifest.Template))
+			}
 		} else if !errors.Is(mErr, fs.ErrNotExist) {
 			return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
 		} else if _, sErr := os.Stat(filepath.Join(bundleDir, "index.html")); sErr == nil {
@@ -315,13 +321,22 @@ func checkURL(ctx context.Context, renderer *pbssr.Renderer, parsed *url.URL, ct
 }
 
 func check(ctx context.Context, opts checkOptions) error {
-	urls, err := resolveRequestURLs(opts)
-	if err != nil {
-		return err
-	}
 	target, err := resolveBundleAndContext(opts)
 	if err != nil {
 		return err
+	}
+
+	isLibrary := target.manifest != nil && target.manifest.EffectiveKind() == pbssr.ManifestKindLibrary
+	if isLibrary && (len(opts.requestURLs) > 0 || opts.requestURL != "") {
+		return fmt.Errorf("manifest: build manifest %q has kind %q (HTTP URL rendering is only supported for %q bundles; omit -url or pass -compile-only)", pbssr.BuildManifestPath, pbssr.ManifestKindLibrary, pbssr.ManifestKindSSR)
+	}
+
+	var urls []*url.URL
+	if !isLibrary {
+		urls, err = resolveRequestURLs(opts)
+		if err != nil {
+			return err
+		}
 	}
 
 	var fixtureHandler http.Handler
@@ -375,6 +390,21 @@ func check(ctx context.Context, opts checkOptions) error {
 		if err := capResult.Err(); err != nil {
 			return fmt.Errorf("manifest: %w", err)
 		}
+	}
+
+	if isLibrary {
+		libRuntimeCfg := rcfg.Runtime
+		libRuntimeCfg.Logger = rcfg.Logger
+		libRT := runtime.New(libRuntimeCfg)
+		defer libRT.Close()
+
+		validationStart := time.Now()
+		if err := libRT.Validate(ctx); err != nil {
+			return formatStageError("bundle", err)
+		}
+		validationElapsed := time.Since(validationStart)
+		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized library bundle (%.1fms)\n", float64(validationElapsed.Microseconds())/1000.0)
+		return nil
 	}
 
 	validationStart := time.Now()

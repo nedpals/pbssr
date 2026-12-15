@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { builtinModules } from 'node:module';
 import path from 'node:path';
@@ -11,11 +12,30 @@ export const DEFAULT_ENTRY_CANDIDATES = [
   'src/entry-server.js',
 ] as const;
 
+export const DEFAULT_LIBRARY_ENTRY_CANDIDATES = [
+  'src/index.ts',
+  'src/index.tsx',
+  'src/index.js',
+  'src/index.jsx',
+  'index.ts',
+  'index.tsx',
+  'index.js',
+  'index.jsx',
+] as const;
+
 export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr/, /^vite-plugin-pwa/];
 
 export const DEFAULT_CONDITIONS = ['worker', 'browser', 'module', 'import', 'default'];
 
+export const PBSSR_CLIENT_STUB_CALLED = 'PBSSR_CLIENT_STUB_CALLED';
+export const PBSSR_NATIVE_MODULE_UNAVAILABLE = 'PBSSR_NATIVE_MODULE_UNAVAILABLE';
+
 const STUB_PREFIX = '\0pb-ssr-stub:';
+const POLYFILL_PREFIX = '\0pb-ssr-polyfill:';
+const NATIVE_BRIDGE_PREFIX = '\0pb-ssr-native:';
+const NATIVE_DEV_SHIM_PREFIX = '\0pb-ssr-native-dev-shim:';
+const NATIVE_DEV_MISSING_PREFIX = '\0pb-ssr-native-dev-missing:';
+
 const INTERNAL_DEV_PREFIX = /^\/(?:api\/|_\/|@|src\/|node_modules\/|__vite|__emails(?:\/|$))/;
 const CLIENT_FORBIDDEN_MODULES = new Set([
   'pbssr/server',
@@ -29,10 +49,74 @@ const NODE_BUILTINS = new Set(
 );
 const NODEJS_POLYFILL_MODULES = new Set(['buffer', 'util', 'url']);
 
+const JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const RESERVED_EXPORT_NAMES = new Set([
+  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+  'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false',
+  'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'new',
+  'null', 'return', 'super', 'switch', 'this', 'throw', 'true', 'try',
+  'typeof', 'var', 'void', 'while', 'with', 'yield',
+]);
+
+let tempFileSeq = 0;
+
 export type DevFetchHandler = (
   request: Request,
   context: { template: string },
 ) => Response | Promise<Response>;
+
+export interface ClientStubOptions {
+  /**
+   * Named exports exposed on the stub module. Each export throws an explicit
+   * `PBSSR_CLIENT_STUB_CALLED` error if invoked, constructed, or property-accessed at runtime.
+   */
+  exports?: string[];
+  /**
+   * Optional explanation appended to the fail-fast runtime error message.
+   */
+  reason?: string;
+}
+
+export type ClientStubEntry = string | ClientStubOptions;
+
+export type PolyfillSpec = string | { path?: string; source?: string };
+
+export interface NormalizedPolyfill {
+  path?: string;
+  source?: string;
+}
+
+export interface NativeModuleConfig {
+  /**
+   * Named exports bridged from `globalThis.require(id)` in the Goja bundle.
+   * Each export is verified at bundle initialization so missing exports fail fast.
+   */
+  exports?: string[];
+  /**
+   * Inline ESM dev shim used ONLY in fast Node dev mode (`dev.mode: 'node'`).
+   * Mutually exclusive with `devShimPath`.
+   */
+  devShim?: string;
+  /**
+   * File path (relative to Vite root or absolute) to a dev shim module used ONLY
+   * in fast Node dev mode (`dev.mode: 'node'`). Mutually exclusive with `devShim`.
+   */
+  devShimPath?: string;
+  /**
+   * Optional human-readable description included in missing-capability error messages.
+   */
+  description?: string;
+}
+
+export type NativeModuleSpec = true | string[] | NativeModuleConfig;
+
+export interface NormalizedNativeModule {
+  specifier: string;
+  exports: string[];
+  devShim?: string;
+  devShimPath?: string;
+  description?: string;
+}
 
 /**
  * Check whether `value` matches any string (exact or subpath prefix) or RegExp pattern.
@@ -45,13 +129,212 @@ export function matchesPattern(value: string, patterns: Array<string | RegExp>):
   );
 }
 
-function findCustomStub(specifier: string, clientStubs: Record<string, string>): string | undefined {
+function validateExportName(pluginName: string, specifier: string, name: string): void {
+  if (typeof name !== 'string' || !JS_IDENTIFIER_RE.test(name) || RESERVED_EXPORT_NAMES.has(name)) {
+    throw new Error(
+      `${pluginName}: invalid export name ${JSON.stringify(name)} for module ${JSON.stringify(specifier)} (expected a valid non-reserved JS identifier)`,
+    );
+  }
+}
+
+export function normalizeNativeModules(
+  pluginName: string,
+  raw?: Record<string, NativeModuleSpec>,
+): Map<string, NormalizedNativeModule> {
+  const result = new Map<string, NormalizedNativeModule>();
+  if (!raw) return result;
+
+  for (const [specifier, spec] of Object.entries(raw)) {
+    if (!specifier || specifier.trim() !== specifier) {
+      throw new Error(`${pluginName}: nativeModules specifier must be a non-empty trimmed string, got ${JSON.stringify(specifier)}`);
+    }
+    if (spec === true) {
+      result.set(specifier, { specifier, exports: [] });
+      continue;
+    }
+    if (Array.isArray(spec)) {
+      const seen = new Set<string>();
+      const exports: string[] = [];
+      for (const name of spec) {
+        validateExportName(pluginName, specifier, name);
+        if (!seen.has(name)) {
+          seen.add(name);
+          exports.push(name);
+        }
+      }
+      result.set(specifier, { specifier, exports });
+      continue;
+    }
+    if (!spec || typeof spec !== 'object') {
+      throw new Error(
+        `${pluginName}: invalid nativeModules entry for ${JSON.stringify(specifier)} (expected true, string[], or { exports?, devShim?, devShimPath? })`,
+      );
+    }
+    if (spec.devShim !== undefined && spec.devShimPath !== undefined) {
+      throw new Error(
+        `${pluginName}: nativeModules[${JSON.stringify(specifier)}] cannot specify both devShim and devShimPath`,
+      );
+    }
+    if (spec.devShimPath !== undefined && (typeof spec.devShimPath !== 'string' || spec.devShimPath.trim() === '')) {
+      throw new Error(
+        `${pluginName}: nativeModules[${JSON.stringify(specifier)}].devShimPath must be a non-empty path string`,
+      );
+    }
+    if (spec.devShim !== undefined && typeof spec.devShim !== 'string') {
+      throw new Error(
+        `${pluginName}: nativeModules[${JSON.stringify(specifier)}].devShim must be a string`,
+      );
+    }
+    const exports: string[] = [];
+    const seen = new Set<string>();
+    for (const name of spec.exports ?? []) {
+      validateExportName(pluginName, specifier, name);
+      if (!seen.has(name)) {
+        seen.add(name);
+        exports.push(name);
+      }
+    }
+    result.set(specifier, {
+      specifier,
+      exports,
+      devShim: spec.devShim,
+      devShimPath: spec.devShimPath,
+      description: spec.description,
+    });
+  }
+  return result;
+}
+
+export function normalizePolyfills(
+  pluginName: string,
+  raw?: Record<string, PolyfillSpec>,
+): Map<string, NormalizedPolyfill> {
+  const result = new Map<string, NormalizedPolyfill>();
+  if (!raw) return result;
+
+  for (const [specifier, spec] of Object.entries(raw)) {
+    if (!specifier || specifier.trim() !== specifier) {
+      throw new Error(`${pluginName}: polyfills specifier must be a non-empty trimmed string, got ${JSON.stringify(specifier)}`);
+    }
+    if (typeof spec === 'string') {
+      if (spec.trim() === '') {
+        throw new Error(`${pluginName}: polyfills[${JSON.stringify(specifier)}] path must be a non-empty string`);
+      }
+      result.set(specifier, { path: spec });
+      continue;
+    }
+    if (!spec || typeof spec !== 'object') {
+      throw new Error(
+        `${pluginName}: polyfills[${JSON.stringify(specifier)}] must be a module path string or { path } / { source }`,
+      );
+    }
+    const hasPath = spec.path !== undefined;
+    const hasSource = spec.source !== undefined;
+    if (hasPath === hasSource) {
+      throw new Error(
+        `${pluginName}: polyfills[${JSON.stringify(specifier)}] must set exactly one of "path" or "source"`,
+      );
+    }
+    if (hasPath && (typeof spec.path !== 'string' || spec.path.trim() === '')) {
+      throw new Error(`${pluginName}: polyfills[${JSON.stringify(specifier)}].path must be a non-empty string`);
+    }
+    if (hasSource && typeof spec.source !== 'string') {
+      throw new Error(`${pluginName}: polyfills[${JSON.stringify(specifier)}].source must be a string`);
+    }
+    result.set(specifier, hasPath ? { path: spec.path } : { source: spec.source });
+  }
+  return result;
+}
+
+export function validateClientStubs(
+  pluginName: string,
+  clientStubs?: Record<string, ClientStubEntry>,
+): void {
+  if (!clientStubs) return;
+  for (const [specifier, entry] of Object.entries(clientStubs)) {
+    if (typeof entry === 'string') continue;
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(
+        `${pluginName}: clientStubs[${JSON.stringify(specifier)}] must be an ESM source string or { exports?, reason? }`,
+      );
+    }
+    for (const name of entry.exports ?? []) {
+      validateExportName(pluginName, specifier, name);
+    }
+  }
+}
+
+/**
+ * Generate ES2020-compatible ESM source for a fail-fast stub module that throws an
+ * explicit `PBSSR_CLIENT_STUB_CALLED` error if accessed, called, or constructed at runtime.
+ */
+export function createFailFastStubSource(specifier: string, options: ClientStubOptions = {}): string {
+  const exportsList: string[] = [];
+  const seen = new Set<string>();
+  for (const name of options.exports ?? []) {
+    validateExportName('pb-ssr', specifier, name);
+    if (!seen.has(name)) {
+      seen.add(name);
+      exportsList.push(name);
+    }
+  }
+  const extraReason = options.reason?.trim() ? ` ${options.reason.trim()}` : '';
+  const reasonSuffix = JSON.stringify(
+    '. Guard browser-only code with `typeof window !== "undefined"` or move it to client effects; if runtime execution is required in Goja, provide a compatible polyfill instead of a stub.' +
+      extraReason,
+  );
+  const specLiteral = JSON.stringify(specifier);
+
+  const lines = [
+    `const __SPEC = ${specLiteral};`,
+    `const __SUFFIX = ${reasonSuffix};`,
+    'function __pbssrStubThrow(member) {',
+    '  const label = member ? __SPEC + "." + member : __SPEC;',
+    '  const err = new Error("pbssr: client-only stub \\"" + label + "\\" cannot be called during SSR" + __SUFFIX);',
+    `  err.code = ${JSON.stringify(PBSSR_CLIENT_STUB_CALLED)};`,
+    '  throw err;',
+    '}',
+  ];
+
+  if (exportsList.length > 0) {
+    lines.push(
+      'function __pbssrStubFn(member) {',
+      '  const fn = function() { __pbssrStubThrow(member); };',
+      '  return new Proxy(fn, {',
+      '    get(_target, prop) {',
+      '      if (prop === "__esModule" || prop === "then" || prop === "prototype" || typeof prop === "symbol") return undefined;',
+      '      __pbssrStubThrow(member + "." + String(prop));',
+      '    },',
+      '    apply() { __pbssrStubThrow(member); },',
+      '    construct() { __pbssrStubThrow(member); },',
+      '  });',
+      '}',
+    );
+    for (const name of exportsList) {
+      lines.push(`export const ${name} = __pbssrStubFn(${JSON.stringify(name)});`);
+    }
+  }
+
+  lines.push(
+    'const __defaultExport = new Proxy({}, {',
+    '  get(_target, prop) {',
+    '    if (prop === "__esModule" || prop === "then" || typeof prop === "symbol") return undefined;',
+    '    __pbssrStubThrow(String(prop));',
+    '  },',
+    '});',
+    'export default __defaultExport;',
+  );
+
+  return lines.join('\n');
+}
+
+function findCustomStub(specifier: string, clientStubs: Record<string, ClientStubEntry>): ClientStubEntry | undefined {
   if (Object.prototype.hasOwnProperty.call(clientStubs, specifier)) {
     return clientStubs[specifier];
   }
-  for (const [key, source] of Object.entries(clientStubs)) {
+  for (const [key, entry] of Object.entries(clientStubs)) {
     if (specifier.startsWith(`${key}/`)) {
-      return source;
+      return entry;
     }
   }
   return undefined;
@@ -59,10 +342,14 @@ function findCustomStub(specifier: string, clientStubs: Record<string, string>):
 
 /**
  * Create a resolveId guard plugin that enforces import boundaries:
- * - `client`: rejects server/build-only entrypoints in browser code.
- * - `ssr`: rejects unstubbed Node.js built-in modules in the Goja SSR bundle.
+ * - `client`: rejects server/build-only entrypoints and native modules in browser code.
+ * - `ssr`: rejects unstubbed Node.js built-in modules and undeclared `app:*` native imports in Goja bundles.
  */
-export function createBoundaryGuardPlugin(mode: 'client' | 'ssr'): Plugin {
+export function createBoundaryGuardPlugin(
+  mode: 'client' | 'ssr',
+  options?: { nativeModules?: ReadonlySet<string> },
+): Plugin {
+  const nativeSpecifiers = options?.nativeModules;
   return {
     name: `pb-ssr-boundary-guard-${mode}`,
     enforce: 'pre',
@@ -78,7 +365,18 @@ export function createBoundaryGuardPlugin(mode: 'client' | 'ssr'): Plugin {
             `pb-ssr: cannot import server-only module "${cleanId}" in browser code${fromSuffix}. Move server logic to src/entry-server.* or a server-only module.`,
           );
         }
+        if (cleanId.startsWith('app:') || (nativeSpecifiers && nativeSpecifiers.has(cleanId))) {
+          throw new Error(
+            `pb-ssr: cannot import native module "${cleanId}" in browser code${fromSuffix}. Native modules are only available in the server/Goja runtime.`,
+          );
+        }
         return null;
+      }
+
+      if (cleanId.startsWith('app:')) {
+        throw new Error(
+          `pb-ssr: undeclared native import "${cleanId}"${fromSuffix}. Declare it in ssr.nativeModules (or nativeModules) and register it in nodejs.Options.NativeModules.`,
+        );
       }
 
       if (cleanId.startsWith('node:') || NODE_BUILTINS.has(cleanId)) {
@@ -86,10 +384,10 @@ export function createBoundaryGuardPlugin(mode: 'client' | 'ssr'): Plugin {
         const nodejsHint = NODEJS_POLYFILL_MODULES.has(bareId)
           ? `, or use "pbssr/nodejs" instead of "${cleanId}"`
           : bareId === 'stream'
-            ? ', use nodeStreamStubs() from "pbssr/vite" for unused barrel imports, or alias to "readable-stream" if Node streams are called at runtime'
+            ? ', use nodeStreamStubs() from "pbssr/vite" for unused barrel imports, or alias to "readable-stream" via ssr.polyfills if Node streams are called at runtime'
             : '';
         throw new Error(
-          `pb-ssr: Goja SSR runtime does not include Node.js built-in "${cleanId}"${fromSuffix}. Remove the Node dependency, stub it with clientOnlyPackages/clientStubs${nodejsHint}.`,
+          `pb-ssr: Goja SSR runtime does not include Node.js built-in "${cleanId}"${fromSuffix}. Remove the Node dependency, provide a compatible implementation via ssr.polyfills, or stub unreachable imports with clientOnlyPackages/clientStubs${nodejsHint}.`,
         );
       }
       return null;
@@ -98,16 +396,174 @@ export function createBoundaryGuardPlugin(mode: 'client' | 'ssr'): Plugin {
 }
 
 /**
+ * Create a pre-resolve plugin that maps explicit compatible polyfills in the SSR/library build.
+ */
+export function createPolyfillPlugin(
+  polyfills: ReadonlyMap<string, NormalizedPolyfill>,
+  root: string | (() => string),
+): Plugin {
+  const resolveRoot = () => (typeof root === 'function' ? root() : root);
+  return {
+    name: 'pb-ssr-polyfill',
+    enforce: 'pre',
+    async resolveId(id, importer) {
+      if (id.startsWith('\0')) return null;
+      const cleanId = id.split('?', 1)[0] ?? id;
+      const entry = polyfills.get(cleanId);
+      if (!entry) return null;
+
+      if (entry.source !== undefined) {
+        return `${POLYFILL_PREFIX}${cleanId}`;
+      }
+      if (entry.path !== undefined) {
+        if (entry.path.startsWith('.') || path.isAbsolute(entry.path)) {
+          const absPath = path.resolve(resolveRoot(), entry.path);
+          const resolved = await this.resolve(absPath, importer, { skipSelf: true });
+          return resolved ?? absPath;
+        }
+        const resolved = await this.resolve(entry.path, importer, { skipSelf: true });
+        if (resolved) return resolved;
+        throw new Error(
+          `pb-ssr: could not resolve polyfill target ${JSON.stringify(entry.path)} for specifier ${JSON.stringify(cleanId)}`,
+        );
+      }
+      return null;
+    },
+    load(id) {
+      if (!id.startsWith(POLYFILL_PREFIX)) return null;
+      const specifier = id.slice(POLYFILL_PREFIX.length);
+      return polyfills.get(specifier)?.source ?? null;
+    },
+  };
+}
+
+/**
+ * Generate the virtual Goja CJS `require()` bridge module for a declared native module.
+ */
+export function createNativeModuleBridgeSource(mod: NormalizedNativeModule): string {
+  const idLiteral = JSON.stringify(mod.specifier);
+  const descNote = mod.description?.trim() ? ` (${mod.description.trim()})` : '';
+  const exportLines = mod.exports.map(
+    (name) =>
+      `export const ${name} = __mod[${JSON.stringify(name)}];\n` +
+      `if (typeof ${name} === 'undefined') {\n` +
+      `  const err = new Error('pbssr: native module ' + ${idLiteral} + ' is missing required export ' + ${JSON.stringify(name)});\n` +
+      `  err.code = ${JSON.stringify(PBSSR_NATIVE_MODULE_UNAVAILABLE)};\n` +
+      `  throw err;\n` +
+      `}`,
+  );
+
+  return [
+    `const __hostRequire = typeof globalThis !== 'undefined' ? globalThis.require : undefined;`,
+    `if (typeof __hostRequire !== 'function') {`,
+    `  const err = new Error('pbssr: native module ' + ${idLiteral} + ${JSON.stringify(descNote)} + ' requires pbssr/nodejs with require() enabled');`,
+    `  err.code = ${JSON.stringify(PBSSR_NATIVE_MODULE_UNAVAILABLE)};`,
+    `  throw err;`,
+    `}`,
+    `let __mod;`,
+    `try {`,
+    `  __mod = __hostRequire(${idLiteral});`,
+    `} catch (cause) {`,
+    `  const detail = cause && typeof cause.message === 'string' ? cause.message : String(cause);`,
+    `  const err = new Error('pbssr: native module ' + ${idLiteral} + ' is not registered on this runtime: ' + detail);`,
+    `  err.code = ${JSON.stringify(PBSSR_NATIVE_MODULE_UNAVAILABLE)};`,
+    `  throw err;`,
+    `}`,
+    `if (!__mod || (typeof __mod !== 'object' && typeof __mod !== 'function')) {`,
+    `  const err = new Error('pbssr: native module ' + ${idLiteral} + ' returned an invalid exports object');`,
+    `  err.code = ${JSON.stringify(PBSSR_NATIVE_MODULE_UNAVAILABLE)};`,
+    `  throw err;`,
+    `}`,
+    ...exportLines,
+    `export default __mod;`,
+  ].join('\n');
+}
+
+/**
+ * Generate a fail-fast module for fast Node dev mode when a native module has no dev shim.
+ */
+export function createNativeDevMissingSource(mod: NormalizedNativeModule): string {
+  const idLiteral = JSON.stringify(mod.specifier);
+  const descNote = mod.description?.trim() ? ` (${mod.description.trim()})` : '';
+  const msg = JSON.stringify(
+    `pbssr: native module "${mod.specifier}"${descNote} is not available in fast Node dev mode because no dev shim is configured. ` +
+      `Configure ssr.nativeModules[${idLiteral}].devShim or devShimPath, or switch to pbssr({ dev: { mode: "native" } }) to run against real Goja.`,
+  );
+  const exportLines = mod.exports.map((name) => `export const ${name} = undefined;`);
+  return [
+    `const __err = new Error(${msg});`,
+    `__err.code = ${JSON.stringify(PBSSR_NATIVE_MODULE_UNAVAILABLE)};`,
+    `throw __err;`,
+    ...exportLines,
+    `export default undefined;`,
+  ].join('\n');
+}
+
+/**
+ * Create a pre-resolve plugin that bridges declared native Goja modules to
+ * `globalThis.require(id)` during Goja builds, or wires explicit dev shims /
+ * fail-fast diagnostics during fast Node dev mode.
+ */
+export function createNativeModuleBridgePlugin(
+  nativeModules: ReadonlyMap<string, NormalizedNativeModule>,
+  mode: 'goja' | 'node-dev',
+  root: string | (() => string),
+): Plugin {
+  const resolveRoot = () => (typeof root === 'function' ? root() : root);
+  return {
+    name: `pb-ssr-native-bridge-${mode}`,
+    enforce: 'pre',
+    resolveId(id) {
+      if (id.startsWith('\0')) return null;
+      const cleanId = id.split('?', 1)[0] ?? id;
+      const entry = nativeModules.get(cleanId);
+      if (!entry) return null;
+
+      if (mode === 'goja') {
+        return `${NATIVE_BRIDGE_PREFIX}${cleanId}`;
+      }
+      if (entry.devShimPath !== undefined) {
+        return path.resolve(resolveRoot(), entry.devShimPath);
+      }
+      if (entry.devShim !== undefined) {
+        return `${NATIVE_DEV_SHIM_PREFIX}${cleanId}`;
+      }
+      return `${NATIVE_DEV_MISSING_PREFIX}${cleanId}`;
+    },
+    load(id) {
+      if (mode === 'goja') {
+        if (!id.startsWith(NATIVE_BRIDGE_PREFIX)) return null;
+        const specifier = id.slice(NATIVE_BRIDGE_PREFIX.length);
+        const entry = nativeModules.get(specifier);
+        return entry ? createNativeModuleBridgeSource(entry) : null;
+      }
+      if (id.startsWith(NATIVE_DEV_SHIM_PREFIX)) {
+        const specifier = id.slice(NATIVE_DEV_SHIM_PREFIX.length);
+        return nativeModules.get(specifier)?.devShim ?? null;
+      }
+      if (id.startsWith(NATIVE_DEV_MISSING_PREFIX)) {
+        const specifier = id.slice(NATIVE_DEV_MISSING_PREFIX.length);
+        const entry = nativeModules.get(specifier);
+        return entry ? createNativeDevMissingSource(entry) : null;
+      }
+      return null;
+    },
+  };
+}
+
+/**
  * Create a pre-resolve plugin that stubs client-only packages in the SSR build.
+ * Unreachable stubs throw `PBSSR_CLIENT_STUB_CALLED` if actually accessed/called at runtime.
  */
 export function createClientStubPlugin(
   patterns: Array<string | RegExp> = [],
-  clientStubs: Record<string, string> = {},
+  clientStubs: Record<string, ClientStubEntry> = {},
 ): Plugin {
   return {
     name: 'pb-ssr-client-stub',
     enforce: 'pre',
     resolveId(id) {
+      if (id.startsWith('\0')) return null;
       if (findCustomStub(id, clientStubs) !== undefined || matchesPattern(id, patterns)) {
         return `${STUB_PREFIX}${id}`;
       }
@@ -118,22 +574,48 @@ export function createClientStubPlugin(
         return null;
       }
       const specifier = id.slice(STUB_PREFIX.length);
-      return findCustomStub(specifier, clientStubs) ?? 'export default {};';
+      const custom = findCustomStub(specifier, clientStubs);
+      if (typeof custom === 'string') {
+        return custom;
+      }
+      if (custom && typeof custom === 'object') {
+        return createFailFastStubSource(specifier, custom);
+      }
+      return createFailFastStubSource(specifier);
     },
   };
 }
 
-function flattenPlugins(plugins: readonly PluginOption[]): Plugin[] {
+function flattenPluginsSync(plugins: readonly PluginOption[]): Plugin[] {
   const flat: Plugin[] = [];
   for (const item of plugins) {
     if (!item) continue;
     if (Array.isArray(item)) {
-      flat.push(...flattenPlugins(item));
+      flat.push(...flattenPluginsSync(item));
     } else if (typeof item === 'object' && 'name' in item) {
       flat.push(item as Plugin);
     }
   }
   return flat;
+}
+
+/**
+ * Asynchronously resolve and flatten a `PluginOption` tree returned by an `ssr.plugins()` factory.
+ */
+export async function resolvePluginOptions(input: PluginOption | PluginOption[]): Promise<Plugin[]> {
+  const resolved = await input;
+  if (!resolved) return [];
+  if (Array.isArray(resolved)) {
+    const flat: Plugin[] = [];
+    for (const item of resolved) {
+      flat.push(...(await resolvePluginOptions(item)));
+    }
+    return flat;
+  }
+  if (typeof resolved === 'object' && 'name' in resolved) {
+    return [resolved as Plugin];
+  }
+  return [];
 }
 
 const INTERNAL_VITE_PLUGINS = new Set(['alias', 'commonjs', 'data-uri', 'dynamic-import-vars']);
@@ -146,7 +628,7 @@ export function filterInheritedPlugins(
   plugins: readonly PluginOption[],
   excludePlugins: Array<string | RegExp> = DEFAULT_EXCLUDE_PLUGINS,
 ): Plugin[] {
-  return flattenPlugins(plugins).filter(
+  return flattenPluginsSync(plugins).filter(
     (plugin) =>
       !/^(vite|native|builtin):/.test(plugin.name) &&
       !INTERNAL_VITE_PLUGINS.has(plugin.name) &&
@@ -155,21 +637,32 @@ export function filterInheritedPlugins(
 }
 
 /**
- * Resolve the SSR entry file path if present on disk, or return undefined.
+ * Resolve an entry file path from candidates if present on disk, or return undefined.
  */
-export function tryResolveEntryPath(root: string, entry?: string): string | undefined {
+export function tryResolveEntryFromCandidates(
+  root: string,
+  candidates: readonly string[],
+  entry?: string,
+): string | undefined {
   if (entry !== undefined) {
     const entryAbs = path.resolve(root, entry);
     return fs.existsSync(entryAbs) ? entryAbs : undefined;
   }
 
-  for (const candidate of DEFAULT_ENTRY_CANDIDATES) {
+  for (const candidate of candidates) {
     const candidateAbs = path.resolve(root, candidate);
     if (fs.existsSync(candidateAbs)) {
       return candidateAbs;
     }
   }
   return undefined;
+}
+
+/**
+ * Resolve the SSR entry file path if present on disk, or return undefined.
+ */
+export function tryResolveEntryPath(root: string, entry?: string): string | undefined {
+  return tryResolveEntryFromCandidates(root, DEFAULT_ENTRY_CANDIDATES, entry);
 }
 
 /**
@@ -188,6 +681,25 @@ export function resolveEntryPath(root: string, entry?: string): string {
   const fallbackAbs = path.resolve(root, DEFAULT_ENTRY_CANDIDATES[0]);
   throw new Error(
     `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting a default fetch(request, context) handler, or set pbssr({ entry: '...' }) in your Vite config.`,
+  );
+}
+
+/**
+ * Resolve the library entry file path, probing default index extensions if `entry` is omitted.
+ */
+export function resolveLibraryEntryPath(root: string, entry?: string): string {
+  const resolved = tryResolveEntryFromCandidates(root, DEFAULT_LIBRARY_ENTRY_CANDIDATES, entry);
+  if (resolved) return resolved;
+
+  if (entry !== undefined) {
+    throw new Error(
+      `pb-ssr-library: library entry is missing: ${path.resolve(root, entry)}. Create it exporting your library functions, or update pbssrLibrary({ entry: '...' }) in your Vite config.`,
+    );
+  }
+
+  const fallbackAbs = path.resolve(root, DEFAULT_LIBRARY_ENTRY_CANDIDATES[0]);
+  throw new Error(
+    `pb-ssr-library: library entry is missing: ${fallbackAbs} (also checked ${DEFAULT_LIBRARY_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting your library functions, or set pbssrLibrary({ entry: '...' }) in your Vite config.`,
   );
 }
 
@@ -231,6 +743,23 @@ export function extractFetchHandler(mod: Record<string, unknown>): DevFetchHandl
     return mod.fetch as DevFetchHandler;
   }
   return undefined;
+}
+
+/**
+ * Atomically write a file by writing to a sibling temp file in the same directory and renaming.
+ */
+export function atomicWriteFile(targetAbs: string, content: string | Uint8Array): void {
+  const dir = path.dirname(targetAbs);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpName = `.${path.basename(targetAbs)}.${process.pid}.${++tempFileSeq}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmpPath = path.join(dir, tmpName);
+  try {
+    fs.writeFileSync(tmpPath, content);
+    fs.renameSync(tmpPath, targetAbs);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
 }
 
 export interface GojaBuildConfigOptions {
@@ -293,6 +822,35 @@ export function createGojaBuildOptions(opts: GojaBuildConfigOptions): {
   };
 }
 
+/**
+ * Build the ordered list of internal PBSSR support plugins for a Goja sub-build or library build.
+ */
+export function createGojaSupportPlugins(opts: {
+  root: string | (() => string);
+  polyfills?: ReadonlyMap<string, NormalizedPolyfill>;
+  nativeModules?: ReadonlyMap<string, NormalizedNativeModule>;
+  clientOnlyPackages?: Array<string | RegExp>;
+  clientStubs?: Record<string, ClientStubEntry>;
+  enforceBoundaries: boolean;
+}): Plugin[] {
+  const plugins: Plugin[] = [];
+  if (opts.polyfills && opts.polyfills.size > 0) {
+    plugins.push(createPolyfillPlugin(opts.polyfills, opts.root));
+  }
+  if (opts.nativeModules && opts.nativeModules.size > 0) {
+    plugins.push(createNativeModuleBridgePlugin(opts.nativeModules, 'goja', opts.root));
+  }
+  plugins.push(createClientStubPlugin(opts.clientOnlyPackages ?? [], opts.clientStubs ?? {}));
+  if (opts.enforceBoundaries) {
+    plugins.push(
+      createBoundaryGuardPlugin('ssr', {
+        nativeModules: opts.nativeModules ? new Set(opts.nativeModules.keys()) : undefined,
+      }),
+    );
+  }
+  return plugins;
+}
+
 export interface BuildGojaBundleOptions {
   resolvedConfig: ResolvedConfig;
   entryAbs: string;
@@ -303,10 +861,13 @@ export interface BuildGojaBundleOptions {
   sourcemap: boolean;
   define?: Record<string, string>;
   clientOnlyPackages?: Array<string | RegExp>;
-  clientStubs?: Record<string, string>;
+  clientStubs?: Record<string, ClientStubEntry>;
+  polyfills?: ReadonlyMap<string, NormalizedPolyfill>;
+  nativeModules?: ReadonlyMap<string, NormalizedNativeModule>;
   enforceBoundaries: boolean;
   plugins?: Plugin[];
   jsxAutomatic?: boolean;
+  minify?: BuildOptions['minify'];
 }
 
 /**
@@ -322,7 +883,7 @@ export async function buildGojaBundle(opts: BuildGojaBundleOptions): Promise<voi
     target: opts.target,
     conditions: opts.conditions,
     sourcemap: opts.sourcemap,
-    minify: opts.resolvedConfig.build.minify,
+    minify: opts.minify !== undefined ? opts.minify : opts.resolvedConfig.build.minify,
     isRolldown,
   });
 
@@ -340,9 +901,16 @@ export async function buildGojaBundle(opts: BuildGojaBundleOptions): Promise<voi
     envDir: opts.resolvedConfig.envDir,
     envPrefix: opts.resolvedConfig.envPrefix,
     logLevel: opts.resolvedConfig.logLevel,
+    customLogger: opts.resolvedConfig.customLogger,
     plugins: [
-      createClientStubPlugin(opts.clientOnlyPackages ?? [], opts.clientStubs ?? {}),
-      ...(opts.enforceBoundaries ? [createBoundaryGuardPlugin('ssr')] : []),
+      ...createGojaSupportPlugins({
+        root: opts.resolvedConfig.root,
+        polyfills: opts.polyfills,
+        nativeModules: opts.nativeModules,
+        clientOnlyPackages: opts.clientOnlyPackages,
+        clientStubs: opts.clientStubs,
+        enforceBoundaries: opts.enforceBoundaries,
+      }),
       ...(opts.plugins ?? []),
     ],
     resolve: {
@@ -358,4 +926,84 @@ export async function buildGojaBundle(opts: BuildGojaBundleOptions): Promise<voi
     ssr,
     build: ssrBuildOptions,
   } as vite.InlineConfig);
+}
+
+export interface PublishGojaBundleOptions extends BuildGojaBundleOptions {
+  rootOutDirAbs: string;
+  manifest?: {
+    path: string;
+    data: Record<string, unknown>;
+  };
+  beforePublish?: () => void | Promise<void>;
+}
+
+/**
+ * Build a Goja bundle into an isolated staging directory on the same filesystem,
+ * validate that complete artifacts were produced, and atomically rename them into
+ * place (map -> bundle -> manifest) so Go never observes a half-written file and
+ * failed rebuilds preserve the last valid published bundle.
+ */
+export async function buildAndPublishGojaBundle(opts: PublishGojaBundleOptions): Promise<void> {
+  const targetDir = path.dirname(opts.outAbs);
+  const fileName = path.basename(opts.outAbs);
+  const stageTag = `.pbssr-stage-${process.pid}-${++tempFileSeq}-${crypto.randomBytes(4).toString('hex')}`;
+
+  // Place the staging directory at the same path depth as targetDir whenever possible
+  // (keeping it inside rootOutDirAbs so renameSync stays on the same filesystem and
+  // relative sourcemap source paths remain identical).
+  const targetDirIsRoot = path.resolve(targetDir) === path.resolve(opts.rootOutDirAbs);
+  const stageParent = targetDirIsRoot ? opts.rootOutDirAbs : path.dirname(targetDir);
+  const stageDir = path.join(stageParent, stageTag);
+  const stagedOutAbs = path.join(stageDir, fileName);
+  const stagedMapAbs = `${stagedOutAbs}.map`;
+
+  fs.mkdirSync(stageDir, { recursive: true });
+  try {
+    await buildGojaBundle({
+      ...opts,
+      outAbs: stagedOutAbs,
+    });
+
+    if (!fs.existsSync(stagedOutAbs)) {
+      throw new Error(`pb-ssr: build did not produce expected bundle ${fileName}`);
+    }
+    const stat = fs.statSync(stagedOutAbs);
+    if (stat.size === 0) {
+      throw new Error(`pb-ssr: build produced an empty bundle ${fileName}`);
+    }
+
+    if (opts.sourcemap && fs.existsSync(stagedMapAbs)) {
+      const rawMap = fs.readFileSync(stagedMapAbs, 'utf8');
+      const parsed = JSON.parse(rawMap) as { version?: number; sources?: string[] };
+      if (targetDirIsRoot && Array.isArray(parsed.sources)) {
+        // Staging added one nesting level under rootOutDirAbs; strip one leading "../".
+        parsed.sources = parsed.sources.map((src) => (src.startsWith('../') ? src.slice(3) : src));
+        fs.writeFileSync(stagedMapAbs, JSON.stringify(parsed));
+      }
+    }
+
+    if (opts.beforePublish) {
+      await opts.beforePublish();
+    }
+
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    // Publish .map BEFORE .cjs so Go's reload detector (which watches .cjs) sees the matching map immediately.
+    const targetMapAbs = `${opts.outAbs}.map`;
+    if (opts.sourcemap && fs.existsSync(stagedMapAbs)) {
+      fs.renameSync(stagedMapAbs, targetMapAbs);
+    } else if (!opts.sourcemap && fs.existsSync(targetMapAbs)) {
+      fs.rmSync(targetMapAbs, { force: true });
+    }
+
+    // Atomically swap the server bundle.
+    fs.renameSync(stagedOutAbs, opts.outAbs);
+
+    // Atomically publish server/pbssr-manifest.json last.
+    if (opts.manifest) {
+      atomicWriteFile(opts.manifest.path, JSON.stringify(opts.manifest.data, null, 2) + '\n');
+    }
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
 }

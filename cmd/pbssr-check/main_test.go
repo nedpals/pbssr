@@ -573,6 +573,65 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 			t.Fatalf("got %v, want manifest: email kind error", err)
 		}
 	})
+
+	t.Run("library manifest validates without HTML template or fetch export", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","globalName":"__MY_LIB__","global":"__MY_LIB__","requires":["web.url","web.encoding"]}`
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		libBundle := `globalThis.__MY_LIB__ = {
+			sum(values) { return values.reduce((a, b) => a + b, 0); },
+			async formatURL(base, slug) { return new URL(slug, base).href; }
+		};`
+		if err := os.WriteFile(filepath.Join(dir, "server", "entry-library.cjs"), []byte(libBundle), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// -dir validates library bundle directly without requiring -compile-only, clientDir, or template.
+		var out bytes.Buffer
+		if err := check(ctx, checkOptions{dir: dir, output: &out}); err != nil {
+			t.Fatalf("library -dir check failed: %v", err)
+		}
+		if !strings.Contains(out.String(), "PASS: Goja compiled and initialized library bundle (") {
+			t.Fatalf("unexpected output: %q", out.String())
+		}
+
+		// -dir -compile-only also succeeds.
+		out.Reset()
+		if err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out}); err != nil {
+			t.Fatalf("library -compile-only failed: %v", err)
+		}
+		if !strings.Contains(out.String(), "PASS: Goja compiled and initialized library bundle (") {
+			t.Fatalf("unexpected output: %q", out.String())
+		}
+
+		// Standalone -bundle detects sibling library manifest.
+		out.Reset()
+		if err := check(ctx, checkOptions{bundle: filepath.Join(dir, "server", "entry-library.cjs"), output: &out}); err != nil {
+			t.Fatalf("library -bundle check failed: %v", err)
+		}
+
+		// Passing -url against a library bundle fails clearly at manifest stage.
+		out.Reset()
+		err := check(ctx, checkOptions{dir: dir, requestURL: "http://127.0.0.1/", output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !strings.Contains(err.Error(), `kind "library"`) {
+			t.Fatalf("library with -url: got %v, want manifest: kind \"library\" error", err)
+		}
+
+		// Library manifest requiring an unsupported capability fails manifest stage.
+		badManifest := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","global":"__MY_LIB__","requires":["node.fs"]}`
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(badManifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err = check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
+			t.Fatalf("library unsupported capability: got %v, want manifest: ErrUnsupportedCapability", err)
+		}
+	})
 }
 
 func TestCheckSourceMappedStackDiagnostics(t *testing.T) {

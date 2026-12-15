@@ -45,6 +45,25 @@ func TestBuildManifestContract(t *testing.T) {
 		t.Fatalf("v2 email: %+v %v", manifest, err)
 	}
 
+	v2Library := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","global":"__PB_LIB__","requires":["web.url","web.encoding"]}`
+	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(v2Library)}})
+	if err != nil || manifest.Version != 2 || manifest.Kind != ManifestKindLibrary || manifest.EffectiveKind() != ManifestKindLibrary ||
+		manifest.GlobalName != "__PB_LIB__" || manifest.EffectiveGlobal() != "__PB_LIB__" ||
+		manifest.Template != "" || manifest.ClientDir != "" ||
+		!reflect.DeepEqual(manifest.Requires, []string{"web.url", "web.encoding"}) {
+		t.Fatalf("v2 library: %+v %v", manifest, err)
+	}
+
+	// NewSite must reject library manifests clearly because Site hosts SSR web bundles.
+	if _, err := NewSite(SiteConfig{
+		PublicFS: fstest.MapFS{
+			BuildManifestPath:          &fstest.MapFile{Data: []byte(v2Library)},
+			"server/entry-library.cjs": &fstest.MapFile{Data: []byte(`globalThis.__PB_LIB__ = { add(a, b) { return a + b; } };`)},
+		},
+	}); err == nil || !strings.Contains(err.Error(), `kind "library"`) {
+		t.Fatalf("NewSite with library manifest: got %v, want kind \"library\" error", err)
+	}
+
 	matchingGlobals := `{"version":2,"kind":"ssr","entry":"server/app.cjs","globalName":"__APP__","global":"__APP__","template":"index.html"}`
 	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(matchingGlobals)}})
 	if err != nil || manifest.GlobalName != "__APP__" || manifest.Global != "__APP__" {

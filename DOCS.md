@@ -897,14 +897,26 @@ export default defineConfig({
   plugins: [
     pbssr({
       entry: 'src/entry-server.tsx',           // auto-probes src/entry-server.{tsx,ts,jsx,js}
-      clientOnlyPackages: ['mapbox-gl'],       // stubbed in both vite dev SSR and production build
-      clientStubs: {
-        ...nodeStreamStubs(),                  // optional fail-fast stub for dead node:stream barrel imports
-        'browser-sdk': 'export const init = () => {}; export default {};',
+      dev: {
+        mode: 'node',                          // 'node' (fast default) or 'native' (Goja watch/rebuild)
+        context: (req) => ({ requestId: req.headers['x-request-id'] }),
       },
-      devSsr: true,                            // live SSR middleware in vite dev
-      devContext: (req) => ({ requestId: req.headers['x-request-id'] }),
-      enforceBoundaries: true,                 // reject server imports in browser and Node built-ins in SSR
+      ssr: {
+        // Optional independent SSR plugin factory (avoids sharing mutable state with client plugins)
+        // plugins: () => [react()],
+        conditions: ['worker', 'browser', 'module', 'import', 'default'],
+        target: 'es2020',
+        clientOnlyPackages: ['mapbox-gl'],     // fail-fast proxy stub (throws PBSSR_CLIENT_STUB_CALLED if accessed)
+        clientStubs: {
+          ...nodeStreamStubs(),                // optional fail-fast stub for dead node:stream barrel imports
+          'browser-sdk': { exports: ['init'], reason: 'Call only inside client effects.' },
+        },
+        // Explicit compatible polyfills (real runtime implementations, unlike fail-fast stubs)
+        // polyfills: { 'node:events': 'events' },
+        // Explicit named native imports bridged to per-runtime CommonJS globalThis.require(id)
+        // nativeModules: { 'app:kv': { exports: ['get', 'has'], devShimPath: './src/dev-kv.ts' } },
+      },
+      enforceBoundaries: true,                 // reject server/native imports in browser and Node built-ins in SSR
       sourcemap: true,                         // emit private dist/server/entry-server.cjs.map (set false to opt out)
       requires: ['web.fetch', 'web.streams.readable'], // optional manifest capability requirements
     }),
@@ -912,15 +924,43 @@ export default defineConfig({
 });
 ```
 
-For dependencies that transitively import `node:stream` from a barrel without executing Node streams under `browser`/`worker` conditions, spread `nodeStreamStubs()` (or alias `node:stream` to `pbssr/node-stream-stub` in other bundlers). Every stubbed class or helper throws an explicit `PBSSR_NODE_STREAM_UNSUPPORTED` error if called at runtime rather than silently returning broken no-ops. If your bundle actually calls Node streams at runtime, alias `node:stream` to upstream `readable-stream` (plus its `buffer` and `events` dependencies) instead.
+All legacy top-level options (`clientOnlyPackages`, `clientStubs`, `conditions`, `target`, `devSsr`, `devContext`, `excludePlugins`, `define`) remain supported alongside the structured `dev` and `ssr` blocks.
 
-During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle to `dist/server/entry-server.cjs` with a private external source map (`dist/server/entry-server.cjs.map` by default; opt out with `sourcemap: false`, never emitted into `clientDir`), and writes the v2 `dist/server/pbssr-manifest.json` (`kind: "ssr"` plus optional `requires`). Standalone `pbssrEmail()` builds similarly emit private external maps in `dist/server/` and a `kind: "email"` manifest (co-hosted email builds leave the SSR manifest intact). Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, or `server-only`, and SSR builds fail fast if an unstubbed Node.js built-in is imported.
+- **Fail-fast stubs vs compatible polyfills:** `clientOnlyPackages` and object entries in `clientStubs` (`{ exports?, reason? }`) generate fail-fast stubs that throw `PBSSR_CLIENT_STUB_CALLED` if accessed, called, or constructed at runtime rather than returning silent empty no-ops. For dependencies that transitively import `node:stream` from a barrel without executing Node streams under `browser`/`worker` conditions, spread `nodeStreamStubs()` (or alias `node:stream` to `pbssr/node-stream-stub` in other bundlers); every stubbed API throws `PBSSR_NODE_STREAM_UNSUPPORTED` if called. When a module must actually execute at runtime in Goja, configure a real implementation via `ssr.polyfills` (for example aliasing `node:stream` to upstream `readable-stream`) instead of a stub.
+- **Named native imports (`ssr.nativeModules`):** Bridges declared specifiers (such as `'app:kv'`) to `globalThis.require(id)` in Goja builds (paired with `nodejs.New(nodejs.Options{ NativeModules: ... })`) and verifies every declared export during bundle initialization. In fast Node dev mode (`dev.mode: 'node'`), supply `devShim` or `devShimPath`; native modules without a dev shim fail explicitly with `PBSSR_NATIVE_MODULE_UNAVAILABLE` rather than emitting an empty stub. Importing native modules or `app:*` specifiers in browser code is rejected when `enforceBoundaries: true`.
 
-During `vite dev`, the plugin intercepts HTML navigations, runs `server.transformIndexHtml` and `server.ssrLoadModule`, merges `devContext(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the dev server origin (through Vite's `server.proxy`) with same-origin cookies, and falls back to the SPA shell on errors.
+During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle into a staging directory, and atomically publishes `dist/server/entry-server.cjs`, its private external source map (`dist/server/entry-server.cjs.map` by default; opt out with `sourcemap: false`, never emitted into `clientDir`), and the v2 `dist/server/pbssr-manifest.json` (`kind: "ssr"` plus optional `requires`). Standalone `pbssrEmail()` builds similarly emit private external maps in `dist/server/` and a `kind: "email"` manifest (co-hosted email builds leave the SSR manifest intact). Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, `pbssr/email`, `server-only`, or native modules, and SSR builds fail fast if an unstubbed Node.js built-in or undeclared `app:*` import is encountered.
+
+During `vite dev`:
+
+- **Fast Node dev mode (`dev: { mode: 'node' }`, default):** intercepts HTML navigations, runs `server.transformIndexHtml` and `server.ssrLoadModule`, merges `dev.context(req)` / `devContext(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the dev server origin (through Vite's `server.proxy`) with same-origin cookies, and falls back to the SPA shell on errors.
+- **Native Goja dev mode (`dev: { mode: 'native' }`):** disables Node SSR middleware completely (no silent fallback to Node SSR). Vite serves client assets and HMR while watching source files and running the same production Goja CJS bundling pipeline into a staging directory, atomically publishing `server/entry-server.cjs.map`, `server/entry-server.cjs`, `server/pbssr-manifest.json`, and dev-transformed `client/index.html` into `dev.outDir` (default `dist/`) for Go hosts using `SiteConfig{ Dev: true }` or `BundleFile(...).WithDevReload()`. Failed rebuilds log actionable diagnostics and preserve the last valid published bundle on disk.
+
+### General-purpose library builds (`pbssrLibrary`)
+
+To compile a pure TypeScript/JavaScript library for Goja without HTML, client assets, or an HTTP/SSR handler, use `pbssrLibrary` from `pbssr/vite`:
+
+```ts
+import { defineConfig } from 'vite';
+import { pbssrLibrary } from 'pbssr/vite';
+
+export default defineConfig({
+  plugins: [
+    pbssrLibrary({
+      entry: 'src/index.ts',
+      global: '__PB_SSR__',
+      requires: ['web.url', 'web.encoding'],
+      // Optional nativeModules, polyfills, clientStubs, sourcemap (default true)
+    }),
+  ],
+});
+```
+
+`pbssrLibrary()` reuses the same ES2020 Goja IIFE builder, emits `dist/server/entry-library.cjs` + private external `.map` + a `"kind": "library"` `dist/server/pbssr-manifest.json` (no `template` or `clientDir`), and executes directly from Go via `runtime.New` + `runtime.Call[T]` (and validates via `pbssr-check -dir ./dist`).
 
 ### Vite dev (Node) vs production (Goja)
 
-Because `vite dev` runs your server entry in Node while production runs the compiled bundle in Goja, code that passes in dev can still fail in production. Keep these differences in mind:
+Because fast `vite dev` (`dev.mode: 'node'`) runs your server entry in Node while production runs the compiled bundle in Goja, code that passes in fast dev can still fail in production. Switch to `dev: { mode: 'native' }` for production-equivalent Goja development, or keep these fast-mode differences in mind:
 
 | Dimension | Vite dev (Node) | Production (Goja) |
 | --- | --- | --- |
@@ -1015,7 +1055,7 @@ Smoke-test any built `dist/` directory inside real Goja before shipping:
 go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health -fixture ./fixtures.json
 ```
 
-`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes one or more `GET` requests in Goja (repeatable or comma-separated `-url`), and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`). Pass `-compile-only` to validate the manifest, initialize the bundle in Goja and check the callable SSR entry without rendering a route.
+`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes one or more `GET` requests in Goja (repeatable or comma-separated `-url`), and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`). Pass `-compile-only` to validate the manifest, initialize the bundle in Goja and check the callable SSR entry without rendering a route. For `"kind": "library"` manifests emitted by `pbssrLibrary()`, `pbssr-check -dir` (with or without `-compile-only`) validates the manifest, capability requirements, and Goja library initialization without requiring an HTML template or HTTP `fetch` export (and rejects `-url`).
 
 `pbssr-check` reports:
 

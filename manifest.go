@@ -14,8 +14,9 @@ const BuildManifestPath = "server/pbssr-manifest.json"
 type ManifestKind string
 
 const (
-	ManifestKindSSR   ManifestKind = "ssr"
-	ManifestKindEmail ManifestKind = "email"
+	ManifestKindSSR     ManifestKind = "ssr"
+	ManifestKindEmail   ManifestKind = "email"
+	ManifestKindLibrary ManifestKind = "library"
 )
 
 // BuildManifest connects the Vite output to a Go host. It is a PBSSR descriptor,
@@ -64,9 +65,9 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 		return nil, fmt.Errorf("pbssr: unsupported build manifest %q version %d (expected 1 or 2)", BuildManifestPath, manifest.Version)
 	}
 	switch manifest.Kind {
-	case "", ManifestKindSSR, ManifestKindEmail:
+	case "", ManifestKindSSR, ManifestKindEmail, ManifestKindLibrary:
 	default:
-		return nil, fmt.Errorf("pbssr: invalid build manifest %q kind %q (expected %q or %q)", BuildManifestPath, manifest.Kind, ManifestKindSSR, ManifestKindEmail)
+		return nil, fmt.Errorf("pbssr: invalid build manifest %q kind %q (expected %q, %q, or %q)", BuildManifestPath, manifest.Kind, ManifestKindSSR, ManifestKindEmail, ManifestKindLibrary)
 	}
 	if manifest.GlobalName != "" && manifest.Global != "" && manifest.GlobalName != manifest.Global {
 		return nil, fmt.Errorf("pbssr: build manifest %q has conflicting globalName %q and global %q", BuildManifestPath, manifest.GlobalName, manifest.Global)

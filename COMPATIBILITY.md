@@ -14,10 +14,10 @@ replacement build system or a drop-in deployment adapter for every web framework
 | React 19 (`renderToString` & `renderToReadableStream` + `mountReact`) | Tested | `<Suspense>` streaming, head hoisting, and bootstrap hydration |
 | Preact SSR | Tested | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects |
 | Vue 3 SSR | Tested | `@vue/server-renderer`, escaped HTML, per-request app creation |
-| Vite 5-8 build + dev SSR | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), `devSsr` middleware, `server.proxy` |
+| Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node `devSsr` and atomic native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), and `pbssrLibrary` (`kind: "library"`) |
 | `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
-| `pbssr-check` CLI | Tested | Bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
+| `pbssr-check` CLI | Tested | SSR and `"kind": "library"` manifest validation, bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
 | Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`, opt-in `node:async_hooks`) | Experimental | Shared `require.Registry` with trusted `FS`/`SourceLoader` overrides; opt-in `EnableAsyncLocalStorage` exposes minimal `AsyncLocalStorage` (`run`/`getStore` only; requires `nodejs.New`) |
 | Optional `pbssr/asynccontext` (`AsyncLocalStorage`) | Experimental | Minimal `run`/`getStore` wired into Goja Promises, zero-delay timers, `MessageChannel`, and `TryDispatchAsync`/`fetch`; generation-tagged against cross-run resurrection; **not** a security isolation boundary |
 | TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + full-document hydration and `@tanstack/react-router-ssr-query` verified in the standalone Goja/Chromium example with a `node:stream` build stub; progressive HTML streaming remains experimental |
