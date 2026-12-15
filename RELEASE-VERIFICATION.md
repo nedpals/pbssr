@@ -178,6 +178,21 @@ Local verification on macOS arm64 from the branch based on
 
 ## Remaining release gates
 
+### Go module ZIP preflight
+
+From `pbssr/`, run the manual check against the committed release candidate:
+
+```sh
+GOTOOLCHAIN=go1.27.5 ./scripts/verify-go-module-zip.sh HEAD
+```
+
+The check archives the chosen Git revision and uses the pinned Go module ZIP
+builder to verify that both the embedded `web-streams-polyfill` distribution and
+its upstream license ship byte-for-byte in the core module ZIP. Go module ZIPs
+omit directories named `vendor`. [Go Modules Reference](https://go.dev/ref/mod#zip-files)
+
+### External verification
+
 - Run the hosted Linux and Vite 5–8 matrix, native Windows and hosted macOS filesystem
   jobs, and browser hydration checks. The [master run after #209](https://github.com/nedpals/playground/actions/runs/49485807900)
   had 14 jobs and zero executed steps. Record results for the native platform

@@ -15,8 +15,9 @@ var shimCloneJS string
 
 // This is dist/polyfill.js from web-streams-polyfill@4.3.0, embedded so Go
 // consumers get the same stream constructors without a JavaScript build step.
+// Go module ZIPs omit directories named vendor.
 //
-//go:embed shims/vendor/web-streams-polyfill/polyfill.js
+//go:embed shims/third_party/web-streams-polyfill/polyfill.js
 var webStreamsPolyfillJS string
 
 //go:embed shims/streams.js
