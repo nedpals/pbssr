@@ -5,6 +5,60 @@ locally on 2026-12-15 from the verification branch based on master at
 `20028feb` ([#209](https://github.com/nedpals/playground/pull/209)). The test
 environment was macOS arm64 with Go 1.27.4, Node 24.18.0 and pnpm 11.9.0.
 
+## Web compatibility expansion (branch `pbssr/wpt-fuzz-coverage`)
+
+Local evidence collected on 2026-12-15 from `pbssr-wpt-fuzz-coverage` based on
+master `d0481f24`, on macOS arm64 with Go 1.27.5 (`GOTOOLCHAIN=go1.27.5`), Node
+24.18.0, and the repository's pnpm 11.9.0 package-manager setup.
+
+The pinned WPT snapshot (`wpt@5cd8e3fa`), expected/executed/passed counts,
+per-suite expected-failure baseline, intentional exclusions, and differential
+scope boundaries are published in
+[runtime/testdata/wpt/README.md](runtime/testdata/wpt/README.md).
+
+- **Pinned WPT expansion:** 1,883 cases executed (1,830 pinned upstream WPT +
+  53 local contracts), 1,843 passed, 40 pinned expected failures, 0 skipped.
+  `pbssr/runtime` executes 1,548 (1,546 passed, 2 expected failures), including
+  all 896 rows of upstream `urltestdata.json` and expanded URL/URLSearchParams,
+  Abort, and Streams suites. `pbssr/fetch` executes 335 (297 passed, 38 expected
+  failures), adding pinned upstream Headers/Request/Response/Fetch suites.
+  Exact expected counts remain enforced by the runners; expected failures are
+  pinned by test name/status and are not counted as passes.
+- **Differential Node-vs-Goja:** a shared contract
+  (`pbssr/testdata/webcompat-contract.cjs`) compares normalized URL,
+  URLSearchParams, encoding, Abort, Streams, Headers, Request, and Response
+  outputs plus 64 seeded URL/search-parameter and 64 seeded Headers property
+  sequences against Node 24.18.0. A second contract
+  (`pbssr/nodejs/testdata/node-compat-contract.cjs`) compares the declared
+  optional Buffer/`util.format`/`node:url` subset. All differential tests
+  passed with Node present; they still execute the Goja half when Node is
+  absent and skip only the Node comparison.
+- **JS-native properties:** `js-test/web-compat.test.ts` passed as part of
+  `pnpm test`: 104 tests in 5 files, including deterministic shared-contract
+  checks and seeded properties for 256 URL/URLSearchParams cases, 128 Headers
+  operation sequences, and 128 Request/Response clone bodies.
+- **Local race suites:** from `pbssr/`,
+  `GOTOOLCHAIN=go1.27.5 go test -race -count=1 ./...` passed across all 12
+  core packages; `cd nodejs && GOTOOLCHAIN=go1.27.5 go test -race -count=1
+  ./...` passed; `cd pocketbase && GOTOOLCHAIN=go1.27.5 go test -race -count=1
+  ./...` passed. `pnpm typecheck` passed.
+- **Commands used:**
+  ```sh
+  GOTOOLCHAIN=go1.27.5 go test -race -count=1 -v ./runtime -run '^(TestWebPlatform|TestDifferentialNodeVsGojaWebCompatibility)$'
+  GOTOOLCHAIN=go1.27.5 go test -race -count=1 -v ./fetch -run '^(TestFetchWebAPIContracts|TestDifferentialNodeVsGojaFetchWebCompatibility)$'
+  (cd nodejs && GOTOOLCHAIN=go1.27.5 go test -race -count=1 -v . -run '^TestDifferentialNodeVsGojaNodeModulesCompatibility$')
+  GOTOOLCHAIN=go1.27.5 go test -race -count=1 ./...
+  (cd nodejs && GOTOOLCHAIN=go1.27.5 go test -race -count=1 ./...)
+  (cd pocketbase && GOTOOLCHAIN=go1.27.5 go test -race -count=1 ./...)
+  pnpm test
+  pnpm typecheck
+  ```
+
+This is scoped compatibility evidence, not a universal Web/Node compliance
+claim. Hosted CI, scheduled fuzz runs, external clean installation, both
+consumer release matrices, and the remaining #140 gates are unchanged by this
+branch.
+
 ## Compatibility and properties
 
 From `pbssr/`:
@@ -19,7 +73,8 @@ go test -race ./runtime -run '^TestSustainedRuntimeResources$' -count=5 -v
 - The [Web API suites](runtime/testdata/wpt/README.md) executed and passed 160
   cases, including 107 pinned upstream WPT cases and 53 local PBSSR contracts.
   There were zero skips or expected failures. The vendored JavaScript and
-  selected URL data rows matched the pinned revision.
+  selected URL data rows matched the pinned revision. (Superseded by the
+  expanded 1,883-case WPT run in the section above.)
 - `check.sh` passed on retry with Go vet and the race detector across the five
   listed modules, plus required built SSR fixtures and React/Vite fixture and
   compile checks. A concurrent local run had timed out in the existing

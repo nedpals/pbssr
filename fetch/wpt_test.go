@@ -112,19 +112,111 @@ func TestFetchWebAPIContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	readUpstream := func(name string) string {
+		return readFetchWPT(t, filepath.Join("testdata", "wpt", "upstream", name))
+	}
+	withFetchUtils := func(name string) string {
+		return readUpstream("resources/utils.js") + "\n" + readUpstream(name)
+	}
+	fail := func(names ...string) map[string]int {
+		out := make(map[string]int, len(names))
+		for _, name := range names {
+			out[name] = 1
+		}
+		return out
+	}
+
 	suites := []struct {
 		name   string
 		source string
 		count  int
+		fails  map[string]int
 	}{
+		// Locally authored contract suites.
 		{name: "headers_contract", source: readFetchWPT(t, filepath.Join("testdata", "wpt", "headers-contract.any.js")), count: 6},
 		{name: "request_contract", source: readFetchWPT(t, filepath.Join("testdata", "wpt", "request-contract.any.js")), count: 6},
 		{name: "response_contract", source: readFetchWPT(t, filepath.Join("testdata", "wpt", "response-contract.any.js")), count: 6},
 		{name: "fetch_contract", source: readFetchWPT(t, filepath.Join("testdata", "wpt", "fetch-contract.any.js")), count: 10},
+		// Pinned upstream WPT fixtures (wpt@5cd8e3fa).
+		{name: "headers_casing", source: readUpstream("headers/headers-casing.any.js"), count: 4},
+		{name: "headers_combine", source: readUpstream("headers/headers-combine.any.js"), count: 6},
+		{name: "headers_normalize", source: readUpstream("headers/headers-normalize.any.js"), count: 3},
+		{name: "headers_structure", source: readUpstream("headers/headers-structure.any.js"), count: 8},
+		{name: "headers_errors", source: readUpstream("headers/headers-errors.any.js"), count: 18, fails: fail(
+			"Create headers giving bad header value as init argument",
+			"Check headers set with an invalid value invalidĀ",
+			"Check headers append with an invalid value invalidĀ",
+		)},
+		{name: "headers_basic", source: readUpstream("headers/headers-basic.any.js"), count: 23, fails: fail(
+			"Create headers with null should throw",
+			"Create headers with 1 should throw",
+			"Create headers with existing headers with custom iterator",
+			"Check keys method",
+			"Check values method",
+			"Check entries method",
+			"Iteration skips elements removed while iterating",
+			"Removing elements already iterated over causes an element to be skipped during iteration",
+			"Appending a value pair during iteration causes it to be reached during iteration",
+			"Prepending a value pair before the current element position causes it to be skipped during iteration and adds the current element a second time",
+		)},
+		{name: "request_constructor_init_body_override", source: readUpstream("request/request-constructor-init-body-override.any.js"), count: 2},
+		{name: "request_consume_empty", source: readUpstream("request/request-consume-empty.any.js"), count: 14},
+		{name: "request_consume", source: withFetchUtils("request/request-consume.any.js"), count: 45},
+		{name: "request_init_002", source: readUpstream("request/request-init-002.any.js"), count: 8, fails: fail(
+			"Initialize Request's body with \"[object Object]\", multipart/form-data",
+		)},
+		{name: "request_init_contenttype", source: readUpstream("request/request-init-contenttype.any.js"), count: 18, fails: fail(
+			"Default Content-Type for Request with FormData body",
+		)},
+		{name: "request_disturbed", source: withFetchUtils("request/request-disturbed.any.js"), count: 9, fails: fail(
+			"Input request used for creating new request became disturbed",
+			"Input request used for creating new request became disturbed even if body is not used",
+			"Request construction failure should not set \"bodyUsed\"",
+		)},
+		{name: "response_consume_empty", source: readUpstream("response/response-consume-empty.any.js"), count: 14},
+		{name: "response_error_from_stream", source: readUpstream("response/response-error-from-stream.any.js"), count: 14},
+		{name: "response_init_001", source: readUpstream("response/response-init-001.any.js"), count: 9},
+		{name: "response_init_002", source: withFetchUtils("response/response-init-002.any.js"), count: 8, fails: fail(
+			"Initialize Response's body with multipart/form-data",
+		)},
+		{name: "response_init_contenttype", source: readUpstream("response/response-init-contenttype.any.js"), count: 18, fails: fail(
+			"Default Content-Type for Response with FormData body",
+		)},
+		{name: "response_static_error", source: readUpstream("response/response-static-error.any.js"), count: 2, fails: fail(
+			"the 'guard' of the Headers instance should be immutable",
+		)},
+		{name: "response_static_json", source: readUpstream("response/response-static-json.any.js"), count: 16, fails: fail(
+			"Throws TypeError when calling static json() with a status of 204",
+			"Throws TypeError when calling static json() with a status of 205",
+			"Throws TypeError when calling static json() with a status of 304",
+			"Check static json() throws when data is not encodable",
+		)},
+		{name: "response_static_redirect", source: readUpstream("response/response-static-redirect.any.js"), count: 11, fails: fail(
+			"Check error returned when giving invalid url to redirect()",
+			"Check error returned when giving invalid status to redirect(), status = 200",
+			"Check error returned when giving invalid status to redirect(), status = 309",
+			"Check error returned when giving invalid status to redirect(), status = 400",
+			"Check error returned when giving invalid status to redirect(), status = 500",
+		)},
+		{name: "response_consume_stream", source: withFetchUtils("response/response-consume-stream.any.js"), count: 15, fails: fail(
+			"Read form data response's body as readableStream with mode=undefined",
+			"Read blob response's body as readableStream with mode=byob",
+			"Read text response's body as readableStream with mode=byob",
+			"Read URLSearchParams response's body as readableStream with mode=byob",
+			"Read array buffer response's body as readableStream with mode=byob",
+			"Read form data response's body as readableStream with mode=byob",
+			"Reading with offset from Response stream",
+		)},
+		{name: "fetch_request_head", source: readUpstream("basic/request-head.any.js"), count: 1},
+		{name: "fetch_abort_request", source: readUpstream("abort/request.any.js"), count: 18},
+		{name: "fetch_body_mime_type", source: readUpstream("body/mime-type.any.js"), count: 20},
+		{name: "fetch_body_formdata", source: readUpstream("body/formdata.any.js"), count: 3, fails: fail(
+			"Consume multipart/form-data headers case-insensitively",
+		)},
 	}
 
-	const wantTotalExecuted = 28
-	const wantTotalPassed = 28
+	const wantTotalExecuted = 335
+	const wantTotalPassed = 297
 	totalExecuted, totalPassed := 0, 0
 
 	allow, err := fetch.AllowRoutes(
@@ -145,8 +237,9 @@ func TestFetchWebAPIContracts(t *testing.T) {
 		t.Run(suite.name, func(t *testing.T) {
 			bundle := strings.Join([]string{harness, fetchWPTStart, suite.source, fetchWPTFinish}, "\n")
 			rt := runtime.New(runtime.Config{
-				BundleBytes: []byte(bundle),
-				BundleName:  suite.name + ".js",
+				BundleBytes:   []byte(bundle),
+				BundleName:    suite.name + ".js",
+				RenderTimeout: -1,
 				Modules: []runtime.Module{
 					fetch.New(fetch.Config{
 						Handler:              handler,
@@ -169,12 +262,25 @@ func TestFetchWebAPIContracts(t *testing.T) {
 				t.Errorf("ran %d tests, want %d", res.Count, suite.count)
 			}
 			passed := res.Count - len(res.Failures)
+			wantPassed := suite.count - len(suite.fails)
+			if passed != wantPassed {
+				t.Errorf("passed %d tests, want %d", passed, wantPassed)
+			}
+			actual := make(map[string]int, len(res.Failures))
 			for _, failure := range res.Failures {
-				t.Errorf("%q (status %d): %s", failure.Name, failure.Status, failure.Message)
+				actual[failure.Name] = failure.Status
+				if suite.fails[failure.Name] != failure.Status {
+					t.Errorf("%q (status %d): %s", failure.Name, failure.Status, failure.Message)
+				}
+			}
+			for name, status := range suite.fails {
+				if actual[name] != status {
+					t.Errorf("expected failure %q changed status; update the baseline", name)
+				}
 			}
 			totalExecuted += res.Count
 			totalPassed += passed
-			t.Logf("%d/%d passed", passed, res.Count)
+			t.Logf("%d/%d passed, %d expected failures", passed, res.Count, len(suite.fails))
 		})
 	}
 	if totalExecuted != wantTotalExecuted || totalPassed != wantTotalPassed {

@@ -28,9 +28,10 @@ var __PB_SSR__ = { run: () => wptCompletion };
 `
 
 const wptURLCases = `
-for (const row of urlCases) {
+urlCases.forEach((row, index) => {
+  if (typeof row !== 'object' || row === null) return;
   test(() => {
-    const makeURL = () => row.base === null ? new URL(row.input) : new URL(row.input, row.base);
+    const makeURL = () => row.base == null ? new URL(row.input) : new URL(row.input, row.base);
     if (row.failure) {
       assert_throws_js(TypeError, makeURL);
       return;
@@ -39,8 +40,8 @@ for (const row of urlCases) {
     for (const key of ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) {
       if (Object.prototype.hasOwnProperty.call(row, key)) assert_equals(url[key], row[key], key);
     }
-  }, JSON.stringify([row.input, row.base]));
-}
+  }, index + ' ' + JSON.stringify([row.input, row.base]));
+});
 `
 
 type wptFailure struct {
@@ -68,6 +69,18 @@ func readWPT(t *testing.T, name string) string {
 func TestWebPlatform(t *testing.T) {
 	harness := readWPT(t, "testharness.js")
 	urlCases := "const urlCases = " + readWPT(t, "urltestdata.json") + ";"
+	withDeps := func(name string, deps ...string) string {
+		src := readWPT(t, name)
+		if len(deps) == 0 {
+			return src
+		}
+		parts := make([]string, 0, len(deps)+1)
+		for _, dep := range deps {
+			parts = append(parts, readWPT(t, dep))
+		}
+		parts = append(parts, src)
+		return strings.Join(parts, "\n")
+	}
 	suites := []struct {
 		name   string
 		source string
@@ -76,8 +89,22 @@ func TestWebPlatform(t *testing.T) {
 	}{
 		// Pinned upstream WPT fixtures (wpt@5cd8e3fa).
 		{name: "streams_constructor", source: readWPT(t, "constructor.any.js"), count: 1},
-		{name: "streams_reader", source: readWPT(t, "rs-utils.js") + "\n" + readWPT(t, "default-reader.any.js"), count: 29},
-		{name: "url_constructor", source: urlCases + wptURLCases, count: 20},
+		{name: "streams_reader", source: withDeps("default-reader.any.js", "rs-utils.js"), count: 29},
+		{name: "streams_readable_reentrant_strategies", source: withDeps("streams-readable-reentrant-strategies.any.js", "streams-recording-streams.js", "rs-utils.js", "streams-test-utils.js"), count: 10},
+		{name: "streams_readable_tee", source: withDeps("streams-readable-tee.any.js", "rs-utils.js", "streams-test-utils.js", "streams-recording-streams.js", "streams-rs-test-templates.js"), count: 26},
+		{name: "streams_transform_backpressure", source: withDeps("streams-transform-backpressure.any.js", "streams-recording-streams.js", "streams-test-utils.js"), count: 14},
+		{name: "streams_transform_errors", source: withDeps("streams-transform-errors.any.js", "streams-test-utils.js"), count: 21},
+		{name: "streams_transform_flush", source: withDeps("streams-transform-flush.any.js", "streams-test-utils.js"), count: 6},
+		{name: "streams_transform_general", source: withDeps("streams-transform-general.any.js", "streams-test-utils.js", "rs-utils.js"), count: 26},
+		{name: "streams_transform_properties", source: readWPT(t, "streams-transform-properties.any.js"), count: 6},
+		{name: "streams_writable_aborting", source: withDeps("streams-writable-aborting.any.js", "streams-test-utils.js", "streams-recording-streams.js"), count: 65},
+		{name: "streams_writable_close", source: withDeps("streams-writable-close.any.js", "streams-test-utils.js", "streams-recording-streams.js"), count: 26},
+		{name: "streams_writable_general", source: readWPT(t, "streams-writable-general.any.js"), count: 16, fails: map[string]int{
+			"WritableStream's strategy.size should not be called as a method": 1,
+		}},
+		{name: "streams_writable_properties", source: readWPT(t, "streams-writable-properties.any.js"), count: 8},
+		{name: "streams_writable_write", source: withDeps("streams-writable-write.any.js", "streams-test-utils.js", "streams-recording-streams.js"), count: 13},
+		{name: "url_constructor", source: urlCases + wptURLCases, count: 896},
 		{name: "url_searchparams", source: readWPT(t, "url-searchparams.any.js"), count: 4},
 		{name: "url_searchparams_append", source: readWPT(t, "urlsearchparams-append.any.js"), count: 4},
 		{name: "url_searchparams_delete", source: readWPT(t, "urlsearchparams-delete.any.js"), count: 8},
@@ -85,20 +112,36 @@ func TestWebPlatform(t *testing.T) {
 		{name: "url_searchparams_has", source: readWPT(t, "urlsearchparams-has.any.js"), count: 4},
 		{name: "url_searchparams_sort", source: readWPT(t, "urlsearchparams-sort.any.js"), count: 17},
 		{name: "url_searchparams_stringifier", source: readWPT(t, "urlsearchparams-stringifier.any.js"), count: 14},
+		{name: "url_searchparams_get", source: readWPT(t, "urlsearchparams-get.any.js"), count: 2},
+		{name: "url_searchparams_getall", source: readWPT(t, "urlsearchparams-getall.any.js"), count: 2},
+		{name: "url_searchparams_set", source: readWPT(t, "urlsearchparams-set.any.js"), count: 2},
+		{name: "url_searchparams_size", source: readWPT(t, "urlsearchparams-size.any.js"), count: 4},
+		{name: "url_statics_canparse", source: readWPT(t, "url-statics-canparse.any.js"), count: 8},
+		{name: "url_statics_parse", source: readWPT(t, "url-statics-parse.any.js"), count: 8},
+		{name: "url_tojson", source: readWPT(t, "url-tojson.any.js"), count: 1},
+		{name: "url_setters_stripping", source: readWPT(t, "url-setters-stripping.any.js"), count: 260},
+		{name: "abort_event", source: readWPT(t, "abort-event.any.js"), count: 16, fails: map[string]int{
+			"the abort event should have the right properties": 1,
+		}},
 		// Locally authored contract suites for declared pbssr/runtime Web APIs.
 		{name: "url_contract", source: readWPT(t, "url-contract.any.js"), count: 8},
 		{name: "transform_streams_contract", source: readWPT(t, "transform-streams-contract.any.js"), count: 9},
 		{name: "abort_contract", source: readWPT(t, "abort-contract.any.js"), count: 8},
 	}
 
-	const wantTotalExecuted = 132
-	const wantTotalPassed = 132
+	const wantTotalExecuted = 1548
+	const wantTotalPassed = 1546
 	totalExecuted, totalPassed := 0, 0
 
 	for _, suite := range suites {
 		t.Run(suite.name, func(t *testing.T) {
 			bundle := strings.Join([]string{harness, wptStart, suite.source, wptFinish}, "\n")
-			r := newTestRuntime(t, bundle, func(cfg *runtime.Config) { cfg.BundleName = suite.name + ".js" })
+			r := newTestRuntime(t, bundle, func(cfg *runtime.Config) {
+				cfg.BundleName = suite.name + ".js"
+				// The 896-row URL matrix can exceed the 3s default under -race
+				// scheduling contention; preserve the test's exact suite budget.
+				cfg.RenderTimeout = -1
+			})
 			res, err := runtime.Call[wptResult](r, t.Context(), "run")
 			if err != nil {
 				t.Fatal(err)
