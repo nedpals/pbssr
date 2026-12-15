@@ -5,7 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	goruntime "runtime"
 	"testing"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 func BenchmarkRenderWarmPool(b *testing.B) {
@@ -37,7 +40,7 @@ globalThis.__PB_SSR__ = {
 		}
 		_, _ = io.Copy(io.Discard, res.Body)
 		_ = res.Body.Close()
-		if res.StatusCode != 200 {
+		if res.StatusCode != http.StatusOK {
 			b.Fatalf("unexpected status %d", res.StatusCode)
 		}
 	}
@@ -116,7 +119,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
-		res, err := r.Fetch(req, FetchOptions{})
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -175,7 +178,7 @@ globalThis.__PB_SSR__ = {
 			}
 			_, _ = io.Copy(io.Discard, res.Body)
 			_ = res.Body.Close()
-			if res.StatusCode != 200 {
+			if res.StatusCode != http.StatusOK {
 				b.Fatalf("unexpected status %d", res.StatusCode)
 			}
 		}
@@ -219,7 +222,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		res, err := r.Fetch(req, FetchOptions{})
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -274,8 +277,306 @@ globalThis.__PB_SSR__ = {
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
 		rw := &discardFlushWriter{header: make(http.Header)}
-		if err := r.ServeFetch(rw, req, FetchOptions{}); err != nil {
+		if err := r.ServeFetch(rw, req, FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil {
 			b.Fatal(err)
 		}
 	}
+}
+
+var matchedSSRBundle = []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch(request) {
+    const url = new URL(request.url);
+    return new Response(
+      '<!doctype html><html><body><div id="app">' + url.pathname + '</div></body></html>',
+      {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' }
+      }
+    );
+  }
+};`)
+
+// BenchmarkColdCompileAndVMInit measures compiling the JS bundle from source,
+// initializing a cold Goja VM, and serving one Fetch request end-to-end.
+func BenchmarkColdCompileAndVMInit(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r := New(Config{BundleBytes: matchedSSRBundle})
+		req := httptest.NewRequest(http.MethodGet, "/cold-compile", nil)
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+		if err != nil {
+			_ = r.Close()
+			b.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		_ = r.Close()
+		if res.StatusCode != http.StatusOK {
+			b.Fatalf("unexpected status %d", res.StatusCode)
+		}
+	}
+}
+
+// BenchmarkSSRMatchedFresh measures fresh-VM SSR on matchedSSRBundle for an
+// apples-to-apples comparison against BenchmarkSSRMatchedPooled.
+func BenchmarkSSRMatchedFresh(b *testing.B) {
+	r := New(Config{BundleBytes: matchedSSRBundle})
+	defer r.Close()
+	if err := r.Validate(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			b.Fatalf("unexpected status %d", res.StatusCode)
+		}
+	}
+}
+
+// BenchmarkSSRMatchedPooled measures warm-pool SSR on matchedSSRBundle for an
+// apples-to-apples comparison against BenchmarkSSRMatchedFresh.
+func BenchmarkSSRMatchedPooled(b *testing.B) {
+	r := New(Config{BundleBytes: matchedSSRBundle, PoolSize: 4})
+	defer r.Close()
+	if err := r.Warmup(context.Background(), 4); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			b.Fatalf("unexpected status %d", res.StatusCode)
+		}
+	}
+}
+
+// BenchmarkServeFetchBuffered measures buffered ServeFetch on a response payload
+// matched to BenchmarkServeFetchStreaming (both using warm pooled VMs).
+func BenchmarkServeFetchBuffered(b *testing.B) {
+	r := New(Config{
+		BundleBytes: []byte(`
+globalThis.__PB_SSR__ = {
+  async fetch() {
+    return new Response('<!doctype html><html><body><div id="app">streamed</div></body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' }
+    });
+  }
+};`),
+		PoolSize: 4,
+	})
+	defer r.Close()
+	if err := r.Warmup(context.Background(), 4); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
+		rw := &discardFlushWriter{header: make(http.Header)}
+		if err := r.ServeFetch(rw, req, FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+var nativeCallBenchBundle = []byte(`
+const payloadBytes = new Uint8Array(256);
+for (let i = 0; i < payloadBytes.length; i++) payloadBytes[i] = i & 0xff;
+globalThis.__PB_SSR__ = {
+  jsonEcho(input) {
+    return { ok: true, id: input.id, tag: input.tag };
+  },
+  binarySlice(offset, length) {
+    return payloadBytes.subarray(offset, offset + length);
+  }
+};`)
+
+type benchCallPayload struct {
+	ID  int    `json:"id"`
+	Tag string `json:"tag"`
+}
+
+type benchCallResult struct {
+	OK  bool   `json:"ok"`
+	ID  int    `json:"id"`
+	Tag string `json:"tag"`
+}
+
+// BenchmarkRuntimeCallPooled measures typed JSON runtime.Call on a warm pooled VM.
+func BenchmarkRuntimeCallPooled(b *testing.B) {
+	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle, PoolSize: 4})
+	defer rt.Close()
+	ctx := context.Background()
+	if err := rt.Warmup(ctx, 4); err != nil {
+		b.Fatal(err)
+	}
+	arg := benchCallPayload{ID: 42, Tag: "pbssr"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out, err := runtime.CallWithOptions[benchCallResult](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, "jsonEcho", arg)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if !out.OK || out.ID != arg.ID || out.Tag != arg.Tag {
+			b.Fatalf("unexpected result %+v", out)
+		}
+	}
+}
+
+// BenchmarkRuntimeCallFresh measures typed JSON runtime.CallWithOptions(FreshVM: true).
+func BenchmarkRuntimeCallFresh(b *testing.B) {
+	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle})
+	defer rt.Close()
+	ctx := context.Background()
+	if err := rt.Validate(ctx); err != nil {
+		b.Fatal(err)
+	}
+	arg := benchCallPayload{ID: 42, Tag: "pbssr"}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out, err := runtime.CallWithOptions[benchCallResult](rt, ctx, runtime.CallOptions{FreshVM: true}, "jsonEcho", arg)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if !out.OK || out.ID != arg.ID || out.Tag != arg.Tag {
+			b.Fatalf("unexpected result %+v", out)
+		}
+	}
+}
+
+// BenchmarkRuntimeCallBytesPooled measures binary runtime.CallBytes on a warm pooled VM.
+func BenchmarkRuntimeCallBytesPooled(b *testing.B) {
+	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle, PoolSize: 4})
+	defer rt.Close()
+	ctx := context.Background()
+	if err := rt.Warmup(ctx, 4); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		raw, err := rt.CallBytesWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "binarySlice", 16, 128)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(raw) != 128 || raw[0] != 16 || raw[len(raw)-1] != 143 {
+			b.Fatalf("unexpected byte slice %v", raw)
+		}
+	}
+}
+
+// BenchmarkRuntimeCallBytesFresh measures binary runtime.CallBytesWithOptions(FreshVM: true).
+func BenchmarkRuntimeCallBytesFresh(b *testing.B) {
+	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle})
+	defer rt.Close()
+	ctx := context.Background()
+	if err := rt.Validate(ctx); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		raw, err := rt.CallBytesWithOptions(ctx, runtime.CallOptions{FreshVM: true}, "binarySlice", 16, 128)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(raw) != 128 || raw[0] != 16 || raw[len(raw)-1] != 143 {
+			b.Fatalf("unexpected byte slice %v", raw)
+		}
+	}
+}
+
+func measureHeapAlloc() uint64 {
+	goruntime.GC()
+	goruntime.GC()
+	var m goruntime.MemStats
+	goruntime.ReadMemStats(&m)
+	return m.HeapAlloc
+}
+
+// BenchmarkRetainedHeapPooled records post-GC heap retention across repeated pooled renders.
+func BenchmarkRetainedHeapPooled(b *testing.B) {
+	r := New(Config{BundleBytes: matchedSSRBundle, PoolSize: 1})
+	defer r.Close()
+	if err := r.Warmup(context.Background(), 1); err != nil {
+		b.Fatal(err)
+	}
+	before := measureHeapAlloc()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+	}
+	b.StopTimer()
+
+	after := measureHeapAlloc()
+	delta := float64(int64(after) - int64(before))
+	b.ReportMetric(delta, "heap-delta-B")
+	b.ReportMetric(delta/float64(b.N), "retained-B/op")
+	b.ReportMetric(float64(after)/1024, "live-heap-KiB")
+	b.ReportMetric(float64(r.Stats().IdleVMs), "idle-vms")
+}
+
+// BenchmarkRetainedHeapFresh records post-GC heap retention across repeated fresh-VM renders.
+func BenchmarkRetainedHeapFresh(b *testing.B) {
+	r := New(Config{BundleBytes: matchedSSRBundle})
+	defer r.Close()
+	if err := r.Validate(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+	before := measureHeapAlloc()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
+		res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+	}
+	b.StopTimer()
+
+	after := measureHeapAlloc()
+	delta := float64(int64(after) - int64(before))
+	b.ReportMetric(delta, "heap-delta-B")
+	b.ReportMetric(delta/float64(b.N), "retained-B/op")
+	b.ReportMetric(float64(after)/1024, "live-heap-KiB")
+	b.ReportMetric(float64(r.Stats().IdleVMs), "idle-vms")
 }

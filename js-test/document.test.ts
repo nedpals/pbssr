@@ -468,6 +468,63 @@ describe('createBootstrapScript and createHtmlResponse', () => {
     expect(shorthand).toBe('<script id="__CUSTOM__" type="application/json">{"ok":true}</script>');
   });
 
+  it('round-trips 256 seeded bootstrap payloads and attributes', () => {
+    const alphabet = [
+      '</script>',
+      '</ScRiPt>',
+      '<script>',
+      '<!--',
+      '-->',
+      ']]>',
+      '\u2028',
+      '\u2029',
+      '"',
+      "'",
+      '&',
+      '<',
+      '>',
+      '\\',
+      '\r',
+      '\n',
+      '$&',
+      '<!--pbssr-head-->',
+      'x=1',
+      'café 😀',
+    ];
+    let seed = 0x5f3759df;
+    const nextInt = (max: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return (seed >>> 16) % max;
+    };
+    const makeString = (tokens: number) => {
+      let out = '';
+      for (let i = 0; i < tokens; i++) out += alphabet[nextInt(alphabet.length)];
+      return out;
+    };
+
+    for (let i = 0; i < 256; i++) {
+      const payload = {
+        text: makeString(1 + nextInt(8)),
+        nested: [makeString(1 + nextInt(5)), { key: makeString(1 + nextInt(4)) }],
+        n: i,
+      };
+      const id = `boot-${i}-${makeString(1 + nextInt(3))}`;
+      const nonce = i % 2 === 0 ? `nonce-${makeString(1 + nextInt(3))}` : undefined;
+      const scriptTag = createBootstrapScript(payload, nonce ? { id, nonce } : { id });
+
+      const doc = new DOMParser().parseFromString(`<!doctype html><html><body>${scriptTag}</body></html>`, 'text/html');
+      expect(doc.body.children.length).toBe(1);
+      const el = doc.body.children[0]!;
+      expect(el.tagName).toBe('SCRIPT');
+      expect(el.getAttribute('type')).toBe('application/json');
+      expect(el.getAttribute('id')).toBe(id);
+      expect(el.getAttribute('nonce')).toBe(nonce ?? null);
+      const json = el.textContent!;
+      expect(json).not.toMatch(/[<>&\u2028\u2029]/u);
+      expect(JSON.parse(json)).toEqual(payload);
+    }
+  });
+
   it('wraps complete HTML documents with doctype and default content-type while preserving status/headers', async () => {
     const res = createHtmlResponse('<html lang="en"><head><title>App</title></head><body></body></html>', {
       status: 404,

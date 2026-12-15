@@ -98,6 +98,7 @@ those Go bindings, and application authorization remains the host's responsibili
 | Node APIs | Optional `nodejs` module supplies selected compatibility APIs, plus opt-in minimal `AsyncLocalStorage` (`run`/`getStore` only; `enterWith`, `exit`, `disable`, `bind`, `snapshot`, and `AsyncResource` are unsupported). `AsyncLocalStorage` is **not** a security isolation boundary; authenticated/private requests still require fresh VMs. This is not a complete Node runtime; Node-only frameworks need an adapter or may be incompatible. |
 | Intl | Partial Gregorian/Latin-digit formatting, common numeric date layouts and localized names; not full ECMA-402/CLDR parity. Calendars, numbering systems, date-style punctuation, and unsupported locales can differ from browsers. |
 | Hydration | Serialize the same data, clock, locale, and timezone used by the server. Verify formatted output in a browser; do not assume identical Intl output for every locale/option. |
+| Web API verification | 107 cases from pinned [web-platform-tests](https://github.com/web-platform-tests/wpt/tree/5cd8e3fa0a6c4ca11fa565f7c0956802c8e0045d) and 53 local PBSSR contract cases exercise URL, Streams, Abort and Fetch APIs in Goja. See the [suite inventory and exclusions](runtime/testdata/wpt/README.md). |
 
 Node is used to build component bundles and run frontend tests; it is not needed to
 execute a built bundle in production. The minimal plain-JS starter skips it entirely.

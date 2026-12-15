@@ -46,9 +46,69 @@ metrics are Go allocations per operation, not retained memory.
 
 This root-package selection omits the existing React 19 and Preact fixture
 benchmarks in `examples/ssr-fixtures` (including cached and streaming variants).
-It also does not establish the full release benchmark coverage in #140: cold
-compile, matched pooled versus fresh workloads, email, retained memory, and
-native/binary calls remain to be measured. No claim is made about those cases.
+The expanded baseline below adds matched workloads, direct runtime calls, email
+and retained memory.
+
+## Expanded runtime baseline
+
+Measured 2026-12-15 on the #140 branch based on `20028feb`. The machine was
+an Apple M3 with eight physical and logical CPUs running Darwin 23.6.0.
+Go 1.27.4 ran with four logical processors for each benchmark. The
+shared host reported load averages of 10.06, 8.56 and 5.49 immediately before
+the run. Treat the observed variation as part of the baseline.
+
+Run from `pbssr/`:
+
+```sh
+GOTOOLCHAIN=go1.27.4 go test -run '^$' -bench . -benchmem -benchtime=500ms -count=3 -cpu=4 . ./email ./runtime/runtimetest
+GOTOOLCHAIN=go1.27.4 go test -run '^$' -bench '^BenchmarkRetainedHeap' -benchmem -benchtime=4096x -count=3 -cpu=4 .
+```
+
+Each row uses the median of three time samples with allocations from that
+sample. Cold compile and VM initialization include the initial request and
+teardown. The matched SSR workloads use the same handler and request.
+Buffered and streaming `ServeFetch` deliver the same HTML, with the streaming
+case using a zero-delay timer. These measure completion to a discard writer.
+The parallel results measure throughput. The raw pooled email benchmark
+uses the underlying runtime on the same fixture with explicit pooling.
+
+| Benchmark | Median ns/op (range) | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkRenderWarmPool` | 72,282 (71,689–74,144) | 101,811 | 1,507 |
+| `BenchmarkFetchDocumentWarmPool` | 93,895 (93,007–97,064) | 111,190 | 1,625 |
+| `BenchmarkFetchStreamingResponse` | 144,740 (140,232–154,136) | 155,465 | 2,158 |
+| `BenchmarkColdVMInit` | 491,637 (476,536–557,387) | 863,530 | 11,091 |
+| `BenchmarkRenderParallel` | 39,310 (38,205–42,709) | 99,107 | 1,485 |
+| `BenchmarkFetchParallelSubrequests` | 178,943 (164,363–192,393) | 209,780 | 2,926 |
+| `BenchmarkServeFetchStreaming` | 150,566 (148,288–152,980) | 155,384 | 2,158 |
+| `BenchmarkColdCompileAndVMInit` | 538,037 (528,824–538,502) | 882,372 | 11,331 |
+| `BenchmarkSSRMatchedFresh` | 543,064 (505,670–548,910) | 870,498 | 11,153 |
+| `BenchmarkSSRMatchedPooled` | 74,555 (71,756–84,023) | 102,198 | 1,510 |
+| `BenchmarkServeFetchBuffered` | 56,656 (54,076–59,799) | 70,600 | 1,099 |
+| `BenchmarkRuntimeCallPooled` | 11,707 (11,702–13,016) | 12,552 | 366 |
+| `BenchmarkRuntimeCallFresh` | 471,322 (445,012–483,992) | 729,013 | 11,069 |
+| `BenchmarkRuntimeCallBytesPooled` | 12,345 (12,309–12,640) | 12,141 | 371 |
+| `BenchmarkRuntimeCallBytesFresh` | 482,629 (476,522–483,548) | 727,963 | 11,091 |
+| `BenchmarkEmailRenderFresh` | 363,743 (362,707–447,503) | 686,921 | 9,016 |
+| `BenchmarkEmailTemplateRenderFresh` | 380,245 (369,997–390,954) | 686,873 | 9,016 |
+| `BenchmarkEmailRawPooledCall` | 13,734 (13,585–13,974) | 15,499 | 412 |
+| `BenchmarkEmailRenderFreshParallel` | 408,273 (251,117–484,384) | 685,998 | 9,014 |
+| `BenchmarkEmailRawPooledCallParallel` | 8,736 (8,074–13,306) | 15,475 | 413 |
+| `BenchmarkCallPooled` | 15,235 (14,996–15,377) | 16,130 | 417 |
+| `BenchmarkCallFresh` | 386,735 (379,032–448,183) | 690,510 | 9,058 |
+
+### Retained heap after 4,096 renders
+
+The pooled case warms one VM and uses the default recycling policy. The fresh
+case compiles before timing and keeps no idle VM. The benchmark forces GC
+twice before and after each measured run and reads process-wide `HeapAlloc`.
+The delta includes Go runtime state and test-process noise. These are
+before-and-after samples for a bounded workload.
+
+| Mode | Median ns/op (range) | B/op | allocs/op | Post-GC live heap range | Post-GC heap delta range | Idle VMs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pooled | 74,231 (71,766–74,436) | 102,468 | 1,513 | 2,131–2,137 KiB | +16,744 to +18,008 B | 1 |
+| Fresh | 501,582 (494,914–521,085) | 870,474 | 11,153 | 1,531–1,542 KiB | +1,680 to +8,176 B | 0 |
 
 ## Consumer resource limits
 

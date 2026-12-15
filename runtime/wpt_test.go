@@ -68,22 +68,34 @@ func readWPT(t *testing.T, name string) string {
 func TestWebPlatform(t *testing.T) {
 	harness := readWPT(t, "testharness.js")
 	urlCases := "const urlCases = " + readWPT(t, "urltestdata.json") + ";"
-	for _, suite := range []struct {
+	suites := []struct {
 		name   string
 		source string
 		count  int
 		fails  map[string]int
 	}{
+		// Pinned upstream WPT fixtures (wpt@5cd8e3fa).
 		{name: "streams_constructor", source: readWPT(t, "constructor.any.js"), count: 1},
 		{name: "streams_reader", source: readWPT(t, "rs-utils.js") + "\n" + readWPT(t, "default-reader.any.js"), count: 29},
 		{name: "url_constructor", source: urlCases + wptURLCases, count: 20},
 		{name: "url_searchparams", source: readWPT(t, "url-searchparams.any.js"), count: 4},
+		{name: "url_searchparams_append", source: readWPT(t, "urlsearchparams-append.any.js"), count: 4},
 		{name: "url_searchparams_delete", source: readWPT(t, "urlsearchparams-delete.any.js"), count: 8},
 		{name: "url_searchparams_foreach", source: readWPT(t, "urlsearchparams-foreach.any.js"), count: 6},
 		{name: "url_searchparams_has", source: readWPT(t, "urlsearchparams-has.any.js"), count: 4},
 		{name: "url_searchparams_sort", source: readWPT(t, "urlsearchparams-sort.any.js"), count: 17},
 		{name: "url_searchparams_stringifier", source: readWPT(t, "urlsearchparams-stringifier.any.js"), count: 14},
-	} {
+		// Locally authored contract suites for declared pbssr/runtime Web APIs.
+		{name: "url_contract", source: readWPT(t, "url-contract.any.js"), count: 8},
+		{name: "transform_streams_contract", source: readWPT(t, "transform-streams-contract.any.js"), count: 9},
+		{name: "abort_contract", source: readWPT(t, "abort-contract.any.js"), count: 8},
+	}
+
+	const wantTotalExecuted = 132
+	const wantTotalPassed = 132
+	totalExecuted, totalPassed := 0, 0
+
+	for _, suite := range suites {
 		t.Run(suite.name, func(t *testing.T) {
 			bundle := strings.Join([]string{harness, wptStart, suite.source, wptFinish}, "\n")
 			r := newTestRuntime(t, bundle, func(cfg *runtime.Config) { cfg.BundleName = suite.name + ".js" })
@@ -97,6 +109,11 @@ func TestWebPlatform(t *testing.T) {
 			if res.Count != suite.count {
 				t.Errorf("ran %d tests, want %d", res.Count, suite.count)
 			}
+			passed := res.Count - len(res.Failures)
+			wantPassed := suite.count - len(suite.fails)
+			if passed != wantPassed {
+				t.Errorf("passed %d tests, want %d", passed, wantPassed)
+			}
 			actual := make(map[string]int, len(res.Failures))
 			for _, failure := range res.Failures {
 				actual[failure.Name] = failure.Status
@@ -109,7 +126,12 @@ func TestWebPlatform(t *testing.T) {
 					t.Errorf("expected failure %q changed status; update the baseline", name)
 				}
 			}
-			t.Logf("%d passed, %d expected failures", res.Count-len(res.Failures), len(suite.fails))
+			totalExecuted += res.Count
+			totalPassed += passed
+			t.Logf("%d/%d passed, %d expected failures", passed, res.Count, len(suite.fails))
 		})
+	}
+	if totalExecuted != wantTotalExecuted || totalPassed != wantTotalPassed {
+		t.Fatalf("runtime WPT totals: executed=%d (want %d), passed=%d (want %d)", totalExecuted, wantTotalExecuted, totalPassed, wantTotalPassed)
 	}
 }
