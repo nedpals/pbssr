@@ -14,7 +14,7 @@ This table lists the versions declared by the repository and exercised by its fi
 | Node.js | `engines.node >=20` in the `pbssr` npm package; build and development only | CI uses Node 24; local verification uses Node 24.18.0. Deployed Go binaries and prebuilt-bundle tests do not require Node |
 | pnpm | `11.9.0` (`packageManager`) | CI and repository scripts use pnpm 11.9.0 with frozen lockfiles |
 | Vite | peer dependency `>=5.0.0 <9.0.0` | CI matrix runs Vite 5, 6, 7, and 8; repository lockfiles and local verification use Vite 6.4.6 |
-| React and React DOM | optional peer dependency `>=18.0.0 <20.0.0` | `examples/ssr-fixtures` and `examples/react-vite` lock React 19.3.1; `examples/tanstack-router` locks React 19.3.0 |
+| React and React DOM | optional peer dependency `>=18.0.0 <20.0.0` | `examples/ssr-fixtures`, `examples/react-vite`, and `examples/routing` lock React 19.3.1; `examples/tanstack-router` locks React 19.3.0 |
 | Svelte | Sync and async fixtures pin `svelte` 5.61.1 and `@sveltejs/vite-plugin-svelte` 6.2.4; Vite 6.4.6 | `examples/ssr-fixtures` builds Svelte server entries and Vite client assets |
 | Solid | Sync fixture pins `solid-js` 1.9.21 and `vite-plugin-solid` 2.11.10; Vite 6.4.6 | `examples/ssr-fixtures` builds a Solid server entry with server conditions and Vite client assets |
 | React Email | optional peer dependency `>=5.0.0` | Root workspace and email fixtures lock `react-email` 6.11.19 |
@@ -29,10 +29,10 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 
 | Area | Version exercised | Status | Fixture and verification evidence |
 | --- | --- | --- | --- |
-| Core Go runtime, `net/http` `Site` and `Handler`, `ResponseCache`, `pbssr-check` | Go 1.27.0; Goja `v0.0.0-20261117132507-c18a77e471d9` | Tested | `pbssr` Go tests and race suite; `examples/vanilla`, `examples/react-vite`, and `examples/ssr-fixtures` |
+| Core Go runtime, `net/http` `Site` and `Handler`, `ResponseCache`, `pbssr-check` | Go 1.27.0; Goja `v0.0.0-20261117132507-c18a77e471d9` | Tested | `pbssr` Go tests and race suite; `examples/vanilla`, `examples/react-vite`, `examples/routing`, and `examples/ssr-fixtures` |
 | Vite build, native dev, library mode, and immutable generation publication | Vite 5, 6, 7, 8; locked 6.4.6 | Tested | CI Vite matrix; `js-test/vite.test.ts`, `js-test/email.test.ts`; `pbssrLibrary` and `pbssrEmail` bundle tests |
 | Plain JavaScript SSR and native HTML forms | Vite-free `examples/vanilla` bundle | Tested | `examples/vanilla` Go tests and embedded binary smoke test |
-| React 19 rendering, streaming, and hydration | React 19.3.1 (fixtures), 19.3.0 (TanStack example) | Tested | `examples/ssr-fixtures`, `examples/react-vite`, `js-test/react.test.ts`, and Chromium hydration tests |
+| React 19 rendering, streaming, and hydration | React 19.3.1 (fixtures), 19.3.0 (TanStack example) | Tested | `examples/ssr-fixtures`, `examples/react-vite`, `examples/routing`, `js-test/react.test.ts`, and Chromium hydration tests |
 | Preact SSR | Preact 10.29.8, preact-render-to-string 6.8.3 | Tested | `examples/ssr-fixtures` and `js-test/react.test.ts`; client hydration remains application-owned |
 | Vue 3 SSR | Vue 3.5.47, `@vue/server-renderer` 3.5.47 | Tested | `examples/ssr-fixtures`; client hydration remains application-owned |
 | Svelte 5 sync SSR | `svelte` 5.61.1, `@sveltejs/vite-plugin-svelte` 6.2.4, Vite 6.4.6 | Tested | `examples/ssr-fixtures` Svelte server/client builds, Goja render, and Chromium hydration, head/CSS markers, CSP nonce, and interaction checks. The server build maps Svelte's Node-only dynamic imports to runtime globals (`globalThis.AsyncLocalStorage` and `globalThis.crypto`) |
@@ -49,7 +49,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | PocketBase 0.40.4 JSVM bindings | Experimental | `pbssr/pocketbase` tests; custom Go binary required; `$app` queries run synchronously without per-call context |
 | Full TanStack Start, Nuxt, SvelteKit, SolidStart, and Astro deployment adapters | Not implemented | Unsupported | No deployment adapters in this repository |
 | React Server Components | Not implemented | Unsupported | No RSC support or fixture |
-| Custom PBSSR routing or server-functions RPC | Not implemented | Unsupported | Routing remains application-owned |
+| Custom PBSSR routing or server-functions RPC | Not implemented | Unsupported | Routing remains application-owned; [docs/routing.md](docs/routing.md) shows an app-owned route table |
 | Full Node.js compatibility (`fs`, `net`, `node:stream`, full `node:async_hooks`) | Not implemented | Unsupported | Goja is not a Node runtime; see the optional adapter limits above |
 | Full browser DOM and ECMA-402 CLDR parity | Not implemented | Unsupported | Use a browser for locale-sensitive rendering and hydration verification |
 | Executing untrusted third-party JavaScript | Not supported | Unsupported | PBSSR runs trusted application bundles and extensions in the Go process; Goja does not provide an isolation boundary for untrusted code |
@@ -79,7 +79,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | Experimental | Custom Go binary required; `$app` queries run synchronously without per-call context |
 | Full TanStack Start / Nuxt / SvelteKit / SolidStart / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
 | React Server Components (RSC) | Unsupported | Deferred for v0.1.0 |
-| Custom PBSSR routing or server-functions RPC | Unsupported | Deferred for v0.1.0; routing remains app-owned |
+| Custom PBSSR routing or server-functions RPC | Unsupported | Deferred for v0.1.0; routing remains app-owned (see [docs/routing.md](docs/routing.md)) |
 | Full Node.js compatibility (`fs`, `net`, `node:stream`, full `node:async_hooks`) | Unsupported | Deferred for v0.1.0; Goja is not a Node runtime (`enterWith`/`exit`/`bind`/`snapshot`/`AsyncResource`/`createHook` are unsupported) |
 | Full browser DOM / ECMA-402 CLDR parity | Unsupported | Deferred for v0.1.0; verify locale-sensitive formatting in a browser |
 | Executing untrusted third-party JavaScript | Unsupported | Goja is not a security sandbox for untrusted code |
@@ -115,7 +115,7 @@ Run `go run . -dev`, edit the JavaScript/HTML, and refresh. It requires neither 
 nor a frontend build. Keep mutable application data in your Go backend; create JS
 request state inside `fetch`.
 
-**A component app:** start from [the React + Vite starter](examples/react-vite/README.md) or write a server entry exporting the same fetch contract, build it with the Vite plugin, and mount `pbssr.NewSite`, `pbssr.Handler`, or `pocketbase.RegisterSite`.
+**A component app:** start from [the React + Vite starter](examples/react-vite/README.md) or write a server entry exporting the same fetch contract, build it with the Vite plugin, and mount `pbssr.NewSite`, `pbssr.Handler`, or `pocketbase.RegisterSite`. The [routing recipe](docs/routing.md) shows a multi-page app with shared route definitions, per-route loaders, and client navigation.
 `pbssr/server` provides document assembly, head extraction, and script-context bootstrap
 serialization. `pbssr/react` mounts React apps; `pbssr/client` supports
 other frameworks through render/hydrate callbacks. You still own asset references,

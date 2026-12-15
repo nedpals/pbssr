@@ -1,0 +1,40 @@
+{
+  "/api/todos": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": [
+      {
+        "id": 1,
+        "title": "Read the quickstart",
+        "completed": true
+      },
+      {
+        "id": 2,
+        "title": "Add a second page",
+        "completed": false
+      }
+    ]
+  },
+  "/api/todos/2": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": 2,
+      "title": "Add a second page",
+      "completed": false
+    }
+  },
+  "/api/todos/999": {
+    "status": 404,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "error": "Todo not found"
+    }
+  }
+}

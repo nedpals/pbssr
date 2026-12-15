@@ -16,6 +16,7 @@ The Go runtime and the npm package live side by side under `pbssr/`:
 - `pbssr/pocketbase/`: separate Go sub-module for PocketBase integration.
 - `pbssr/nodejs/`: separate Go sub-module wrapping `goja_nodejs`.
 - `pbssr/examples/vanilla/`: zero-bundler Go + JS starter app.
+- `pbssr/examples/routing/`: two-page React + Vite app with shared route definitions, per-route data, 404 status, and client navigation.
 - `pbssr/examples/ssr-fixtures/`: bundled React 19, Preact, Vue 3, Svelte 5 (sync and async), and Solid 1 integration tests.
 - `pbssr/examples/email-delivery/`: pinned external module with offline stdlib MIME, `go-mail`, PocketBase, and Resend delivery examples.
 

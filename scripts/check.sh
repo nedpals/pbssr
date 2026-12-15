@@ -46,3 +46,16 @@ fi
   go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json
   go run ../../cmd/pbssr-check -dir ./web/dist -compile-only
 )
+(
+  cd "$pbssr_root/examples/routing/web"
+  pnpm install --frozen-lockfile
+  pnpm run typecheck
+  pnpm run build
+)
+(
+  cd "$pbssr_root/examples/routing"
+  PBSSR_REQUIRE_FIXTURES=1 go test -race ./...
+  go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json
+  go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json -url http://127.0.0.1/todos/2
+  go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json -url http://127.0.0.1/todos/999 -status 404
+)

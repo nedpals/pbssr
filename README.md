@@ -99,7 +99,7 @@ Use `site.Handle` for explicit page routes and set `MountPath` when you build
 a second frontend for a prefix such as `/console/`. See the [standalone Go examples
 for page handlers and mounts](DOCS.md#page-handlers-and-frontend-mounts).
 
-See the [React + Vite starter](examples/react-vite/README.md) for a complete runnable `net/http` + React 19 project. The [TanStack Router example](examples/tanstack-router/README.md) adds full-document SSR, Query hydration, and browser checks; its [integration recipe](TANSTACK.md) explains the setup.
+See the [React + Vite starter](examples/react-vite/README.md) for a complete runnable `net/http` + React 19 project. The [routing example](examples/routing/README.md) adds two pages with shared route definitions, per-route data, 404 responses, and client navigation; its [recipe](docs/routing.md) walks through the setup. The [TanStack Router example](examples/tanstack-router/README.md) adds full-document SSR, Query hydration, and browser checks; its [integration recipe](TANSTACK.md) explains the setup.
 
 ## PocketBase
 
@@ -179,12 +179,13 @@ pbssr/
 ├── pocketbase/                                  # RegisterSite, Handler, BindJSVM ($app), RegisterJSVM ($ssr)
 ├── nodejs/                                      # optional goja_nodejs adapter (Buffer, util, url, require)
 ├── js/, js-test/                                # npm package (vite, server, client, react, react-server)
-└── examples/                                    # vanilla, react-vite, tanstack-router, email-delivery, and framework fixtures
+└── examples/                                    # vanilla, react-vite, routing, tanstack-router, email-delivery, and framework fixtures
 ```
 
 ## Documentation
 
 - [docs/getting-started.md](docs/getting-started.md): Quickstarts for standalone `net/http`, existing Go apps, runtime-only calls, email, and PocketBase.
+- [docs/routing.md](docs/routing.md): Multi-page routing recipe with shared route definitions, server loaders, titles, 404 responses, and client navigation.
 - [docs/testing.md](docs/testing.md): Testing guide for Go `httptest` tests, `pbssrtest`, `fetchtest`, `emailtest`, `runtimetest`, Vitest, `pbssr-check`, security checks, and contributors.
 - [docs/deployment.md](docs/deployment.md): Embedded binaries, Docker build stages, ARM builds, and multiple mounts.
 - [DOCS.md](DOCS.md): Complete Go, PocketBase, Vite, streaming, caching, and Web API reference.

@@ -10,7 +10,7 @@ Toolchain versions and tested fixtures are listed in [COMPATIBILITY.md](../COMPA
 
 ## Standalone `net/http` application
 
-This quickstart builds a Vite + React 19 frontend, renders it through an in-process Go API, and serves the result with `pbssr.NewSite`. The complete runnable project is in [examples/react-vite](../examples/react-vite/README.md). The [vanilla starter](../examples/vanilla/README.md) serves HTML and native forms without Node or a bundler.
+This quickstart builds a Vite + React 19 frontend, renders it through an in-process Go API, and serves the result with `pbssr.NewSite`. The complete runnable project is in [examples/react-vite](../examples/react-vite/README.md). The [multi-page routing recipe](routing.md) extends this setup with shared route definitions, per-route data, 404 responses, and client navigation. The [vanilla starter](../examples/vanilla/README.md) serves HTML and native forms without Node or a bundler.
 
 Project layout:
 
@@ -514,6 +514,7 @@ For email through PocketBase's mail client, use `pbadapter.NewMailer` from the s
 
 ## Next steps
 
+- [Multi-page routing recipe](routing.md): shared route definitions, per-route server loaders, titles, a 404 status, and client navigation in a runnable React + Vite example.
 - [Testing guide](testing.md): Go `httptest` patterns, SSR, Fetch, email, and runtime helpers, frontend tests, `pbssr-check`, and security and contributor checks.
 - [Deployment recipes](deployment.md): embedded binaries, Docker build stages, ARM builds, and multiple mounts.
 - [Compatibility and limits](../COMPATIBILITY.md): supported versions, tested fixtures, and capabilities that remain partial or unsupported.
