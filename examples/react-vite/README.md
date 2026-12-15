@@ -8,6 +8,10 @@ Minimal runnable starter for `pbssr` with Vite, React 19, and a standalone Go `n
 make install
 ```
 
+The web app depends on the local PBSSR checkout. `make install` installs and
+builds the PBSSR package before installing the web app's dependencies. Use the
+same order when setting up another app with a local `file:` dependency on PBSSR.
+
 ## Development
 
 Run the Go `/api/posts` server and Vite dev server (with live dev SSR and `/api` proxying) together:

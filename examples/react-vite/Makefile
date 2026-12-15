@@ -1,7 +1,9 @@
 .PHONY: install dev build test check e2e
 
 install:
-	cd web && pnpm install
+	pnpm --dir ../.. install --frozen-lockfile
+	pnpm --dir ../.. build
+	pnpm --dir web install --frozen-lockfile
 
 dev:
 	@trap 'kill 0' INT TERM EXIT; \
