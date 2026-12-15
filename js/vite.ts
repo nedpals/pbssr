@@ -530,15 +530,15 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
             path: manifestPath,
             data: buildManifestData(entryRelative, clientDirRelative),
           },
-          beforePublish: async () => {
+          prepareTemplate: async () => {
+            const transformed = fs.existsSync(indexHtmlPath)
+              ? await server.transformIndexHtml('/', fs.readFileSync(indexHtmlPath, 'utf8'))
+              : undefined;
             if (closed) {
               throw new Error('pb-ssr: dev server closed before publish');
             }
-            fs.mkdirSync(clientOutDirAbs, { recursive: true });
-            if (fs.existsSync(indexHtmlPath)) {
-              const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
-              const transformed = await server.transformIndexHtml('/', rawHtml);
-              atomicWriteFile(path.join(clientOutDirAbs, 'index.html'), transformed);
+            if (transformed !== undefined) {
+              return { path: path.join(clientOutDirAbs, 'index.html'), content: transformed };
             }
           },
         });
@@ -560,12 +560,12 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
         if (closed) return;
         const error = err instanceof Error ? err : new Error(String(err));
         const durationMs = Date.now() - started;
-        const preservedNote =
+        const revisionNote =
           revision > 0
-            ? ` Preserved last valid published bundle (rev ${revision}) at ${path.relative(config.root, outAbs)}.`
+            ? ` Last successful publication was rev ${revision}.`
             : ' No valid bundle has been published yet.';
         config.logger.error(
-          `[pb-ssr] native Goja SSR rebuild failed (${durationMs}ms): ${error.message}.${preservedNote} (Native mode does not fall back to Node SSR.)`,
+          `[pb-ssr] native Goja SSR rebuild failed (${durationMs}ms): ${error.message}.${revisionNote} (Native mode does not fall back to Node SSR.)`,
         );
         options.dev?.onBuild?.({
           ok: false,

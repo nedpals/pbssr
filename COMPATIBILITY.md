@@ -14,7 +14,7 @@ replacement build system or a drop-in deployment adapter for every web framework
 | React 19 (`renderToString` & `renderToReadableStream` + `mountReact`) | Tested | `<Suspense>` streaming, head hoisting, and bootstrap hydration |
 | Preact SSR | Tested | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects |
 | Vue 3 SSR | Tested | `@vue/server-renderer`, escaped HTML, per-request app creation |
-| Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node `devSsr` and atomic native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), and `pbssrLibrary` (`kind: "library"`) |
+| Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node `devSsr` and native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), and `pbssrLibrary` (`kind: "library"`) |
 | `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
 | `pbssr-check` CLI | Tested | SSR and `"kind": "library"` manifest validation, bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |

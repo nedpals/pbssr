@@ -1074,12 +1074,17 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
       errorLogs.push(msg);
     });
 
+    let templateRevision = 'old-template';
     const server = await createServer({
       configFile: false,
       root,
       customLogger: logger,
       server: { host: '127.0.0.1', port: 0 },
       plugins: [
+        {
+          name: 'mark-native-template-revision',
+          transformIndexHtml: (html) => html.replace('Native Dev', templateRevision),
+        },
         pbssr({
           enableInTest: true,
           dev: {
@@ -1172,7 +1177,7 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
       expect(failedEvent.ok).toBe(false);
       expect(failedEvent.revision).toBe(2);
       expect(failedEvent.error?.message).toContain('node:fs');
-      expect(errorLogs.some((m) => m.includes('Preserved last valid published bundle (rev 2)'))).toBe(true);
+      expect(errorLogs.some((m) => m.includes('Last successful publication was rev 2'))).toBe(true);
       expect(errorLogs.some((m) => m.includes('does not fall back to Node SSR'))).toBe(true);
 
       // Published artifacts remain byte-for-byte identical to rev 2 and still pass Goja!
@@ -1187,8 +1192,16 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
       expect(checkPreserved).toContain('PASS: Goja rendered HTTP 200');
       expect(ssrLoadSpy).not.toHaveBeenCalled();
 
-      // 4. Fix source file -> rev 3 recovers and atomically replaces rev 2.
-      const rev3Promise = nextBuildEvent();
+      // 4. Fail publication after the supporting artifacts were replaced.
+      const rev2TemplateBytes = fs.readFileSync(templatePath, 'utf8');
+      expect(rev2TemplateBytes).toContain('old-template');
+      templateRevision = 'new-template';
+      const rename = fs.renameSync;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (to === bundlePath) throw new Error('injected bundle rename failure');
+        rename(from, to);
+      });
+      const publishFailure = nextBuildEvent();
       fs.writeFileSync(
         serverEntryPath,
         `export default function fetch(_req: Request, ctx: { template: string }) {
@@ -1198,10 +1211,30 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
   });
 }\n`,
       );
+      try {
+        const failedPublish = await publishFailure;
+        expect(failedPublish.ok).toBe(false);
+        expect(failedPublish.revision).toBe(2);
+        expect(failedPublish.error?.message).toContain('injected bundle rename failure');
+        expect(fs.readFileSync(bundlePath, 'utf8')).toBe(rev2BundleBytes);
+        expect(fs.readFileSync(mapPath, 'utf8')).toBe(rev2MapBytes);
+        expect(fs.readFileSync(manifestPath, 'utf8')).toBe(rev2ManifestBytes);
+        expect(fs.readFileSync(templatePath, 'utf8')).toBe(rev2TemplateBytes);
+        for (const dir of [distDir, path.dirname(bundlePath), path.dirname(templatePath)]) {
+          expect(fs.readdirSync(dir).some((name) => name.startsWith('.pbssr-stage-'))).toBe(false);
+        }
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      // 5. Retry the build and publish all of rev 3.
+      const rev3Promise = nextBuildEvent();
+      server.watcher.emit('change', serverEntryPath);
       const rev3 = await rev3Promise;
       expect(rev3.ok).toBe(true);
       expect(rev3.revision).toBe(3);
       expect(fs.readFileSync(bundlePath, 'utf8')).toContain('native-rev-3-recovered');
+      expect(fs.readFileSync(templatePath, 'utf8')).toContain('new-template');
     } finally {
       await server.close();
     }

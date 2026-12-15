@@ -934,14 +934,65 @@ export interface PublishGojaBundleOptions extends BuildGojaBundleOptions {
     path: string;
     data: Record<string, unknown>;
   };
-  beforePublish?: () => void | Promise<void>;
+  prepareTemplate?: () => Promise<{ path: string; content: string } | undefined>;
+}
+
+interface BundleArtifact {
+  target: string;
+  publish: () => void;
+  backup?: string;
+  published?: boolean;
+}
+
+function publishBundleArtifacts(artifacts: BundleArtifact[], stageTag: string, publishBundle: () => void): void {
+  try {
+    for (const artifact of artifacts) {
+      const existing = fs.lstatSync(artifact.target, { throwIfNoEntry: false });
+      if (!existing) continue;
+      if (!existing.isFile()) {
+        throw new Error(`pb-ssr: expected a regular artifact file at ${artifact.target}`);
+      }
+      const backup = path.join(path.dirname(artifact.target), `${stageTag}-${path.basename(artifact.target)}.bak`);
+      fs.copyFileSync(artifact.target, backup, fs.constants.COPYFILE_EXCL);
+      artifact.backup = backup;
+    }
+
+    for (const artifact of artifacts) {
+      artifact.publish();
+      artifact.published = true;
+    }
+    publishBundle();
+  } catch (error) {
+    const failedRestores: string[] = [];
+    for (const artifact of artifacts.reverse()) {
+      if (!artifact.published) continue;
+      try {
+        if (artifact.backup) {
+          fs.renameSync(artifact.backup, artifact.target);
+        } else {
+          fs.rmSync(artifact.target, { force: true });
+        }
+        artifact.backup = undefined;
+      } catch (restoreError) {
+        failedRestores.push(`${artifact.target}: ${String(restoreError)}`
+          + (artifact.backup ? ` (backup at ${artifact.backup})` : ''));
+        artifact.backup = undefined; // Leave the backup available for recovery.
+      }
+    }
+    if (failedRestores.length) {
+      throw new Error(`${String(error)}. Artifact rollback failed for ${failedRestores.join(', ')}`);
+    }
+    throw error;
+  } finally {
+    for (const { backup } of artifacts) {
+      if (backup) fs.rmSync(backup, { force: true });
+    }
+  }
 }
 
 /**
- * Build a Goja bundle into an isolated staging directory on the same filesystem,
- * validate that complete artifacts were produced, and atomically rename them into
- * place (map -> bundle -> manifest) so Go never observes a half-written file and
- * failed rebuilds preserve the last valid published bundle.
+ * Stage the build before replacing any live files. Publish the bundle last so
+ * the Go reload detector sees it only after its supporting artifacts are ready.
  */
 export async function buildAndPublishGojaBundle(opts: PublishGojaBundleOptions): Promise<void> {
   const targetDir = path.dirname(opts.outAbs);
@@ -982,27 +1033,27 @@ export async function buildAndPublishGojaBundle(opts: PublishGojaBundleOptions):
       }
     }
 
-    if (opts.beforePublish) {
-      await opts.beforePublish();
+    const template = await opts.prepareTemplate?.();
+    const artifacts: BundleArtifact[] = [];
+    if (template) {
+      artifacts.push({ target: template.path, publish: () => atomicWriteFile(template.path, template.content) });
     }
 
     fs.mkdirSync(targetDir, { recursive: true });
-
-    // Publish .map BEFORE .cjs so Go's reload detector (which watches .cjs) sees the matching map immediately.
     const targetMapAbs = `${opts.outAbs}.map`;
     if (opts.sourcemap && fs.existsSync(stagedMapAbs)) {
-      fs.renameSync(stagedMapAbs, targetMapAbs);
-    } else if (!opts.sourcemap && fs.existsSync(targetMapAbs)) {
-      fs.rmSync(targetMapAbs, { force: true });
+      artifacts.push({ target: targetMapAbs, publish: () => fs.renameSync(stagedMapAbs, targetMapAbs) });
+    } else if (!opts.sourcemap) {
+      artifacts.push({ target: targetMapAbs, publish: () => fs.rmSync(targetMapAbs, { force: true }) });
     }
 
-    // Atomically swap the server bundle.
-    fs.renameSync(stagedOutAbs, opts.outAbs);
-
-    // Atomically publish server/pbssr-manifest.json last.
-    if (opts.manifest) {
-      atomicWriteFile(opts.manifest.path, JSON.stringify(opts.manifest.data, null, 2) + '\n');
+    const { manifest } = opts;
+    if (manifest) {
+      const contents = JSON.stringify(manifest.data, null, 2) + '\n';
+      artifacts.push({ target: manifest.path, publish: () => atomicWriteFile(manifest.path, contents) });
     }
+
+    publishBundleArtifacts(artifacts, stageTag, () => fs.renameSync(stagedOutAbs, opts.outAbs));
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
