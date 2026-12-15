@@ -69,6 +69,19 @@ func (c *decisionCapture) has(kind pbssr.DecisionEventKind, outcome, reason stri
 	return false
 }
 
+// observerWaitContext signals when a cache lookup reaches its wait select.
+// It removes timing sleeps from coalescing observer tests.
+type observerWaitContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *observerWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
 func TestIsolationObserverDecisions(t *testing.T) {
 	proxy, err := pbssr.NewTrustedProxyPolicy(
 		[]netip.Addr{netip.MustParseAddr("192.0.2.10")},
@@ -77,114 +90,122 @@ func TestIsolationObserverDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bundle := []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)
+	for _, tc := range []struct {
+		name      string
+		request   func() *http.Request
+		opts      pbssr.FetchOptions
+		wantErr   error
+		anyErr    bool
+		outcome   string
+		reason    string
+		logAbsent string
+	}{
+		{
+			name:    "auto uses fresh VM",
+			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example"},
+			outcome: "fresh_vm", reason: "auto",
+		},
+		{
+			name:    "public defaults to fresh VM",
+			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Visibility: pbssr.Public},
+			outcome: "fresh_vm", reason: "public_fresh_default",
+		},
+		{
+			name:    "public with explicit pooling",
+			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Visibility: pbssr.Public, AllowPooledVM: true},
+			outcome: "reusable_vm", reason: "public_pooled",
+		},
+		{
+			name: "public credentials override pooling",
+			request: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil)
+				req.Header.Set("Cookie", "sid=secret")
+				return req
+			},
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Visibility: pbssr.Public, AllowPooledVM: true},
+			outcome: "fresh_vm", reason: "request_credentials",
+		},
+		{
+			name: "invalid proxy origin is denied",
+			request: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.RemoteAddr = "192.0.2.10:12345"
+				req.Header.Set("X-Forwarded-Host", "evil.example")
+				req.Header.Set("X-Forwarded-Proto", "https")
+				return req
+			},
+			wantErr: pbssr.ErrInvalidProxyOrigin,
+			outcome: "denied", reason: "invalid_proxy_origin",
+		},
+		{
+			name: "oversized headers are denied",
+			request: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.Header.Set("X-Huge", strings.Repeat("a", 400))
+				return req
+			},
+			wantErr: pbssr.ErrRequestHeadersTooLarge,
+			outcome: "denied", reason: "request_headers_too_large",
+		},
+		{
+			name: "oversized body is denied",
+			request: func() *http.Request {
+				return httptest.NewRequest(http.MethodPost, "/", strings.NewReader("0123456789abcdef"))
+			},
+			wantErr: pbssr.ErrRequestBodyTooLarge,
+			outcome: "denied", reason: "request_body_too_large",
+		},
+		{
+			name: "unsupported method is denied without logging it",
+			request: func() *http.Request {
+				return httptest.NewRequest("CUSTOMMETHOD", "/", nil)
+			},
+			anyErr:  true,
+			outcome: "denied", reason: "unsupported_method", logAbsent: "CUSTOMMETHOD",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var capture decisionCapture
+			var logBuf syncBuf
+			obs := pbssr.CombineObservers(capture.observe, pbssr.NewSlogObserver(slog.New(slog.NewJSONHandler(&logBuf, nil))))
+			r := pbssr.New(pbssr.Config{
+				BundleBytes:           bundle,
+				TrustedProxy:          proxy,
+				MaxRequestHeaderBytes: 256,
+				MaxRequestBodyBytes:   8,
+				Observer:              obs,
+			})
+			t.Cleanup(func() { _ = r.Close() })
 
-	var cap decisionCapture
-	var logBuf syncBuf
-	obs := pbssr.CombineObservers(cap.observe, pbssr.NewSlogObserver(slog.New(slog.NewJSONHandler(&logBuf, nil))))
-
-	r := pbssr.New(pbssr.Config{
-		BundleBytes:           []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`),
-		TrustedProxy:          proxy,
-		MaxRequestHeaderBytes: 256,
-		MaxRequestBodyBytes:   8,
-		Observer:              obs,
-	})
-	defer r.Close()
-
-	// 1. Auto -> fresh_vm / auto
-	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil), pbssr.FetchOptions{Origin: "https://allowed.example"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	if !cap.has(pbssr.EventIsolationDecision, "fresh_vm", "auto") {
-		t.Fatalf("missing auto isolation event: %+v", cap.snapshot())
-	}
-
-	// 2. Public default -> fresh_vm / public_fresh_default
-	res, err = r.Fetch(httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil), pbssr.FetchOptions{
-		Origin:     "https://allowed.example",
-		Visibility: pbssr.Public,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	if !cap.has(pbssr.EventIsolationDecision, "fresh_vm", "public_fresh_default") {
-		t.Fatalf("missing public_fresh_default isolation event: %+v", cap.snapshot())
-	}
-
-	// 3. Public + AllowPooledVM -> reusable_vm / public_pooled
-	res, err = r.Fetch(httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil), pbssr.FetchOptions{
-		Origin:        "https://allowed.example",
-		Visibility:    pbssr.Public,
-		AllowPooledVM: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	if !cap.has(pbssr.EventIsolationDecision, "reusable_vm", "public_pooled") {
-		t.Fatalf("missing public_pooled isolation event: %+v", cap.snapshot())
-	}
-
-	// 4. Public with Cookie -> fresh_vm / request_credentials
-	credReq := httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil)
-	credReq.Header.Set("Cookie", "sid=secret")
-	res, err = r.Fetch(credReq, pbssr.FetchOptions{
-		Origin:        "https://allowed.example",
-		Visibility:    pbssr.Public,
-		AllowPooledVM: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	if !cap.has(pbssr.EventIsolationDecision, "fresh_vm", "request_credentials") {
-		t.Fatalf("missing request_credentials isolation event: %+v", cap.snapshot())
-	}
-
-	// 5. Denied invalid proxy origin
-	badProxyReq := httptest.NewRequest(http.MethodGet, "/", nil)
-	badProxyReq.RemoteAddr = "192.0.2.10:12345"
-	badProxyReq.Header.Set("X-Forwarded-Host", "evil.example")
-	badProxyReq.Header.Set("X-Forwarded-Proto", "https")
-	if _, err := r.Fetch(badProxyReq, pbssr.FetchOptions{}); !errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
-		t.Fatalf("expected ErrInvalidProxyOrigin, got %v", err)
-	}
-	if !cap.has(pbssr.EventIsolationDecision, "denied", "invalid_proxy_origin") {
-		t.Fatalf("missing invalid_proxy_origin event: %+v", cap.snapshot())
-	}
-
-	// 6. Denied headers too large
-	bigHdrReq := httptest.NewRequest(http.MethodGet, "/", nil)
-	bigHdrReq.Header.Set("X-Huge", strings.Repeat("a", 400))
-	if _, err := r.Fetch(bigHdrReq, pbssr.FetchOptions{}); !errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
-		t.Fatalf("expected ErrRequestHeadersTooLarge, got %v", err)
-	}
-	if !cap.has(pbssr.EventIsolationDecision, "denied", "request_headers_too_large") {
-		t.Fatalf("missing request_headers_too_large event: %+v", cap.snapshot())
-	}
-
-	// 7. Denied body too large
-	bigBodyReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("0123456789abcdef"))
-	if _, err := r.Fetch(bigBodyReq, pbssr.FetchOptions{}); !errors.Is(err, pbssr.ErrRequestBodyTooLarge) {
-		t.Fatalf("expected ErrRequestBodyTooLarge, got %v", err)
-	}
-	if !cap.has(pbssr.EventIsolationDecision, "denied", "request_body_too_large") {
-		t.Fatalf("missing request_body_too_large event: %+v", cap.snapshot())
-	}
-
-	// 8. Denied unsupported method
-	badMethodReq := httptest.NewRequest("CUSTOMMETHOD", "/", nil)
-	if _, err := r.Fetch(badMethodReq, pbssr.FetchOptions{}); err == nil {
-		t.Fatal("expected unsupported method error")
-	}
-	if !cap.has(pbssr.EventIsolationDecision, "denied", "unsupported_method") {
-		t.Fatalf("missing unsupported_method event: %+v", cap.snapshot())
-	}
-	if strings.Contains(logBuf.String(), "CUSTOMMETHOD") {
-		t.Fatalf("slog output leaked custom method: %s", logBuf.String())
+			res, err := r.Fetch(tc.request(), tc.opts)
+			if res != nil && res.Body != nil {
+				_ = res.Body.Close()
+			}
+			switch {
+			case tc.wantErr != nil:
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Fetch error = %v, want %v", err, tc.wantErr)
+				}
+			case tc.anyErr:
+				if err == nil {
+					t.Fatal("Fetch error = nil, want error")
+				}
+			default:
+				if err != nil {
+					t.Fatalf("Fetch: %v", err)
+				}
+			}
+			if !capture.has(pbssr.EventIsolationDecision, tc.outcome, tc.reason) {
+				t.Fatalf("missing %s/%s isolation event: %+v", tc.outcome, tc.reason, capture.snapshot())
+			}
+			if tc.logAbsent != "" && strings.Contains(logBuf.String(), tc.logAbsent) {
+				t.Fatalf("slog output leaked %q: %s", tc.logAbsent, logBuf.String())
+			}
+		})
 	}
 }
 
@@ -326,26 +347,36 @@ func TestCacheObserverDecisions(t *testing.T) {
 
 	// 3. Coalesced singleflight
 	var wg sync.WaitGroup
+	flightErrs := make(chan error, 2)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		resp, _, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/slow", nil), pub)
-		if err == nil {
+		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
+		flightErrs <- err
 	}()
 	<-started
+	waiterCtx := &observerWaitContext{Context: t.Context(), waiting: make(chan struct{})}
 	go func() {
 		defer wg.Done()
-		resp, _, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/slow", nil), pub)
-		if err == nil {
+		req := httptest.NewRequestWithContext(waiterCtx, http.MethodGet, "/slow", nil)
+		resp, _, err := cache.FetchWithStatus(req, pub)
+		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
+		flightErrs <- err
 	}()
-	// Give second goroutine a brief moment to attach to inflight flight.
-	time.Sleep(30 * time.Millisecond)
+	<-waiterCtx.waiting
 	close(release)
 	wg.Wait()
+	close(flightErrs)
+	for err := range flightErrs {
+		if err != nil {
+			t.Fatalf("coalesced fetch: %v", err)
+		}
+	}
 	if !cap.has(pbssr.EventCacheDecision, "coalesced", "inflight_shared") {
 		t.Fatalf("missing coalesced/inflight_shared: %+v", cap.snapshot())
 	}
@@ -906,4 +937,3 @@ func TestObserverConfigComposition(t *testing.T) {
 		t.Fatalf("fetch observer missed fetch_decision event: %+v", fetchCap.snapshot())
 	}
 }
-

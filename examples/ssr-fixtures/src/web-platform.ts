@@ -33,6 +33,19 @@ export default {
       return renderDocumentStream(template, { ...page, stream }, options);
     }
 
+    if (url.pathname === '/document-encoding') {
+      const { rootId, bootstrapId, bootstrap } = documentValues;
+      const template = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+        '<!--pbssr-head--><title>Fallback title</title><!--/pbssr-head--></head>' +
+        `<body><div id="${escapeHtml(rootId)}"></div></body></html>`;
+      return renderDocument(template, {
+        headHtml: '<title>Document encoding fixture</title>',
+        html: '<main>encoded</main>',
+        bootstrap,
+        headers: { 'content-security-policy': "default-src 'none'" },
+      }, { rootId, bootstrapId });
+    }
+
     if (url.pathname === '/binary') {
       const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);
       return new Response(pngBytes, {

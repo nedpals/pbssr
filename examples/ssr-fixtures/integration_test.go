@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,7 +23,9 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/pbssrtest"
 	pbssrruntime "github.com/nedpals/playground/pbssr/runtime"
+	"golang.org/x/net/html"
 )
 
 var requiredBundles = []string{
@@ -449,6 +452,83 @@ func TestWebPlatformBinaryAndStreams(t *testing.T) {
 	}
 	if !report["ok"] {
 		t.Fatalf("web platform checks failed: %s", string(rawChecks))
+	}
+}
+
+func TestDocumentEncodingInGoja(t *testing.T) {
+	ensureBuilt(t)
+
+	rawValues, err := os.ReadFile("testdata/document-values.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		RootID      string          `json:"rootId"`
+		BootstrapID string          `json:"bootstrapId"`
+		Bootstrap   json.RawMessage `json:"bootstrap"`
+	}
+	if err := json.Unmarshal(rawValues, &values); err != nil {
+		t.Fatal(err)
+	}
+
+	r := pbssr.New(pbssr.Config{BundlePath: "dist/web-platform.cjs"})
+	defer r.Close()
+	resp, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://127.0.0.1/document-encoding", nil), pbssr.FetchOptions{})
+	if err != nil {
+		t.Fatalf("GET /document-encoding failed: %v", err)
+	}
+	body := string(readBody(t, resp))
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Fatalf("response status=%d content-type=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	if got := resp.Header.Get("Content-Security-Policy"); got != "default-src 'none'" {
+		t.Fatalf("Content-Security-Policy = %q, want default-src 'none'", got)
+	}
+
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("parse HTML: %v", err)
+	}
+	var rootID string
+	var elementCounts = map[string]int{}
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			elementCounts[n.Data]++
+			for _, attr := range n.Attr {
+				if n.Data == "div" && attr.Key == "id" {
+					rootID = attr.Val
+				}
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	if rootID != values.RootID {
+		t.Fatalf("root id = %q, want %q", rootID, values.RootID)
+	}
+	if elementCounts["script"] != 1 || elementCounts["span"] != 0 || elementCounts["img"] != 0 {
+		t.Fatalf("unexpected parsed elements: %v\n%s", elementCounts, body)
+	}
+
+	bootstrapRaw, err := pbssrtest.ExtractBootstrapRaw(body, values.BootstrapID)
+	if err != nil {
+		t.Fatalf("extract bootstrap: %v", err)
+	}
+	var gotBootstrap, wantBootstrap any
+	if err := json.Unmarshal(bootstrapRaw, &gotBootstrap); err != nil {
+		t.Fatalf("decode rendered bootstrap: %v", err)
+	}
+	if err := json.Unmarshal(values.Bootstrap, &wantBootstrap); err != nil {
+		t.Fatalf("decode fixture bootstrap: %v", err)
+	}
+	if !reflect.DeepEqual(gotBootstrap, wantBootstrap) {
+		t.Fatalf("bootstrap = %#v, want %#v", gotBootstrap, wantBootstrap)
+	}
+	if strings.Contains(body, "</ScRiPt ><span") || strings.Contains(body, "<!--pbssr-head-->") {
+		t.Fatalf("raw hostile markup or template marker leaked into output:\n%s", body)
 	}
 }
 

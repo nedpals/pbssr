@@ -2,9 +2,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +17,7 @@ import (
 
 	"github.com/nedpals/playground/pbssr"
 	"github.com/nedpals/playground/pbssr/fetch"
+	httpfixture "github.com/nedpals/playground/pbssr/internal/fixture"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -84,63 +83,21 @@ func resolveRequestURLs(opts checkOptions) ([]*url.URL, error) {
 	return parsedURLs, nil
 }
 
-type fixtureEntry struct {
-	Status  int               `json:"status"`
-	Headers map[string]string `json:"headers"`
-	Body    json.RawMessage   `json:"body"`
-}
-
 func loadFixtureHandler(path string) (http.Handler, func(*http.Request) bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fixture: read %q: %w", path, err)
 	}
-	var raw map[string]fixtureEntry
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, nil, fmt.Errorf("fixture: decode %q: %w", path, err)
+	entries, err := httpfixture.DecodeJSON(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fixture: %q: %w", path, err)
+	}
+	compiled := make(map[string]httpfixture.Response, len(entries))
+	for _, entry := range entries {
+		compiled[entry.Route] = entry.Response
 	}
 
-	type compiledFixture struct {
-		status  int
-		headers http.Header
-		body    []byte
-	}
-	compiled := make(map[string]compiledFixture, len(raw))
-	for route, entry := range raw {
-		status := entry.Status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		hdr := make(http.Header, len(entry.Headers))
-		for k, v := range entry.Headers {
-			hdr.Set(k, v)
-		}
-
-		var bodyBytes []byte
-		trimmed := bytes.TrimSpace(entry.Body)
-		if len(trimmed) > 0 {
-			if trimmed[0] == '"' {
-				var str string
-				if err := json.Unmarshal(trimmed, &str); err != nil {
-					return nil, nil, fmt.Errorf("fixture: decode string body for %q: %w", route, err)
-				}
-				bodyBytes = []byte(str)
-			} else {
-				bodyBytes = trimmed
-				if hdr.Get("Content-Type") == "" {
-					hdr.Set("Content-Type", "application/json")
-				}
-			}
-		}
-
-		compiled[route] = compiledFixture{
-			status:  status,
-			headers: hdr,
-			body:    bodyBytes,
-		}
-	}
-
-	lookup := func(r *http.Request) (compiledFixture, bool) {
+	lookup := func(r *http.Request) (httpfixture.Response, bool) {
 		f, ok := compiled[r.URL.RequestURI()]
 		if !ok {
 			f, ok = compiled[r.URL.Path]
@@ -157,15 +114,7 @@ func loadFixtureHandler(path string) (http.Handler, func(*http.Request) bool, er
 			http.NotFound(w, r)
 			return
 		}
-		for k, vals := range f.headers {
-			for _, v := range vals {
-				w.Header().Add(k, v)
-			}
-		}
-		w.WriteHeader(f.status)
-		if r.Method != http.MethodHead && len(f.body) > 0 {
-			_, _ = w.Write(f.body)
-		}
+		f.Write(w, r)
 	}), allow, nil
 }
 

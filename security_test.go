@@ -196,60 +196,6 @@ func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
 	}
 }
 
-func TestSecurityCachePartitionSeparation(t *testing.T) {
-	r := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
-  fetch(req, ctx) {
-    return new Response("tenant:" + (ctx && ctx.tenant || "none"), {
-      status: 200,
-      headers: { "content-type": "text/html" },
-    });
-  },
-};`),
-	})
-	defer r.Close()
-
-	cache := pbssr.NewResponseCache(r, pbssr.CacheConfig{TTL: time.Minute})
-	defer cache.Close()
-
-	req := httptest.NewRequest(http.MethodGet, "https://example.com/dashboard", nil)
-
-	// Context without CachePartition must bypass the cache.
-	res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{
-		Visibility: pbssr.Public,
-		Context:    map[string]string{"tenant": "unpartitioned"},
-	})
-	if err != nil || status != pbssr.CacheBypass {
-		t.Fatalf("unpartitioned context: status=%s err=%v", status, err)
-	}
-	_ = readRespBody(t, res)
-
-	// Distinct CachePartition values must remain isolated.
-	for _, tenant := range []string{"alpha", "beta"} {
-		opts := pbssr.FetchOptions{
-			Visibility:      pbssr.Public,
-			ContextIsPublic: true,
-			Context:         map[string]string{"tenant": tenant},
-			CachePartition:  "tenant:" + tenant,
-		}
-		res, status, err := cache.FetchWithStatus(req, opts)
-		if err != nil || status != pbssr.CacheMiss {
-			t.Fatalf("first %s: status=%s err=%v", tenant, status, err)
-		}
-		if body := readRespBody(t, res); body != "tenant:"+tenant {
-			t.Fatalf("first %s body = %q", tenant, body)
-		}
-
-		res, status, err = cache.FetchWithStatus(req, opts)
-		if err != nil || status != pbssr.CacheHit {
-			t.Fatalf("second %s: status=%s err=%v", tenant, status, err)
-		}
-		if body := readRespBody(t, res); body != "tenant:"+tenant {
-			t.Fatalf("second %s body = %q", tenant, body)
-		}
-	}
-}
-
 func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

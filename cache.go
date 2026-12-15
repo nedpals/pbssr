@@ -239,6 +239,28 @@ type cacheEntry struct {
 	staleUntil    time.Time
 }
 
+// cacheEntryState is the implicit freshness lifecycle of a stored response.
+type cacheEntryState uint8
+
+const (
+	cacheEntryFresh cacheEntryState = iota
+	cacheEntryStale
+	cacheEntryExpired
+)
+
+// stateAt classifies the entry at now. freshUntil is exclusive: once now
+// reaches it the entry is no longer fresh. Without stale-while-revalidate,
+// staleUntil equals freshUntil, so the entry becomes expired immediately.
+func (e *cacheEntry) stateAt(now time.Time) cacheEntryState {
+	if now.Before(e.freshUntil) {
+		return cacheEntryFresh
+	}
+	if now.Before(e.staleUntil) {
+		return cacheEntryStale
+	}
+	return cacheEntryExpired
+}
+
 func newCacheEntry(key string, res *http.Response, body []byte, now time.Time, ttl, swr time.Duration) *cacheEntry {
 	freshUntil := now.Add(ttl)
 	staleUntil := freshUntil
@@ -489,7 +511,8 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 	missReason := "not_found"
 	if elem, ok := c.entries[key]; ok {
 		entry := elem.Value.(*cacheEntry)
-		if now.Before(entry.freshUntil) {
+		switch entry.stateAt(now) {
+		case cacheEntryFresh:
 			c.lru.MoveToFront(elem)
 			c.hits.Add(1)
 			cloned := entry.cloneResponse(req)
@@ -507,8 +530,7 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 				Method:     reqMethod(req),
 			})
 			return cloned, CacheHit, nil
-		}
-		if c.cfg.StaleWhileRevalidate > 0 && now.Before(entry.staleUntil) {
+		case cacheEntryStale:
 			c.lru.MoveToFront(elem)
 			c.staleHits.Add(1)
 			cloned := entry.cloneResponse(req)
@@ -529,9 +551,10 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 				Method:     reqMethod(req),
 			})
 			return cloned, CacheStale, nil
+		default:
+			c.removeLocked(elem)
+			missReason = "expired"
 		}
-		c.removeLocked(elem)
-		missReason = "expired"
 	}
 
 	if call, ok := c.inflight[key]; ok {

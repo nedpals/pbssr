@@ -636,7 +636,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 	}
 	tracked := &responseTracker{ResponseWriter: w}
 	err = writeShell(tracked, req, http.StatusOK, shell)
-	if tracked.committed {
+	if tracked.Written() {
 		var reasons []string
 		if triggerReason != "" {
 			reasons = []string{"explicit_shell", triggerReason}
@@ -657,7 +657,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 			Method:  reqMethod(req),
 		})
 	}
-	return tracked.committed, err
+	return tracked.Written(), err
 }
 
 func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, triggerReason string, upstreamStatus int) bool {
@@ -973,7 +973,7 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	if s.cfg.Stream {
 		tracked := &responseTracker{ResponseWriter: w}
 		err := s.renderer.serveFetchResolved(tracked, req, resolved, decision)
-		return nil, tracked.committed, err
+		return nil, tracked.Written(), err
 	}
 
 	res, err = s.fetch(req, resolved, decision)

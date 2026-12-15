@@ -139,7 +139,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 		if opts.Stream {
 			tracked := &responseTracker{ResponseWriter: w}
 			if err := renderer.serveFetch(tracked, req, input, decision); err != nil {
-				fail(err, tracked.committed, "render_error", 0)
+				fail(err, tracked.Written(), "render_error", 0)
 			}
 			return
 		}
@@ -178,30 +178,44 @@ func writeProxyOriginError(w http.ResponseWriter) {
 	http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 }
 
+// responseCommitState tracks the implicit open -> committed transition that
+// protects fallback and streaming error paths from writing after headers.
+type responseCommitState uint8
+
+const (
+	responseCommitOpen responseCommitState = iota
+	responseCommitCommitted
+)
+
 type responseTracker struct {
 	http.ResponseWriter
-	committed bool
+	state responseCommitState
+}
+
+func (w *responseTracker) commit() {
+	w.state = responseCommitCommitted
 }
 
 func (w *responseTracker) WriteHeader(status int) {
+	// Informational responses (except 101) do not commit the final response.
 	if status >= 200 || status == http.StatusSwitchingProtocols {
-		w.committed = true
+		w.commit()
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 func (w *responseTracker) Write(body []byte) (int, error) {
-	w.committed = true
+	w.commit()
 	return w.ResponseWriter.Write(body)
 }
 func (w *responseTracker) Flush() { _ = w.FlushError() }
 func (w *responseTracker) FlushError() error {
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if !errors.Is(err, http.ErrNotSupported) {
-		w.committed = true
+		w.commit()
 	}
 	return err
 }
-func (w *responseTracker) Written() bool { return w.committed }
+func (w *responseTracker) Written() bool { return w.state == responseCommitCommitted }
 
 func responseCommitted(w http.ResponseWriter) bool {
 	for w != nil {

@@ -2,15 +2,15 @@ package fetchtest
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
+
+	"github.com/nedpals/playground/pbssr/internal/fixture"
 )
 
 // Response describes a deterministic static HTTP response served by a Handler
@@ -274,14 +274,6 @@ func lookupKeys(r *http.Request, pathFallback bool) []routeKey {
 	return keys
 }
 
-// fixtureJSONEntry matches pbssr-check's JSON fixture schema:
-// { "<route>": { "status": 200, "headers": { ... }, "body": ... } }.
-type fixtureJSONEntry struct {
-	Status  int               `json:"status"`
-	Headers map[string]string `json:"headers"`
-	Body    json.RawMessage   `json:"body"`
-}
-
 // FixtureSet is an immutable, compiled collection of HTTP fixtures parsed from
 // JSON. It has no dependency on testing.TB and matches the pbssr-check JSON
 // fixture format so CLI tools and consumer tests share identical semantics.
@@ -308,66 +300,25 @@ type FixtureSet struct {
 //   - method-qualified keys (such as "GET /api/posts" or "POST /api/items")
 //     match that exact HTTP method.
 func ParseFixtures(data []byte) (*FixtureSet, error) {
-	var raw map[string]fixtureJSONEntry
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("fetchtest: decode fixtures JSON: %w", err)
-	}
-	if raw == nil {
-		return nil, errors.New("fetchtest: fixtures JSON must be a JSON object")
+	entries, err := fixture.DecodeJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("fetchtest: %w", err)
 	}
 
-	byKey := make(map[routeKey]Response, len(raw))
-	ordered := make([]Fixture, 0, len(raw))
-
-	routes := make([]string, 0, len(raw))
-	for route := range raw {
-		routes = append(routes, route)
-	}
-	slices.Sort(routes)
-
-	for _, route := range routes {
-		entry := raw[route]
-		key, err := parsePattern(route)
+	byKey := make(map[routeKey]Response, len(entries))
+	ordered := make([]Fixture, 0, len(entries))
+	for _, entry := range entries {
+		key, err := parsePattern(entry.Route)
 		if err != nil {
 			return nil, err
 		}
 		if _, dup := byKey[key]; dup {
 			return nil, fmt.Errorf("fetchtest: duplicate fixture route %q", RedactPattern(key.canonicalPattern()))
 		}
-		status := entry.Status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		if status < 100 || status > 599 {
-			return nil, fmt.Errorf("fetchtest: invalid HTTP status %d for %q", status, RedactPattern(route))
-		}
-
-		hdr := make(http.Header, len(entry.Headers))
-		for k, v := range entry.Headers {
-			hdr.Set(k, v)
-		}
-
-		var bodyBytes []byte
-		trimmed := bytes.TrimSpace(entry.Body)
-		if len(trimmed) > 0 {
-			if trimmed[0] == '"' {
-				var str string
-				if err := json.Unmarshal(trimmed, &str); err != nil {
-					return nil, fmt.Errorf("fetchtest: decode string body for %q: %w", RedactPattern(route), err)
-				}
-				bodyBytes = []byte(str)
-			} else {
-				bodyBytes = bytes.Clone(trimmed)
-				if hdr.Get("Content-Type") == "" {
-					hdr.Set("Content-Type", "application/json")
-				}
-			}
-		}
-
 		resp := Response{
-			Status:  status,
-			Headers: hdr,
-			Body:    bodyBytes,
+			Status:  entry.Response.Status,
+			Headers: entry.Response.Headers.Clone(),
+			Body:    bytes.Clone(entry.Response.Body),
 		}
 		byKey[key] = resp
 		ordered = append(ordered, Fixture{
@@ -377,7 +328,6 @@ func ParseFixtures(data []byte) (*FixtureSet, error) {
 			Response: resp,
 		})
 	}
-
 	return &FixtureSet{
 		byKey:   byKey,
 		ordered: ordered,
