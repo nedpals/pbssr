@@ -5,7 +5,6 @@ import path from 'node:path';
 import { type Plugin, type PluginOption, type ResolvedConfig, type UserConfig, type ViteDevServer } from 'vite';
 import { escapeHtml } from './server.js';
 import {
-  atomicWriteFile,
   buildAndPublishGojaBundle,
   type ClientStubEntry,
   type ClientStubOptions,
@@ -13,6 +12,7 @@ import {
   createClientStubPlugin,
   createFailFastStubSource,
   createGojaBuildOptions,
+  createGojaStageDir,
   createGojaSupportPlugins,
   createNativeModuleBridgePlugin,
   createPolyfillPlugin,
@@ -26,6 +26,7 @@ import {
   normalizePolyfills,
   PBSSR_CLIENT_STUB_CALLED,
   PBSSR_NATIVE_MODULE_UNAVAILABLE,
+  publishStagedGojaRevision,
   type PolyfillSpec,
   resolveEntryPath,
   resolveLibraryEntryPath,
@@ -825,6 +826,13 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
             path: path.join(rootOutDirAbs, 'server/pbssr-manifest.json'),
             data: buildManifestData(entryRelative, clientDirRelative),
           },
+          prepareTemplate: async () => {
+            const templatePath = path.join(rootOutDirAbs, ...clientDirRelative.split('/'), 'index.html');
+            if (!fs.existsSync(templatePath)) {
+              throw new Error(`pb-ssr: client template ${templatePath} was not produced before SSR publication (check the Vite client build output)`);
+            }
+            return { path: templatePath, content: fs.readFileSync(templatePath, 'utf8') };
+          },
         });
       } finally {
         buildingSsr = false;
@@ -950,6 +958,7 @@ export function pbssrLibrary(options: PbSsrLibraryPluginOptions = {}): Plugin[] 
   let resolvedConfig: ResolvedConfig | undefined;
   let rootOutDir = 'dist';
   let activeRoot = process.cwd();
+  let stagedBuild: { stageDir: string; stagedOutAbs: string } | undefined;
   const getRoot = () => resolvedConfig?.root ?? activeRoot;
 
   const mainPlugin: Plugin = {
@@ -980,6 +989,8 @@ export function pbssrLibrary(options: PbSsrLibraryPluginOptions = {}): Plugin[] 
         minify: userConfig.build?.minify,
         isRolldown,
       });
+      const stage = createGojaStageDir(path.dirname(outAbs), path.basename(outAbs));
+      stagedBuild = stage;
       const nodeEnv = env.mode === 'development' ? 'development' : 'production';
 
       return {
@@ -991,15 +1002,24 @@ export function pbssrLibrary(options: PbSsrLibraryPluginOptions = {}): Plugin[] 
           ...options.define,
         },
         ssr,
-        build: ssrBuildOptions,
+        build: { ...ssrBuildOptions, outDir: stage.stageDir },
       } as UserConfig;
     },
     configResolved(config) {
       resolvedConfig = config;
     },
+    buildEnd(error) {
+      if (error && stagedBuild) {
+        fs.rmSync(stagedBuild.stageDir, { recursive: true, force: true });
+        stagedBuild = undefined;
+      }
+    },
     closeBundle() {
       if (!resolvedConfig || resolvedConfig.command !== 'build') return;
       if (process.env.VITEST && !enableInTest) return;
+      const staged = stagedBuild;
+      stagedBuild = undefined;
+      if (!staged) return;
 
       const rootOutDirAbs = path.resolve(resolvedConfig.root, rootOutDir);
       const outAbs = path.resolve(rootOutDirAbs, outFile);
@@ -1017,7 +1037,18 @@ export function pbssrLibrary(options: PbSsrLibraryPluginOptions = {}): Plugin[] 
         descriptor.requires = requires;
       }
       const descriptorPath = path.join(rootOutDirAbs, 'server/pbssr-manifest.json');
-      atomicWriteFile(descriptorPath, JSON.stringify(descriptor, null, 2) + '\n');
+      try {
+        publishStagedGojaRevision({
+          rootOutDirAbs,
+          outAbs,
+          stagedOutAbs: staged.stagedOutAbs,
+          stageDir: staged.stageDir,
+          sourcemap,
+          manifest: { path: descriptorPath, data: descriptor },
+        });
+      } finally {
+        fs.rmSync(staged.stageDir, { recursive: true, force: true });
+      }
     },
   };
 
@@ -1277,6 +1308,7 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
   let rootOutDir = 'dist';
   let isStandalone = false;
   let buildingEmail = false;
+  let stagedEmailBuild: { stageDir: string; stagedOutAbs: string } | undefined;
 
   const mainPlugin: Plugin = {
     name: 'pb-ssr-email',
@@ -1313,6 +1345,8 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
         minify: userConfig.build?.minify,
         isRolldown,
       });
+      const stage = createGojaStageDir(path.dirname(outAbs), path.basename(outAbs));
+      stagedEmailBuild = stage;
       const nodeEnv = env.mode === 'development' ? 'development' : 'production';
       const userWithOxc = userConfig as UserConfig & { oxc?: unknown };
       const jsxConfig = isRolldown
@@ -1333,7 +1367,7 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
         },
         ...jsxConfig,
         ssr,
-        build: ssrBuildOptions,
+        build: { ...ssrBuildOptions, outDir: stage.stageDir },
       } as UserConfig;
     },
     configResolved(config) {
@@ -1491,6 +1525,12 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
         }
       });
     },
+    buildEnd(error) {
+      if (error && stagedEmailBuild) {
+        fs.rmSync(stagedEmailBuild.stageDir, { recursive: true, force: true });
+        stagedEmailBuild = undefined;
+      }
+    },
     async closeBundle() {
       if (!resolvedConfig || resolvedConfig.command !== 'build' || buildingEmail) return;
       if (process.env.VITEST && !enableInTest) return;
@@ -1501,6 +1541,9 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
 
       if (isStandalone) {
         assertPrivateServerOutput('pb-ssr-email', entryRelative);
+        const staged = stagedEmailBuild;
+        stagedEmailBuild = undefined;
+        if (!staged) return;
         const descriptor: Record<string, unknown> = {
           version: 2,
           kind: 'email',
@@ -1512,9 +1555,21 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
           descriptor.requires = requires;
         }
         const descriptorPath = path.join(rootOutDirAbs, 'server/pbssr-manifest.json');
-        atomicWriteFile(descriptorPath, JSON.stringify(descriptor, null, 2) + '\n');
+        try {
+          publishStagedGojaRevision({
+            rootOutDirAbs,
+            outAbs,
+            stagedOutAbs: staged.stagedOutAbs,
+            stageDir: staged.stageDir,
+            sourcemap,
+            manifest: { path: descriptorPath, data: descriptor },
+          });
+        } finally {
+          fs.rmSync(staged.stageDir, { recursive: true, force: true });
+        }
         return;
       }
+      stagedEmailBuild = undefined;
 
       if (resolvedConfig.build.ssr) return;
 

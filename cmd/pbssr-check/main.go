@@ -154,10 +154,10 @@ func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 				}
 			}
 			res.manifest = manifest
-			res.bundlePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Entry))
+			res.bundlePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.EffectiveEntry()))
 			res.globalName = manifest.EffectiveGlobal()
 			if kind == pbssr.ManifestKindSSR {
-				templatePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.Template))
+				templatePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.EffectiveTemplate()))
 				templateRequired = true
 			}
 		} else {
@@ -183,7 +183,7 @@ func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 			res.manifest = manifest
 			res.globalName = manifest.EffectiveGlobal()
 			if kind == pbssr.ManifestKindSSR {
-				templatePath = filepath.Join(parentDir, filepath.FromSlash(manifest.Template))
+				templatePath = filepath.Join(parentDir, filepath.FromSlash(manifest.EffectiveTemplate()))
 			}
 		} else if !errors.Is(mErr, fs.ErrNotExist) {
 			return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)

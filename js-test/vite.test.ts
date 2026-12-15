@@ -33,6 +33,7 @@ import nodeStreamStubDefault, {
 import {
   createBoundaryGuardPlugin,
   createClientStubPlugin,
+  createGojaStageDir,
   extractFetchHandler,
   filterInheritedPlugins,
   matchesPattern,
@@ -55,6 +56,52 @@ afterEach(() => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+function expectGenerationManifest(
+  manifest: Record<string, unknown>,
+  distDir: string,
+  expected: Record<string, unknown>,
+  options: { template?: boolean; map?: boolean } = {},
+): void {
+  expect(manifest).toMatchObject(expected);
+  const generation = manifest.generation as Record<string, unknown> | undefined;
+  expect(generation).toBeDefined();
+  expect(generation!.id).toMatch(/^gen-/);
+  expect(generation!.dir).toBe(`server/.pbssr-generations/${generation!.id as string}`);
+  expect(typeof generation!.entry).toBe('string');
+  expect((generation!.entry as string).startsWith(`${generation!.dir as string}/`)).toBe(true);
+  expect(fs.existsSync(path.join(distDir, generation!.entry as string))).toBe(true);
+  if (options.map === false) {
+    expect(generation!.map).toBeUndefined();
+  } else {
+    expect(generation!.map).toBe(`${generation!.entry as string}.map`);
+    expect(fs.existsSync(path.join(distDir, generation!.map as string))).toBe(true);
+  }
+  if (options.template === false) {
+    expect(generation!.template).toBeUndefined();
+  } else {
+    expect(generation!.template).toBe(`${generation!.dir as string}/index.html`);
+    expect(fs.existsSync(path.join(distDir, generation!.template as string))).toBe(true);
+  }
+}
+
+describe('generation staging housekeeping', () => {
+  it('removes stale interrupted stage directories while leaving fresh stages', () => {
+    const root = makeTempDir();
+    const generationsRoot = path.join(root, 'dist/server/.pbssr-generations');
+    const stale = path.join(generationsRoot, '.stage-stale');
+    const fresh = path.join(generationsRoot, '.stage-fresh');
+    fs.mkdirSync(stale, { recursive: true });
+    fs.mkdirSync(fresh, { recursive: true });
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    fs.utimesSync(stale, old, old);
+
+    const { stageDir } = createGojaStageDir(path.join(root, 'dist/server'), 'entry.cjs');
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(fs.existsSync(fresh)).toBe(true);
+    expect(fs.existsSync(stageDir)).toBe(true);
+  });
 });
 
 describe('matchesPattern', () => {
@@ -274,7 +321,7 @@ export function fetch(req: { url: string }) {
     expect(fs.existsSync(path.join(clientDir, '.vite/manifest.json'))).toBe(false);
 
     const descriptor = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
-    expect(descriptor).toEqual({
+    expectGenerationManifest(descriptor, distDir, {
       version: 2,
       kind: 'ssr',
       clientDir: 'client',
@@ -283,6 +330,10 @@ export function fetch(req: { url: string }) {
       global: '__PB_SSR__',
       template: 'client/index.html',
     });
+    expect(fs.lstatSync(path.join(distDir, 'server/pbssr-manifest.json')).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(ssrBundlePath, 'utf8')).toContain(
+      `//# sourceMappingURL=.pbssr-generations/${descriptor.generation.id}/entry-server.cjs.map`,
+    );
 
     // Server builds emit private external source maps in server/ by default and never into client/.
     const ssrMapPath = `${ssrBundlePath}.map`;
@@ -768,7 +819,7 @@ export function fetch(req: { url: string }) {
     expect(fs.existsSync(path.join(optOutDist, 'server/entry-server.cjs'))).toBe(true);
     expect(fs.existsSync(path.join(optOutDist, 'server/entry-server.cjs.map'))).toBe(false);
     const optOutManifest = JSON.parse(fs.readFileSync(path.join(optOutDist, 'server/pbssr-manifest.json'), 'utf8'));
-    expect(optOutManifest).toEqual({
+    expectGenerationManifest(optOutManifest, optOutDist, {
       version: 2,
       kind: 'ssr',
       clientDir: 'client',
@@ -777,7 +828,7 @@ export function fetch(req: { url: string }) {
       global: '__PB_SSR__',
       template: 'client/index.html',
       requires: ['web.fetch', 'web.streams.readable'],
-    });
+    }, { map: false });
 
     const checkedOk = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', optOutDist], {
       cwd: fileURLToPath(new URL('../', import.meta.url)),
@@ -1192,13 +1243,17 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
       expect(checkPreserved).toContain('PASS: Goja rendered HTTP 200');
       expect(ssrLoadSpy).not.toHaveBeenCalled();
 
-      // 4. Fail publication after the supporting artifacts were replaced.
+      // 4. Fail the single atomic generation pointer swap. The prior generation stays live
+      // byte-for-byte and the failed candidate generation is removed.
       const rev2TemplateBytes = fs.readFileSync(templatePath, 'utf8');
       expect(rev2TemplateBytes).toContain('old-template');
+      const generationsDir = path.join(distDir, 'server/.pbssr-generations');
+      const generationsBeforeFailure = fs.readdirSync(generationsDir).sort();
+      const manifestBeforeFailure = fs.readFileSync(manifestPath, 'utf8');
       templateRevision = 'new-template';
       const rename = fs.renameSync;
       const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-        if (to === bundlePath) throw new Error('injected bundle rename failure');
+        if (String(to) === manifestPath) throw new Error('injected manifest pointer rename failure');
         rename(from, to);
       });
       const publishFailure = nextBuildEvent();
@@ -1215,16 +1270,42 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
         const failedPublish = await publishFailure;
         expect(failedPublish.ok).toBe(false);
         expect(failedPublish.revision).toBe(2);
-        expect(failedPublish.error?.message).toContain('injected bundle rename failure');
+        expect(failedPublish.error?.message).toContain('injected manifest pointer rename failure');
         expect(fs.readFileSync(bundlePath, 'utf8')).toBe(rev2BundleBytes);
         expect(fs.readFileSync(mapPath, 'utf8')).toBe(rev2MapBytes);
-        expect(fs.readFileSync(manifestPath, 'utf8')).toBe(rev2ManifestBytes);
+        expect(fs.readFileSync(manifestPath, 'utf8')).toBe(manifestBeforeFailure);
         expect(fs.readFileSync(templatePath, 'utf8')).toBe(rev2TemplateBytes);
-        for (const dir of [distDir, path.dirname(bundlePath), path.dirname(templatePath)]) {
-          expect(fs.readdirSync(dir).some((name) => name.startsWith('.pbssr-stage-'))).toBe(false);
+        expect(fs.readdirSync(generationsDir).sort()).toEqual(generationsBeforeFailure);
+        for (const dir of [distDir, path.dirname(bundlePath), path.dirname(templatePath), generationsDir]) {
+          expect(fs.readdirSync(dir).some((name) => name.startsWith('.pbssr-stage-') || name.endsWith('.tmp') || name.endsWith('.bak'))).toBe(false);
         }
       } finally {
         renameSpy.mockRestore();
+      }
+
+      // 4b. Fail a compatibility write after the manifest commit. The previous
+      // manifest, compatibility copies, and generation set are restored.
+      const templateRenameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (String(to) === templatePath) throw new Error('injected compatibility template rename failure');
+        rename(from, to);
+      });
+      const compatibilityFailure = nextBuildEvent();
+      server.watcher.emit('change', serverEntryPath);
+      try {
+        const failedCompat = await compatibilityFailure;
+        expect(failedCompat.ok).toBe(false);
+        expect(failedCompat.revision).toBe(2);
+        expect(failedCompat.error?.message).toContain('injected compatibility template rename failure');
+        expect(fs.readFileSync(bundlePath, 'utf8')).toBe(rev2BundleBytes);
+        expect(fs.readFileSync(mapPath, 'utf8')).toBe(rev2MapBytes);
+        expect(fs.readFileSync(manifestPath, 'utf8')).toBe(manifestBeforeFailure);
+        expect(fs.readFileSync(templatePath, 'utf8')).toBe(rev2TemplateBytes);
+        expect(fs.readdirSync(generationsDir).sort()).toEqual(generationsBeforeFailure);
+        for (const dir of [distDir, path.dirname(bundlePath), path.dirname(templatePath), generationsDir]) {
+          expect(fs.readdirSync(dir).some((name) => name.startsWith('.pbssr-stage-') || name.endsWith('.tmp') || name.endsWith('.bak'))).toBe(false);
+        }
+      } finally {
+        templateRenameSpy.mockRestore();
       }
 
       // 5. Retry the build and publish all of rev 3.
@@ -1721,14 +1802,14 @@ describe('pbssrLibrary general-purpose build mode', () => {
     expect(parsedMap.sources.some((s) => s.includes('src/index.ts'))).toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    expect(manifest).toEqual({
+    expectGenerationManifest(manifest, distDir, {
       version: 2,
       kind: 'library',
       entry: 'server/entry-library.cjs',
       globalName: '__MY_LIB__',
       global: '__MY_LIB__',
       requires: ['web.url', 'web.encoding'],
-    });
+    }, { template: false });
 
     const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
 

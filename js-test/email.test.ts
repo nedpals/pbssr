@@ -34,6 +34,32 @@ afterEach(() => {
   }
 });
 
+function expectGenerationManifest(
+  manifest: Record<string, unknown>,
+  distDir: string,
+  expected: Record<string, unknown>,
+  options: { template?: boolean; map?: boolean } = {},
+): void {
+  expect(manifest).toMatchObject(expected);
+  const generation = manifest.generation as Record<string, unknown> | undefined;
+  expect(generation).toBeDefined();
+  expect(generation!.id).toMatch(/^gen-/);
+  expect(generation!.dir).toBe(`server/.pbssr-generations/${generation!.id as string}`);
+  expect(fs.existsSync(path.join(distDir, generation!.entry as string))).toBe(true);
+  if (options.map === false) {
+    expect(generation!.map).toBeUndefined();
+  } else {
+    expect(generation!.map).toBe(`${generation!.entry as string}.map`);
+    expect(fs.existsSync(path.join(distDir, generation!.map as string))).toBe(true);
+  }
+  if (options.template === false) {
+    expect(generation!.template).toBeUndefined();
+  } else {
+    expect(generation!.template).toBe(`${generation!.dir as string}/index.html`);
+    expect(fs.existsSync(path.join(distDir, generation!.template as string))).toBe(true);
+  }
+}
+
 describe('defineEmails', () => {
   it('renders plain components with PreviewProps and auto-generated plain text', async () => {
     const WelcomeEmail: EmailComponent<{ name?: string }> = ({ name = 'Friend' }) =>
@@ -286,7 +312,7 @@ export { format };
     }
 
     const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
-    expect(manifest).toEqual({
+    expectGenerationManifest(manifest, distDir, {
       version: 2,
       kind: 'ssr',
       clientDir: 'client',
@@ -371,14 +397,14 @@ export default defineEmails({
     expect(fs.existsSync(path.join(distDir, 'server/entry-email.cjs.map'))).toBe(true);
     expect(fs.existsSync(path.join(distDir, 'client'))).toBe(false);
     const emailManifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
-    expect(emailManifest).toEqual({
+    expectGenerationManifest(emailManifest, distDir, {
       version: 2,
       kind: 'email',
       entry: 'server/entry-email.cjs',
       globalName: '__PB_EMAIL__',
       global: '__PB_EMAIL__',
       requires: ['web.url', 'web.encoding'],
-    });
+    }, { template: false });
 
     const bundleCode = fs.readFileSync(path.join(distDir, 'server/entry-email.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = {

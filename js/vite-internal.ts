@@ -4,6 +4,13 @@ import { builtinModules } from 'node:module';
 import path from 'node:path';
 import * as vite from 'vite';
 import type { BuildOptions, Plugin, PluginOption, ResolvedConfig } from 'vite';
+import {
+  atomicWriteFile,
+  createGojaStageDir,
+  PBSSR_GENERATIONS_DIR,
+  publishStagedGojaRevision,
+  type PublishStagedGojaRevisionOptions,
+} from './build-generation.js';
 
 export const DEFAULT_ENTRY_CANDIDATES = [
   'src/entry-server.tsx',
@@ -58,7 +65,6 @@ const RESERVED_EXPORT_NAMES = new Set([
   'typeof', 'var', 'void', 'while', 'with', 'yield',
 ]);
 
-let tempFileSeq = 0;
 
 export type DevFetchHandler = (
   request: Request,
@@ -745,23 +751,6 @@ export function extractFetchHandler(mod: Record<string, unknown>): DevFetchHandl
   return undefined;
 }
 
-/**
- * Atomically write a file by writing to a sibling temp file in the same directory and renaming.
- */
-export function atomicWriteFile(targetAbs: string, content: string | Uint8Array): void {
-  const dir = path.dirname(targetAbs);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpName = `.${path.basename(targetAbs)}.${process.pid}.${++tempFileSeq}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  const tmpPath = path.join(dir, tmpName);
-  try {
-    fs.writeFileSync(tmpPath, content);
-    fs.renameSync(tmpPath, targetAbs);
-  } catch (err) {
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
-  }
-}
-
 export interface GojaBuildConfigOptions {
   entryAbs: string;
   outDir: string;
@@ -928,6 +917,9 @@ export async function buildGojaBundle(opts: BuildGojaBundleOptions): Promise<voi
   } as vite.InlineConfig);
 }
 
+export { atomicWriteFile, createGojaStageDir, PBSSR_GENERATIONS_DIR, publishStagedGojaRevision };
+export type { PublishStagedGojaRevisionOptions };
+
 export interface PublishGojaBundleOptions extends BuildGojaBundleOptions {
   rootOutDirAbs: string;
   manifest?: {
@@ -937,123 +929,30 @@ export interface PublishGojaBundleOptions extends BuildGojaBundleOptions {
   prepareTemplate?: () => Promise<{ path: string; content: string } | undefined>;
 }
 
-interface BundleArtifact {
-  target: string;
-  publish: () => void;
-  backup?: string;
-  published?: boolean;
-}
-
-function publishBundleArtifacts(artifacts: BundleArtifact[], stageTag: string, publishBundle: () => void): void {
-  try {
-    for (const artifact of artifacts) {
-      const existing = fs.lstatSync(artifact.target, { throwIfNoEntry: false });
-      if (!existing) continue;
-      if (!existing.isFile()) {
-        throw new Error(`pb-ssr: expected a regular artifact file at ${artifact.target}`);
-      }
-      const backup = path.join(path.dirname(artifact.target), `${stageTag}-${path.basename(artifact.target)}.bak`);
-      fs.copyFileSync(artifact.target, backup, fs.constants.COPYFILE_EXCL);
-      artifact.backup = backup;
-    }
-
-    for (const artifact of artifacts) {
-      artifact.publish();
-      artifact.published = true;
-    }
-    publishBundle();
-  } catch (error) {
-    const failedRestores: string[] = [];
-    for (const artifact of artifacts.reverse()) {
-      if (!artifact.published) continue;
-      try {
-        if (artifact.backup) {
-          fs.renameSync(artifact.backup, artifact.target);
-        } else {
-          fs.rmSync(artifact.target, { force: true });
-        }
-        artifact.backup = undefined;
-      } catch (restoreError) {
-        failedRestores.push(`${artifact.target}: ${String(restoreError)}`
-          + (artifact.backup ? ` (backup at ${artifact.backup})` : ''));
-        artifact.backup = undefined; // Leave the backup available for recovery.
-      }
-    }
-    if (failedRestores.length) {
-      throw new Error(`${String(error)}. Artifact rollback failed for ${failedRestores.join(', ')}`);
-    }
-    throw error;
-  } finally {
-    for (const { backup } of artifacts) {
-      if (backup) fs.rmSync(backup, { force: true });
-    }
-  }
-}
-
 /**
- * Stage the build before replacing any live files. Publish the bundle last so
- * the Go reload detector sees it only after its supporting artifacts are ready.
+ * Build into an immutable generation directory and atomically publish the
+ * complete validated revision. Failed builds never replace the current revision.
  */
 export async function buildAndPublishGojaBundle(opts: PublishGojaBundleOptions): Promise<void> {
   const targetDir = path.dirname(opts.outAbs);
   const fileName = path.basename(opts.outAbs);
-  const stageTag = `.pbssr-stage-${process.pid}-${++tempFileSeq}-${crypto.randomBytes(4).toString('hex')}`;
+  const { stageDir, stagedOutAbs } = createGojaStageDir(targetDir, fileName);
 
-  // Place the staging directory at the same path depth as targetDir whenever possible
-  // (keeping it inside rootOutDirAbs so renameSync stays on the same filesystem and
-  // relative sourcemap source paths remain identical).
-  const targetDirIsRoot = path.resolve(targetDir) === path.resolve(opts.rootOutDirAbs);
-  const stageParent = targetDirIsRoot ? opts.rootOutDirAbs : path.dirname(targetDir);
-  const stageDir = path.join(stageParent, stageTag);
-  const stagedOutAbs = path.join(stageDir, fileName);
-  const stagedMapAbs = `${stagedOutAbs}.map`;
-
-  fs.mkdirSync(stageDir, { recursive: true });
   try {
     await buildGojaBundle({
       ...opts,
       outAbs: stagedOutAbs,
     });
-
-    if (!fs.existsSync(stagedOutAbs)) {
-      throw new Error(`pb-ssr: build did not produce expected bundle ${fileName}`);
-    }
-    const stat = fs.statSync(stagedOutAbs);
-    if (stat.size === 0) {
-      throw new Error(`pb-ssr: build produced an empty bundle ${fileName}`);
-    }
-
-    if (opts.sourcemap && fs.existsSync(stagedMapAbs)) {
-      const rawMap = fs.readFileSync(stagedMapAbs, 'utf8');
-      const parsed = JSON.parse(rawMap) as { version?: number; sources?: string[] };
-      if (targetDirIsRoot && Array.isArray(parsed.sources)) {
-        // Staging added one nesting level under rootOutDirAbs; strip one leading "../".
-        parsed.sources = parsed.sources.map((src) => (src.startsWith('../') ? src.slice(3) : src));
-        fs.writeFileSync(stagedMapAbs, JSON.stringify(parsed));
-      }
-    }
-
     const template = await opts.prepareTemplate?.();
-    const artifacts: BundleArtifact[] = [];
-    if (template) {
-      artifacts.push({ target: template.path, publish: () => atomicWriteFile(template.path, template.content) });
-    }
-
-    fs.mkdirSync(targetDir, { recursive: true });
-    const targetMapAbs = `${opts.outAbs}.map`;
-    if (opts.sourcemap && fs.existsSync(stagedMapAbs)) {
-      artifacts.push({ target: targetMapAbs, publish: () => fs.renameSync(stagedMapAbs, targetMapAbs) });
-    } else if (!opts.sourcemap) {
-      artifacts.push({ target: targetMapAbs, publish: () => fs.rmSync(targetMapAbs, { force: true }) });
-    }
-
-    const { manifest } = opts;
-    if (manifest) {
-      const contents = JSON.stringify(manifest.data, null, 2) + '\n';
-      artifacts.push({ target: manifest.path, publish: () => atomicWriteFile(manifest.path, contents) });
-    }
-
-    publishBundleArtifacts(artifacts, stageTag, () => fs.renameSync(stagedOutAbs, opts.outAbs));
+    publishStagedGojaRevision({
+      rootOutDirAbs: opts.rootOutDirAbs,
+      outAbs: opts.outAbs,
+      stagedOutAbs,
+      stageDir,
+      sourcemap: opts.sourcemap,
+      manifest: opts.manifest,
+      template,
+    });
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

@@ -85,28 +85,30 @@ type SiteConfig struct {
 
 // Site hosts a built frontend (static assets + SSR pages + SPA shell fallback) over net/http.
 type Site struct {
-	cfg           SiteConfig
-	renderer      *Renderer
-	cache         *ResponseCache
-	observer      DecisionObserver
-	files         fs.FS
-	staticFS      fs.FS
-	clientDir     string
-	staticRoot    *os.Root
-	closeOnce     sync.Once
-	closeErr      error
-	template      string
-	templateErr   error
-	templatePath  string
-	shell         string
-	shellErr      error
-	shellPath     string
+	cfg              SiteConfig
+	renderer         *Renderer
+	cache            *ResponseCache
+	observer         DecisionObserver
+	files            fs.FS
+	staticFS         fs.FS
+	clientDir        string
+	staticRoot       *os.Root
+	closeOnce        sync.Once
+	closeErr         error
+	template         string
+	templateErr      error
+	templatePath     string
+	shell            string
+	shellErr         error
+	shellPath        string
 	privateBundle    string
 	manifestRequires []string
 	allowMethods     []string
-	fallbackOn5xx bool
+	fallbackOn5xx    bool
 
 	shellSubstitutionErr error
+
+	devGens siteGenerationCache
 }
 
 func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
@@ -124,7 +126,12 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 	if !hasSource(r) {
 		entry := "server/entry-server.cjs"
 		if manifest != nil {
-			entry = manifest.Entry
+			entry = manifest.EffectiveEntry()
+			if cfg.Dev && cfg.PublicFS == nil && manifest.Generation != nil {
+				// Legacy/reload-oriented callers follow the stable symlink. Site Dev
+				// requests use per-generation renderers pinned from the manifest.
+				entry = manifest.Entry
+			}
 			if r.GlobalName == "" {
 				r.GlobalName = manifest.GlobalName
 			}
@@ -191,7 +198,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 			if manifest.EffectiveKind() != ManifestKindSSR {
 				return nil, fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", BuildManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
 			}
-			templatePath = manifest.Template
+			templatePath = manifest.EffectiveTemplate()
 			if manifest.ClientDir != "" && manifest.ClientDir != "." {
 				clientDir = manifest.ClientDir
 			}
@@ -209,7 +216,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		var sub fs.FS
 		var err error
 		if cfg.PublicFS == nil {
-			staticRoot, err = openClientRoot(cfg.PublicDir, clientDir, manifest.Entry)
+			staticRoot, err = openClientRoot(cfg.PublicDir, clientDir, manifest.EffectiveEntry())
 			if err == nil {
 				sub = staticRoot.FS()
 			}
@@ -274,7 +281,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 
 	privateBundle := effective.Runtime.Bundle.FSPath()
 	if privateBundle == "" && manifest != nil {
-		privateBundle = manifest.Entry
+		privateBundle = manifest.EffectiveEntry()
 	}
 	if clientDir != "" {
 		privateBundle = strings.TrimPrefix(privateBundle, clientDir+"/")
@@ -339,24 +346,24 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 
 	site := &Site{
-		cfg:           cfg,
-		renderer:      renderer,
-		cache:         cache,
-		observer:      observer,
-		files:         files,
-		staticFS:      staticFS,
-		clientDir:     clientDir,
-		staticRoot:    staticRoot,
-		template:      string(templateBytes),
-		templateErr:   templateErr,
-		templatePath:  templatePath,
-		shell:         string(shellBytes),
-		shellErr:      shellErr,
-		shellPath:     shellPath,
+		cfg:              cfg,
+		renderer:         renderer,
+		cache:            cache,
+		observer:         observer,
+		files:            files,
+		staticFS:         staticFS,
+		clientDir:        clientDir,
+		staticRoot:       staticRoot,
+		template:         string(templateBytes),
+		templateErr:      templateErr,
+		templatePath:     templatePath,
+		shell:            string(shellBytes),
+		shellErr:         shellErr,
+		shellPath:        shellPath,
 		privateBundle:    privateBundle,
 		manifestRequires: manifestRequires,
 		allowMethods:     allowMethods,
-		fallbackOn5xx: fallbackOn5xx,
+		fallbackOn5xx:    fallbackOn5xx,
 
 		shellSubstitutionErr: shellSubstitutionErr,
 	}
@@ -370,7 +377,27 @@ func (s *Site) Validate(ctx context.Context) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	template, err := s.Template()
+	var devManifest *BuildManifest
+	var template string
+	var err error
+	if s.cfg.Dev && s.cfg.PublicFS == nil && s.files != nil {
+		devManifest, err = s.loadDevManifest()
+		if err != nil {
+			return err
+		}
+		if devManifest != nil {
+			if err := requireSSRManifest(devManifest); err != nil {
+				return err
+			}
+			data, readErr := fs.ReadFile(s.files, devManifest.EffectiveTemplate())
+			template, err = string(data), readErr
+		} else {
+			data, readErr := fs.ReadFile(s.files, s.templatePath)
+			template, err = string(data), readErr
+		}
+	} else {
+		template, err = s.template, s.templateErr
+	}
 	if err != nil {
 		return fmt.Errorf("pbssr: template %q: %w", s.templatePath, err)
 	}
@@ -406,22 +433,22 @@ func (s *Site) Validate(ctx context.Context) error {
 		}
 	}
 	requires := s.manifestRequires
-	if s.cfg.Dev && s.cfg.PublicFS == nil && s.files != nil {
-		manifest, err := LoadBuildManifest(s.files)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if manifest != nil {
-			if manifest.EffectiveKind() != ManifestKindSSR {
-				return fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", BuildManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
+	renderer := s.renderer
+	if devManifest != nil {
+		requires = devManifest.Requires
+		if devManifest.Generation != nil {
+			gen, genErr := s.acquireDevGeneration(devManifest)
+			if genErr != nil {
+				return genErr
 			}
-			requires = manifest.Requires
+			defer s.devGens.release(gen)
+			renderer = gen.renderer
 		}
 	}
-	if err := s.renderer.ValidateCapabilities(requires); err != nil {
+	if err := renderer.ValidateCapabilities(requires); err != nil {
 		return err
 	}
-	return s.renderer.Validate(ctx)
+	return renderer.Validate(ctx)
 }
 
 // Renderer returns the underlying SSR Renderer.
@@ -460,7 +487,11 @@ func (s *Site) Close() error {
 		if s.cache != nil {
 			_ = s.cache.Close()
 		}
+		devRenderers := s.devGens.close()
 		s.closeErr = s.renderer.Close()
+		for _, renderer := range devRenderers {
+			s.closeErr = errors.Join(s.closeErr, renderer.Close())
+		}
 		if s.staticRoot != nil {
 			s.closeErr = errors.Join(s.closeErr, s.staticRoot.Close())
 		}
@@ -469,19 +500,51 @@ func (s *Site) Close() error {
 }
 
 // Template returns the HTML template, reloading from disk in Dev mode when PublicFS is nil.
+// When the active manifest carries a generation, the immutable generation template is read.
 func (s *Site) Template() (string, error) {
 	if s.cfg.Dev && s.cfg.PublicFS == nil && s.files != nil {
-		data, err := fs.ReadFile(s.files, s.templatePath)
-		return string(data), err
+		manifest, err := s.loadDevManifest()
+		if err != nil {
+			return "", err
+		}
+		if manifest != nil {
+			if err := requireSSRManifest(manifest); err != nil {
+				return "", err
+			}
+			data, readErr := fs.ReadFile(s.files, manifest.EffectiveTemplate())
+			return string(data), readErr
+		}
+		data, readErr := fs.ReadFile(s.files, s.templatePath)
+		return string(data), readErr
 	}
 	return s.template, s.templateErr
 }
 
+func (s *Site) templateForRequest(req *http.Request) (string, error) {
+	if req != nil {
+		if pin, ok := req.Context().Value(siteGenerationPinKey{}).(*siteGenerationPin); ok && pin != nil && pin.manifest != nil {
+			data, err := fs.ReadFile(s.files, pin.manifest.EffectiveTemplate())
+			return string(data), err
+		}
+	}
+	return s.Template()
+}
+
 // Shell returns index.html, reloading from disk only when Dev && PublicFS == nil.
+// When the active generation manifest's template is the shell, read that immutable
+// generation template so fallback output matches the pinned SSR revision.
 func (s *Site) Shell() (string, error) {
 	if s.cfg.Dev && s.cfg.PublicFS == nil && s.files != nil {
-		data, err := fs.ReadFile(s.files, s.shellPath)
-		return string(data), err
+		manifest, err := s.loadDevManifest()
+		if err != nil {
+			return "", err
+		}
+		if manifest != nil && manifest.Generation != nil && manifest.Template == s.shellPath {
+			data, readErr := fs.ReadFile(s.files, manifest.EffectiveTemplate())
+			return string(data), readErr
+		}
+		data, readErr := fs.ReadFile(s.files, s.shellPath)
+		return string(data), readErr
 	}
 	return s.shell, s.shellErr
 }
@@ -510,13 +573,19 @@ func writeShell(w http.ResponseWriter, req *http.Request, status int, shell stri
 
 // Fetch executes an SSR fetch through the site's cache (if enabled) or renderer directly.
 func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, error) {
+	pinnedReq, release, err := s.pinGenerationRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	req = pinnedReq
 	resolved, err := s.resolveFetchOptions(req, opts)
 	if err != nil {
 		return nil, err
 	}
 	decision := EvaluateRequestPrivacy(req, opts)
 	if canProceedToFetch(req) {
-		s.renderer.emitIsolationDecision(req, decision)
+		s.rendererForRequest(req).emitIsolationDecision(req, decision)
 	}
 	return s.fetch(req, resolved, decision)
 }
@@ -525,7 +594,7 @@ func (s *Site) resolveFetchOptions(req *http.Request, opts FetchOptions) (resolv
 	if opts.Origin == "" {
 		opts.Origin = s.cfg.Origin
 	}
-	return s.renderer.resolveFetchOptions(req, opts)
+	return s.rendererForRequest(req).resolveFetchOptions(req, opts)
 }
 
 func (s *Site) fetch(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
@@ -533,7 +602,7 @@ func (s *Site) fetch(req *http.Request, opts resolvedFetchOptions, decision Requ
 		res, _, err := s.cache.fetchResolvedWithStatus(req, opts, decision)
 		return res, err
 	}
-	return s.renderer.fetchResolved(req, opts, decision)
+	return s.rendererForRequest(req).fetchResolved(req, opts, decision)
 }
 
 func (s *Site) isMethodAllowed(method string) bool {
@@ -848,14 +917,15 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 	if opts.Origin == "" {
 		opts.Origin = s.cfg.Origin
 	}
+	renderer := s.rendererForRequest(req)
 
 	// Forward Content-Type only on body-bearing methods. Check the resulting
 	// header set before making a copy or loading the template.
 	if req != nil && isBodyBearingMethod(req.Method) && opts.RequestHeaders.Get("Content-Type") == "" {
 		if ct := req.Header.Get("Content-Type"); ct != "" {
-			left := byteLimit(s.renderer.cfg.MaxRequestHeaderBytes)
+			left := byteLimit(renderer.cfg.MaxRequestHeaderBytes)
 			if !left.takeHeaders(opts.RequestHeaders, "Content-Type") || !left.takeHeader("Content-Type", ct) {
-				s.renderer.emitIsolationDenied(req, "request_headers_too_large", http.StatusRequestHeaderFieldsTooLarge)
+				renderer.emitIsolationDenied(req, "request_headers_too_large", http.StatusRequestHeaderFieldsTooLarge)
 				return opts, rejectRequestBody(req, ErrRequestHeadersTooLarge)
 			}
 			headers := opts.RequestHeaders.Clone()
@@ -867,7 +937,7 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 		}
 	}
 
-	tpl, err := s.Template()
+	tpl, err := s.templateForRequest(req)
 	if err != nil {
 		return opts, err
 	}
@@ -952,6 +1022,13 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	if responseCommitted(w) {
 		return nil, true, errResponseCommitted
 	}
+	pinnedReq, release, err := s.pinGenerationRequest(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	req = pinnedReq
+	renderer := s.rendererForRequest(req)
 	var hostHeaders http.Header
 	if w != nil {
 		hostHeaders = w.Header()
@@ -967,12 +1044,12 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 		return nil, false, err
 	}
 	if canProceedToFetch(req) {
-		s.renderer.emitIsolationDecision(req, decision)
+		renderer.emitIsolationDecision(req, decision)
 	}
 
 	if s.cfg.Stream {
 		tracked := &responseTracker{ResponseWriter: w}
-		err := s.renderer.serveFetchResolved(tracked, req, resolved, decision)
+		err := renderer.serveFetchResolved(tracked, req, resolved, decision)
 		return nil, tracked.Written(), err
 	}
 

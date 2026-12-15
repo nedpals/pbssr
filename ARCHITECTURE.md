@@ -174,10 +174,15 @@ explicit hydration/client-render modes.
 
 The build outputs public client assets to `dist/client/` and private server artifacts to
 `dist/server/`, generating a minimal versioned PBSSR host descriptor (`server/pbssr-manifest.json`:
-`version`, `clientDir`, `entry`, `globalName`, `template`) without requiring `.vite/` manifests or
-`server/template.html`. Core `pbssr.Site` and PocketBase `RegisterSite` consume the
-descriptor instead of repeating bundle/template/global names, isolating static serving
-to `clientDir` via `fs.Sub` while preserving support for legacy flat builds. `PublicFS`
+`version`, `clientDir`, `entry`, `globalName`, `template`, plus optional `generation` revision
+paths) without requiring `.vite/` manifests or `server/template.html`. Each publication
+writes a complete immutable generation under `server/.pbssr-generations/<id>/` and commits
+by atomically replacing the regular manifest descriptor, which acts as the revision pointer;
+stable compatibility paths are updated afterward for older readers. Core `pbssr.Site` and
+PocketBase `RegisterSite` consume the descriptor's effective generation paths instead of
+repeating bundle/template/global names, isolating static serving to `clientDir` via `fs.Sub`
+while preserving support for legacy flat builds. In disk development mode, Site pins the
+manifest generation per request and uses a generation-bound renderer plus template. `PublicFS`
 allows a complete build to be embedded in a Go binary, while disk builds retain development
 reloads. Application-specific auth, serialization allowlists, routing, and privacy policies
 stay explicit.

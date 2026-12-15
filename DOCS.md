@@ -24,9 +24,11 @@ Reference guide for **pbssr** (Peanut Butter Sandwich Spread Renderer, aka Pocke
 dist/
 ├── client/                      # Public static assets (index.html, JS, CSS, icons, sw.js)
 └── server/
-    ├── entry-server.cjs         # Self-contained ES2020 IIFE bundle for Goja
-    ├── entry-server.cjs.map     # Private external source map (emitted by default; opt out with sourcemap: false)
-    └── pbssr-manifest.json      # Small versioned host descriptor
+    ├── entry-server.cjs         # Stable compatibility copy of the current ES2020 IIFE bundle
+    ├── entry-server.cjs.map     # Stable compatibility source map copy
+    ├── pbssr-manifest.json      # Atomically replaced versioned host descriptor / revision pointer
+    └── .pbssr-generations/
+        └── <generation-id>/     # Immutable complete revision: bundle, .map, manifest copy, template copy
 ```
 
 `server/pbssr-manifest.json` connects the Vite build to Go (both v1 and v2 schemas are accepted; `global` and `globalName` must match if both are present):
@@ -40,9 +42,25 @@ dist/
   "globalName": "__PB_SSR__",
   "global": "__PB_SSR__",
   "template": "client/index.html",
-  "requires": ["web.fetch", "web.streams.readable"]
+  "requires": ["web.fetch", "web.streams.readable"],
+  "generation": {
+    "id": "gen-...",
+    "dir": "server/.pbssr-generations/gen-...",
+    "entry": "server/.pbssr-generations/gen-.../entry-server.cjs",
+    "map": "server/.pbssr-generations/gen-.../entry-server.cjs.map",
+    "template": "server/.pbssr-generations/gen-.../index.html"
+  }
 }
 ```
+
+`generation` is optional and additive; v1/v2 manifests without it remain supported. When
+present, Go readers pin `EffectiveEntry()`, `EffectiveMap()` and `EffectiveTemplate()`
+to the immutable generation directory instead of reading the stable compatibility paths.
+The manifest itself is replaced atomically, so a reader that loads one manifest observes
+one complete revision even while a newer generation is being published. Old generation
+directories are intentionally retained so in-flight readers and source maps cannot lose
+their pinned files; removing stale generations under `.pbssr-generations/` is an operator
+deployment/cleanup concern (do not delete the current or in-use generation).
 
 When a request hits `pbssr.Site` or `pocketbase.RegisterSite`:
 
@@ -83,7 +101,7 @@ Use `pbssr/runtime` for VM settings and `pbssr/fetch` for subrequests. The rende
 - **VM settings.** Nonzero nested numbers, durations and global name win, including negative limits. Non-nil nested callbacks replace their flat counterparts. A non-nil `Runtime.Modules` replaces the flat list, even when empty. Either true flag enables `ExposeWindow` or `DisableGlobalCleanup`.
 - **Fetch permissions.** Set any nested `Handler`, `AllowFetch`, `Transport`, `AllowOutboundFetch` or true `AllowJSCredentials` and all five come exclusively from `Fetch`. For example, moving only a handler leaves its routes denied. Move the grants you intend to keep with the handler and transport. With none set, all five come from the flat fields. Either `DisableOutboundFetch` blocks outbound requests. A budget, observer, or outbound block alone leaves the other permissions intact.
 - **Limits.** Nonzero nested Fetch budgets override flat budgets individually. Root `MaxRequestBodyBytes` always limits the incoming HTTP body and supplies the fallback for `Fetch.MaxRequestBodyBytes`. The nested limit affects only JS subrequests. SSR headers and response limits stay at the root.
-- **Site.** With no renderer source, Site selects the manifest entry and its global (unless overridden), falling back to `server/entry-server.cjs` and `__PB_SSR__`. Site uses a fixed `BundleFS` for `PublicFS` and a `BundleFile` for disk, with byte comparisons in development. `PublicFS` ignores the flat `BuildDir`. For legacy renderer sources, Site sets `FixedBundle` to `PublicFS != nil || !Dev`. An explicit `Runtime.Bundle` keeps its own reload policy even in development.
+- **Site.** With no renderer source, Site selects the manifest's effective generation entry and its global (unless overridden), falling back to `server/entry-server.cjs` and `__PB_SSR__`. Site uses a fixed `BundleFS` for `PublicFS` and a `BundleFile` for disk, with byte comparisons in development. In disk development mode with a generation manifest, Site pins the manifest snapshot per request and uses a renderer bound to that immutable generation entry while injecting the template from the same generation; retired generation renderers drain when active requests finish. `PublicFS` ignores the flat `BuildDir`. For legacy renderer sources, Site sets `FixedBundle` to `PublicFS != nil || !Dev`. An explicit `Runtime.Bundle` keeps its own reload policy even in development.
 - **Dispatch.** A per-call `FetchOptions.Handler` overrides the selected handler. Site fills a missing handler from `SiteConfig.Handler` (the PocketBase router in the adapter). Both use the selected route and credential policy. Set the public origin through `FetchOptions.Origin` or `SiteConfig.Origin` as described under [canonical origin](#canonical-origin-and-trusted-proxies).
 
 ### Effective configuration
@@ -193,7 +211,7 @@ defer rt.Close()
 
 For a startup check, call `rt.Validate(ctx)`. Each check initializes a fresh VM, runs modules and `OnInitVM`, evaluates the bundle and resolves `GlobalName` (default `__PB_SSR__`). The global must exist and be neither null nor undefined. Validation applies `RenderTimeout` and disposes the VM without invoking exports, running render hooks or filling the pool. Use `Warmup(ctx, n)` to prepare idle VMs. Both operations can publish a new revision. Standalone `runtime.New` keeps generic global-only publication checks and resolves the requested callable at invocation; adapters with mandatory export contracts (such as `pbssr.Renderer` and `email.Renderer`) use `runtime.NewWithEntryCheck` to enforce their callable contract before every publication. A missing method or a failed render leaves the validated revision in place.
 
-Use `BundleFile(path).WithDevReload()` or `BundleFS(files, path).WithDevReload()` to compare entry bytes on each run, validation or warmup. Timestamp-only and external-map-only changes keep the current revision. Replace complete files on disk and synchronize mutable filesystems with readers.
+Use `BundleFile(path).WithDevReload()` or `BundleFS(files, path).WithDevReload()` to compare entry bytes on each run, validation or warmup. Timestamp-only and external-map-only changes keep the current revision. Prefer letting `Site` follow the manifest `generation` paths in production and development, because one manifest snapshot pins the immutable entry and template. Stable compatibility bundle copies point their `sourceMappingURL` at their own immutable generation map (and the compatibility map shares that generation inode where hardlinks are supported), so each published entry/map pair stays matched without reloading both. Replace complete files on disk and synchronize mutable filesystems with readers.
 
 A failed read, compilation or VM initialization returns an error and leaves the previous pool attached. Restore the previous bytes to reuse that pool. While the bad build remains, calls retry it and report the error. A valid replacement takes over atomically. Active owners finish on their original revision and dispose their VMs on return.
 
@@ -961,12 +979,12 @@ All legacy top-level options (`clientOnlyPackages`, `clientStubs`, `conditions`,
 - **Fail-fast stubs vs compatible polyfills:** `clientOnlyPackages` and object entries in `clientStubs` (`{ exports?, reason? }`) generate fail-fast stubs that throw `PBSSR_CLIENT_STUB_CALLED` if accessed, called, or constructed at runtime rather than returning silent empty no-ops. For dependencies that transitively import `node:stream` from a barrel without executing Node streams under `browser`/`worker` conditions, spread `nodeStreamStubs()` (or alias `node:stream` to `pbssr/node-stream-stub` in other bundlers); every stubbed API throws `PBSSR_NODE_STREAM_UNSUPPORTED` if called. When a module must actually execute at runtime in Goja, configure a real implementation via `ssr.polyfills` (for example aliasing `node:stream` to upstream `readable-stream`) instead of a stub.
 - **Named native imports (`ssr.nativeModules`):** Bridges declared specifiers (such as `'app:kv'`) to `globalThis.require(id)` in Goja builds (paired with `nodejs.New(nodejs.Options{ NativeModules: ... })`) and verifies every declared export during bundle initialization. In fast Node dev mode (`dev.mode: 'node'`), supply `devShim` or `devShimPath`; native modules without a dev shim fail explicitly with `PBSSR_NATIVE_MODULE_UNAVAILABLE` rather than emitting an empty stub. Importing native modules or `app:*` specifiers in browser code is rejected when `enforceBoundaries: true`.
 
-During `vite build`, the plugin emits client assets to `dist/client/`, builds a single ES2020 IIFE SSR bundle into a staging directory, and publishes each file by rename, including `dist/server/entry-server.cjs`, its private external source map (`dist/server/entry-server.cjs.map` by default; opt out with `sourcemap: false`, never emitted into `clientDir`), and the v2 `dist/server/pbssr-manifest.json` (`kind: "ssr"` plus optional `requires`). Standalone `pbssrEmail()` builds similarly emit private external maps in `dist/server/` and a `kind: "email"` manifest (co-hosted email builds leave the SSR manifest intact). Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, `pbssr/email`, `server-only`, or native modules, and SSR builds fail fast if an unstubbed Node.js built-in or undeclared `app:*` import is encountered.
+During `vite build`, the plugin emits client assets to `dist/client/` and builds an ES2020 IIFE SSR bundle through the shared production publisher. Each revision is validated (non-empty bundle, valid v3 source map, valid host manifest) and moved as a complete immutable directory into `dist/server/.pbssr-generations/<id>/` containing the bundle, private external source map (`sourcemap: false` opts out; never emitted into `clientDir`), a manifest snapshot, and the template copy only when `kind` is `"ssr"`. Publication commits by atomically replacing the regular `dist/server/pbssr-manifest.json` file with `version: 2`, `kind: "ssr"` (or `"library"`/`"email"`), optional `requires`, and the `generation` revision paths. After the manifest commit, stable compatibility copies (`server/entry-server.cjs`, its `.map`, and the client template when applicable) are replaced atomically; compatibility bundle copies reference their generation source map and the compatibility map shares the immutable generation file via hardlink where supported. The happy path uses metadata-only hardlink backups for rollback and does not read old bundles or maps. If validation or the manifest commit fails, the previous manifest and generation remain active and the failed staging/generation directory is removed; if a compatibility copy update fails, metadata-only backups restore the previous manifest and compatibility bytes. Staging directories left behind by an interrupted process are cleaned up opportunistically once they are over a day old. Standalone `pbssrEmail()` and `pbssrLibrary()` builds use the same immutable-generation publisher (co-hosted email builds publish their own `entry-email.cjs` generation and leave the SSR manifest intact). Because `dist/server/` sits outside `dist/client/`, PWA and Workbox plugins never see private server files. With `enforceBoundaries: true` (the default), client builds fail fast if browser code imports `pbssr/server`, `pbssr/react-server`, `pbssr/vite`, `pbssr/email`, `server-only`, or native modules, and SSR builds fail fast if an unstubbed Node.js built-in or undeclared `app:*` import is encountered.
 
 During `vite dev`:
 
 - **Fast Node dev mode (`dev: { mode: 'node' }`, default):** intercepts HTML navigations, runs `server.transformIndexHtml` and `server.ssrLoadModule`, merges `dev.context(req)` / `devContext(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the dev server origin (through Vite's `server.proxy`) with same-origin cookies, and falls back to the SPA shell on errors.
-- **Native Goja dev mode (`dev: { mode: 'native' }`):** disables Node SSR middleware completely (no silent fallback to Node SSR). Vite serves client assets and HMR while watching source files and running the same production Goja CJS bundling pipeline into a staging directory, publishing the dev-transformed `client/index.html`, `server/entry-server.cjs.map`, and `server/pbssr-manifest.json` before replacing `server/entry-server.cjs` under `dev.outDir` (default `dist/`) for Go hosts using `SiteConfig{ Dev: true }` or `BundleFile(...).WithDevReload()`. Each file replacement is atomic. If publication fails, PBSSR restores the supporting files it already replaced and keeps the old bundle. It reports any failed restore and leaves its backup on disk. Concurrent readers can observe supporting files while publication is in progress.
+- **Native Goja dev mode (`dev: { mode: 'native' }`):** disables Node SSR middleware completely (no silent fallback to Node SSR). Vite serves client assets and HMR while watching source files and running the same production Goja CJS bundling pipeline and publisher used by `vite build`: the dev-transformed template, bundle, `.map`, and manifest are written into a complete immutable generation under `dev.outDir` (default `dist/`) and the regular `server/pbssr-manifest.json` is atomically replaced as the commit point. Failed rebuilds report diagnostics, keep the last valid generation and manifest active, and remove failed candidates; native mode never silently switches to Node SSR. Go hosts using `SiteConfig{ Dev: true }` pin a manifest generation per request (template and renderer entry from the same revision), while `runtime.BundleFile(...).WithDevReload()` and compatibility copies remain available for direct consumers. Old immutable generations are retained for pinned/in-flight readers and are not garbage-collected automatically.
 
 ### General-purpose library builds (`pbssrLibrary`)
 
@@ -1087,7 +1105,7 @@ Smoke-test any built `dist/` directory inside real Goja before shipping:
 go run ./cmd/pbssr-check -dir /path/to/web/dist -url https://example.com/health -fixture ./fixtures.json
 ```
 
-`-dir` reads `server/pbssr-manifest.json`, loads `server/entry-server.cjs` and `client/index.html` into `context.template`, executes one or more `GET` requests in Goja (repeatable or comma-separated `-url`), and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`). Pass `-compile-only` to validate the manifest, initialize the bundle in Goja and check the callable SSR entry without rendering a route. For `"kind": "library"` manifests emitted by `pbssrLibrary()`, `pbssr-check -dir` (with or without `-compile-only`) validates the manifest, capability requirements, and Goja library initialization without requiring an HTML template or HTTP `fetch` export (and rejects `-url`).
+`-dir` reads `server/pbssr-manifest.json`, resolves the manifest's effective generation entry and template paths (falling back to stable paths for legacy manifests), loads the template into `context.template`, executes one or more `GET` requests in Goja (repeatable or comma-separated `-url`), and verifies HTTP 200 within 3 seconds (override with `-status`, `-timeout`, `-bundle`, or `-template`). Pass `-compile-only` to validate the manifest, initialize the bundle in Goja and check the callable SSR entry without rendering a route. For `"kind": "library"` manifests emitted by `pbssrLibrary()`, `pbssr-check -dir` (with or without `-compile-only`) validates the manifest, capability requirements, and Goja library initialization without requiring an HTML template or HTTP `fetch` export (and rejects `-url`).
 
 `pbssr-check` reports:
 
