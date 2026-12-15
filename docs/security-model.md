@@ -191,8 +191,10 @@ output omits preview middleware markers, the email runtime global and the
 synthetic preview props. Preview props can remain in the private server email
 bundle. After building `web/dist`, the [Place App](../../place-app/server/static_test.go)
 and [WebDavao](../../webdavao-site/server/route_matcher_test.go) Go tests check
-404s for the default development gallery, a real template and its response
-formats, and email bundle URLs through each production static router.
+the default development gallery, a real template and its response formats
+through each production static router. They expect a 404 and also accept the
+byte-for-byte built fallback shell on Place App's preview paths. Email bundle
+URLs must return 404 in both apps.
 This evidence covers the local split builds and their default preview path.
 Container packaging, deployed proxy routes and custom preview mounts still
 need their own checks before making broader production claims.
