@@ -10,9 +10,18 @@ Render React, Preact, Vue, or plain JavaScript right inside your Go binary using
 
 Hosting a Vite app from Go or PocketBase usually forces an awkward choice. You either serve an empty `<div id="root"></div>` (bad for search crawlers, link previews, and slow connections), maintain a duplicate HTML/metadata renderer in Go, or deploy a separate Node.js container just to render pages.
 
-`pbssr` keeps the single-binary setup you picked Go for. Your trusted Vite server bundle runs inside the Go process in a fresh Goja VM per HTTP render by default. The host can opt audited public workloads into a bounded VM pool. The host explicitly grants which routes SSR can call through an in-process `http.Handler` and which destinations it can call over the network. The built-in outbound transport checks IP addresses when it connects.
+`pbssr` keeps the single-binary setup you picked Go for.
 
-See the [security model](docs/security-model.md) for current limits and proposed defaults, and [SECURITY.md](SECURITY.md) for reporting status.
+## Security defaults
+
+- **Run trusted code.** PBSSR runs application bundles and extensions inside the Go process. Use a separate isolation boundary for untrusted code.
+- **Grant access explicitly.** Configure the Fetch capabilities the bundle needs. Your Go handlers still authorize each caller.
+- **Keep HTTP and email private by default.** Use the default fresh execution for sensitive renders. Review VM pooling and public response caching separately.
+- **Keep host controls in Go.** PBSSR limits supported execution and I/O. The host owns authorization, data exposure, and process-wide limits.
+
+The [developer security guide](docs/security.md) explains the choices, including
+fresh execution for sensitive direct runtime calls. See the [threat model](docs/security-model.md)
+for guarantees under review and [SECURITY.md](SECURITY.md) for reporting status.
 
 ## Try it in 10 seconds (zero Node, zero bundler)
 

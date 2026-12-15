@@ -4,6 +4,8 @@ Draft v0.1 for maintainer review in [#148](https://github.com/nedpals/playground
 
 PBSSR runs trusted application JavaScript inside your Go process. A page can handle private data even when the visitor isn't signed in. For example, an invitation URL can identify the recipient, and a loader can return personal data without a cookie. The host must flag routes that can return private data before PBSSR looks in the cache or picks a VM.
 
+Start with the [developer security guide](security.md) when choosing permissions, privacy, or reuse for an application.
+
 ## What a fresh VM separates
 
 A fresh VM gives one call its own JavaScript heap. A pooled VM can carry closures, cached values and changes to existing objects into the next call, even after cleanup. Both modes share Go memory (including state held by modules), native resources and application services. Neither isolates tenants or protects the host from hostile JavaScript. Run untrusted code and plugins in a separate, isolated environment.
@@ -25,7 +27,7 @@ The defaults below describe the current library. See the [verification evidence]
 
 ## Proposed contract
 
-Maintainers still need to approve the defaults and API names. Auto, Public and Private describe how to handle a request. The rules below are release requirements under the proposal. They still need verification.
+The v0.1 design uses a fresh VM by default and makes pooling an explicit optimization. The direct runtime change and release verification are tracked in [#148](https://github.com/nedpals/playground/issues/148). Auto, Public and Private describe how the HTTP policy handles a request.
 
 ### Trust boundaries and responsibilities
 
@@ -49,6 +51,20 @@ Operators must also limit how much work the process accepts and how often client
 2. Authorize the request and decide whether it's private before adding the template or checking the cache. Direct calls, buffered and streamed responses, Site, custom pages and PocketBase must all use the same policy. Given the request, options and host headers, callers must be able to inspect the decision, its reasons, the VM choice and whether the cache may be used.
 3. Deny access unless the host has granted the specific permission. Host callbacks may mark more requests private or further restrict access and sharing. They can't waive required checks. Treat uncertainty as private. Never serve a fallback shell for a denied request.
 4. Check each request and redirect, each cache refresh, and each decision to share or store a response. Check headers before sending them. Stop sharing if a new restriction appears. By then PBSSR may already have read the cache or used a pooled VM, so the host must flag any route that could return private data up front.
+
+### Predictable restrictions
+
+Review an API change by checking whether a developer can predict its effect on
+access, execution state, and response sharing. On the same request and within
+the built-in policy, a privacy veto or denied grant must remain restrictive when
+the host opts into reuse. Test that behavior with credentials, unclassified
+context, and restrictive host headers in the public path. Cover a response veto
+after execution separately from the pre-render decision.
+
+A host changing configured grants or installing a privileged transport, module,
+loader, or callback changes what trusted code can do. Describe those changes at
+the configuration boundary. Preserve the separation between application
+authorization, the Fetch grant, VM state reuse, and response sharing.
 
 ## Current VM, cache and permission decisions
 
@@ -76,11 +92,17 @@ The most restrictive rule wins. The host still authorizes access before assertin
 
 A public cache hit can skip rendering entirely. Set FreshVM explicitly to force a new render. Setting the pool size only controls how many VMs the pool can hold.
 
-[#148](https://github.com/nedpals/playground/issues/148) still needs a maintainer
-decision on making direct runtime calls fresh by default. The proposal requires
-a compatibility review and measurements for callers that reuse VMs today.
+The v0.1 decision is to use fresh execution by default for direct runtime
+calls and make pooling an explicit opt-in. Keep the current behavior documented
+until the implementation ships. Inventory callers that depend on warmup,
+retained state, or pooled latency and document their migration. Measure
+representative fresh and pooled calls under #140 and test both execution choices
+across direct call variants, cancellation, and reload.
 
-Before allowing reuse, check whether the bundle, dependencies or extensions retain inputs, URLs, API responses or secrets. Repeat the review when they change. Each fresh call initializes a VM and evaluates the bundle again. Compare latency, throughput and retained memory with pooled calls before settling the defaults.
+Before opting in to pooling, check whether the bundle, dependencies, or
+extensions retain inputs, URLs, API responses, or secrets. Repeat the review
+when they change. Each fresh call initializes a VM and evaluates the bundle
+again. Pooling and response sharing require independent decisions.
 
 | Feature | Current decision |
 | --- | --- |
@@ -259,7 +281,7 @@ PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^TestD
 
 | Requirement | Library evidence | Remaining release evidence |
 | --- | --- | --- |
-| VM ownership and cancellation (#122, #123, #133) | [Shutdown](../runtime/shutdown_test.go), [retirement](../runtime/retirement_test.go) and [async context](../runtime/asynccontext_test.go) tests use real VMs. | Repeated cancellation and reload under sustained work in #140. Direct runtime reuse policy stays in #148. |
+| VM ownership and cancellation (#122, #123, #133) | [Shutdown](../runtime/shutdown_test.go), [retirement](../runtime/retirement_test.go) and [async context](../runtime/asynccontext_test.go) tests use real VMs. | Repeated cancellation and reload under sustained work in #140. Direct runtime fresh-default implementation stays in #148. |
 | HTTP privacy and public cache sharing (#124, #125, #138, #139) | [Policy tests](../privacy_test.go), [revision tests](../cache_revision_test.go) and [real Site examples](../pbssrtest/example_test.go) cover private requests, public reuse and invalidation. | Run both consumers' compiled bundles, including consecutive and concurrent authenticated and anonymous Place App requests and WebDavao cache invalidation. |
 | Origin, grants and credentials (#124, #126, #135) | [Origin](../origin_test.go) and [authorization](../fetch/authorization_test.go) tests cover policy. The [Goja fixture tests](../fetch/fetchtest/integration_test.go) exercise selected credentials and denied routes through the renderer. | Run the consumer integration suites with their own middleware and configuration. |
 | Bounded work and I/O (#123, #127) | [Fetch budgets](../fetch/budget_test.go), [SSR I/O](../http_limits_test.go) and [bundle reads](../runtime/bundle_limit_test.go) cover limit enforcement and cancellation. | Sustained workload calibration and process-level limits. |
@@ -270,7 +292,9 @@ PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^TestD
 
 ## Before release
 
-Maintainers must review this contract before finalizing the runtime and security designs. Decisions on fresh and pooled defaults, direct runtime reuse, [reporting and version support](../SECURITY.md) and any non-security P1 deferrals are pending. For each approved deferral, record who owns it, what can wait and what risks remain. A required check still applies if an optional helper ships later.
+Before finalizing the contract, land and verify fresh defaults for direct
+runtime calls. Review [reporting and version support](../SECURITY.md) before
+public distribution. Record any P1 deferrals and the verification still needed.
 
 - [#140](https://github.com/nedpals/playground/issues/140) must record the revision, configuration, platforms, exact commands, results and open findings for each requirement. Include Go race tests, JS and browser tests, pinned WPT cases, bounded fuzzing, both consumer integrations, performance comparisons and dependency review. Missing evidence or an undocumented way around a required check blocks release.
 - [#141](https://github.com/nedpals/playground/issues/141) must limit published claims to tested versions, supported APIs and verified configurations. This draft makes no claim of audit or certification.

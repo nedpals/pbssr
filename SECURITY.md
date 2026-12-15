@@ -2,13 +2,13 @@
 
 ## Reporting a vulnerability
 
-Maintainers still need to verify a private reporting channel. Keep sensitive details, credentials and personal data out of public issues, pull requests and logs.
-
-The triage and coordinated disclosure policy awaits maintainer approval. There is no confirmed timeline for a response or disclosure.
+PBSSR is a pre-release project without a designated private reporting channel.
+Keep vulnerability details, credentials, and personal data out of public issues,
+pull requests, and logs.
 
 ## Supported versions
 
-Maintainers haven't confirmed which versions will receive security fixes or backports. The draft contract version and the planned release don't establish support.
+A supported-version and backport policy is pending the initial release.
 
 ## Running JavaScript
 
