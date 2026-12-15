@@ -143,7 +143,7 @@ and [multi-frontend hosting](DOCS.md#mount-more-than-one-frontend).
 ## What is included
 
 - Bounded VM pool with production defaults out of the box: `3s` render timeout, render concurrency and I/O byte caps (not a hard heap quota), a `2s` site `AcquireTimeout` default for short bursts (set `< 0` to fail fast with HTTP `503` and `Retry-After: 1`), VM recycling after 500 renders, idle eviction, and `CGO_ENABLED=0` static compilation.
-- Parallel `fetch()` on Go goroutines with explicit route and destination grants. The built-in outbound transport checks each connection and blocks special-use IPs.
+- Parallel `fetch()` on Go goroutines with explicit route and destination grants. When outbound Fetch is granted, the built-in transport checks resolved addresses before each dial and blocks special-use IPs; custom transports own connection-level checks.
 - Web Platform APIs in Goja: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`/`URL.canParse`, `ReadableStream`/`WritableStream`/`TransformStream`, `TextEncoderStream`/`TextDecoderStream`, `crypto.subtle`, and Go-backed `Intl` with IANA timezones.
 - Streaming SSR: incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` to stream React 19 `<Suspense>` directly into Vite's `index.html`.
 - In-memory `ResponseCache` with singleflight coalescing, stale-while-revalidate, cookie/private-response safety, and PocketBase collection invalidation hooks.
@@ -170,7 +170,7 @@ In `TestReact19MemoryPerVMAndSustainedLoad`, 4 warm pooled React 19 VMs add 5.78
 ```text
 pbssr/
 ├── context.go, renderer.go, http.go              # VM pool, ServeFetch streaming
-├── fetch.go, fetch_transport.go, fetch_body.go  # parallel fetch(), SSRF transport, body helpers
+├── fetch.go, fetch_transport.go, fetch_body.go  # parallel fetch(), outbound address checks, body helpers
 ├── site.go, handler.go, cache.go, manifest.go   # net/http Site, Handler, ResponseCache, build manifest
 ├── url.go, webapi.go, webapi_shims.go           # Web Platform APIs, shims/*.js embed loader
 ├── shims/*.js                                   # Web Streams, Blob/File, Headers, Fetch, clone, Intl fallback
@@ -193,6 +193,7 @@ pbssr/
 - [docs/extensions.md](docs/extensions.md): Extension authoring, lifecycle hooks, async admission, and `pbssr/nodejs`.
 - [docs/email.md](docs/email.md): Standalone email rendering and pinned offline delivery recipes (stdlib MIME, go-mail, PocketBase, Resend).
 - [docs/security.md](docs/security.md) and [docs/security-model.md](docs/security-model.md): Application security choices, current limits, and verification evidence.
+- [docs/security-traceability.md](docs/security-traceability.md): Invariant-to-evidence matrix, release blockers, wording audit, and open maintainer questions.
 - [docs/profiling-1000-items.md](docs/profiling-1000-items.md): Profiling setup for a React 19 1000-item SSR page, cached Site/fresh/pooled comparisons, Preact/plain/paginated/streaming render alternatives, phase/alloc indicators, and measured bottlenecks.
 - [COMPATIBILITY.md](COMPATIBILITY.md): Supported toolchain versions, versioned compatibility report, framework fixtures, and runtime limits.
 - [ARCHITECTURE.md](ARCHITECTURE.md): Design trade-offs and Goja engine boundaries.

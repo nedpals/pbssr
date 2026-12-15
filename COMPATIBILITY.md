@@ -35,7 +35,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Vue 3 SSR | Vue 3.5.47, `@vue/server-renderer` 3.5.47 | Tested | `examples/ssr-fixtures`; client hydration remains application-owned |
 | PocketBase adapter | PocketBase 0.40.4 | Tested | `pbssr/pocketbase` Go tests and `examples/email-delivery` |
 | Email rendering and offline delivery recipes | `react-email` 6.11.19; go-mail 0.8.2; PocketBase 0.40.4; Resend SDK 3.17.0 | Tested | `pbssr/email` tests and `examples/email-delivery` offline MIME and fake delivery tests |
-| Built-in Web Platform APIs (Fetch, Streams, URL, encoding, crypto, Intl) | PBSSR Goja runtime and pinned WPT revision | Partial | `runtime/testdata/wpt/README.md` records 107 pinned WPT cases and 53 local contracts; common Intl formats work, full DOM and ECMA-402 CLDR parity do not |
+| Built-in Web Platform APIs (Fetch, Streams, URL, encoding, crypto, Intl) | PBSSR Goja runtime and pinned WPT revision | Partial | `runtime/testdata/wpt/README.md` records the pinned suite inventory, 40 expected failures and exclusions; common Intl formats work, full DOM and ECMA-402 CLDR parity do not |
 | Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`, opt-in `AsyncLocalStorage`) | `goja_nodejs` pinned in `pbssr/nodejs/go.mod`; `AsyncLocalStorage` exposes `run`/`getStore` only | Experimental | `pbssr/nodejs` tests; full Node APIs and the rest of `async_hooks` are unsupported |
 | Optional `pbssr/asynccontext` | Minimal `AsyncLocalStorage` with `run`/`getStore` | Experimental | `pbssr/asynccontext` differential tests and runtime async-context tests; not an isolation boundary |
 | TanStack Router SSR | `@tanstack/react-router` 1.170.46, Query 5.104.1, `@tanstack/react-router-ssr-query` 1.167.3 | Experimental | `examples/tanstack-router` Goja and Chromium checks; full-document hydration works, progressive streaming remains experimental |
@@ -51,7 +51,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Standalone Go (`net/http` `Site` & `Handler`) | Tested | Static FS isolation, `Warmup`, `Stream`, `Fallback`, and `SiteConfig.Handler` |
+| Standalone Go (`net/http` `Site` & `Handler`) | Tested | Rooted static FS access, `Warmup`, `Stream`, `Fallback`, and `SiteConfig.Handler` |
 | PocketBase adapter (`RegisterSite`, `Handler`, `NewRouterHandler`) | Tested | Catch-all route guard, `FreshOnAuth`, collection invalidation, shutdown |
 | Plain JS SSR | Tested | Zero-bundler `examples/vanilla`, native form actions, live disk reload |
 | React 19 (`renderToString` & `renderToReadableStream` + `mountReact`) | Tested | `<Suspense>` streaming, head hoisting, and bootstrap hydration |
@@ -98,7 +98,7 @@ nor a frontend build. Keep mutable application data in your Go backend; create J
 request state inside `fetch`.
 
 **A component app:** start from [the React + Vite starter](examples/react-vite/README.md) or write a server entry exporting the same fetch contract, build it with the Vite plugin, and mount `pbssr.NewSite`, `pbssr.Handler`, or `pocketbase.RegisterSite`.
-`pbssr/server` provides document assembly, head extraction, and safe bootstrap
+`pbssr/server` provides document assembly, head extraction, and script-context bootstrap
 serialization. `pbssr/react` mounts React apps; `pbssr/client` supports
 other frameworks through render/hydrate callbacks. You still own asset references,
 request-scoped stores, routing, and which data is safe to serialize. The Vite plugin
@@ -112,17 +112,17 @@ ES2020 and bundle dependencies into one IIFE.
 **An existing Go server:** mount APIs, assets, and SSR on separate mux routes using
 `pbssr.Handler`, or use `pbssr.NewSite` for a framework-agnostic `net/http` handler
 covering static assets, SSR pages, and `index.html` fallback (with optional `Warmup`
-in production and automatic `clientDir` isolation via `fs.Sub`). `pbssr.Handler` accepts
+in production and static serving scoped to `clientDir` via `fs.Sub`). `pbssr.Handler` accepts
 per-request `FetchOptions` and guards against recursive SSR subrequests. Expose only
 client assets through your static handler; do not publicly serve the server bundle or
 its sourcemaps. `Fetch` and `ServeFetch` are the universal Go runtime contract.
 
-**PocketBase hosting:** `RegisterSite` delegates static FS isolation, private-path checks,
+**PocketBase hosting:** `RegisterSite` delegates rooted static FS checks, private-path checks,
 `Cache-Control` rules, option preparation, and fallback detection to core `*pbssr.Site`,
 while owning template loading, bounded rendering, optional `Warmup`, `OnReady func(*Site)`,
 optional collection-change cache invalidation, and shutdown. Override `Page` only for
 application-specific policy, using `site.ServePage(re, opts)` (or `site.ServeShell` /
-`site.Fetch`) to retain the shared template injection, cache, and isolation behavior. See
+`site.Fetch`) to retain the shared template injection, cache, and request privacy behavior. See
 the README's complete hosting example.
 
 **PocketBase JS hooks:** `$ssr` requires `RegisterJSVM` registration in a custom Go

@@ -5,7 +5,7 @@
 
 ## Product Overview
 **One-liner:** Peanut Butter Sandwich Spread Renderer (aka PocketBase SSR) renders Vite and JavaScript web apps inside your Go binary using Goja, without a Node.js server process.
-**What it does:** `pbssr` pools Goja JavaScript VMs inside a Go or PocketBase server, executes standard Fetch handlers (`fetch(request, context) -> Response`), dispatches same-origin `fetch()` calls straight into your Go `http.Handler` in memory, and sends cross-origin `fetch()` calls through an SSRF-safe Go `http.RoundTripper`. A companion Vite plugin splits client assets (`dist/client/`) from server bundles (`dist/server/`) and runs live SSR in `vite dev`.
+**What it does:** `pbssr` runs Goja JavaScript VMs inside a Go or PocketBase server, executing standard Fetch handlers (`fetch(request, context) -> Response`). Same-origin `fetch()` calls dispatch into your Go `http.Handler` in memory when both a handler and route grant allow it. Cross-origin `fetch()` calls are denied by default; when the host grants a destination, the built-in Go `http.RoundTripper` validates resolved addresses before dialing, while a custom transport owns connection-level checks. A companion Vite plugin splits client assets (`dist/client/`) from server bundles (`dist/server/`) and runs live SSR in `vite dev`.
 **Product category:** Embedded Go SSR runtime and PocketBase frontend hosting library.
 **Product type:** Open-source Go module + npm package (`pbssr`).
 **Business model:** Free, open-source developer library.
@@ -40,10 +40,10 @@
 ## Differentiation
 **Key differentiators:**
 - Pure Go (`CGO_ENABLED=0` compatible) built on Goja with zero external runtime processes.
-- In-process `fetch('/api/...')` dispatches straight to Go `http.Handler` on concurrent goroutines, while cross-origin `fetch()` uses a standard Go `http.RoundTripper` with SSRF protection enabled by default.
+- In-process `fetch('/api/...')` dispatches to a Go `http.Handler` on concurrent goroutines when the host grants the route and supplies a handler. Outbound `fetch()` is denied by default; when the host grants a destination, the built-in Go `http.RoundTripper` checks resolved addresses before dialing, and a custom transport owns its own connection checks.
 - Split Vite output (`dist/client/` public, `dist/server/` private) plus `pbssr.NewSite` and `pocketbase.RegisterSite` for static hosting, shell fallback, caching, and `embed.FS` single-binary packaging.
 - Real Web Platform runtime: Web Streams (`ReadableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), React 19 `renderToReadableStream` streaming into Vite `index.html`, Go-backed `Intl` with IANA timezones, and `crypto.subtle`.
-**How we do it differently:** `pbssr` treats Goja as a bounded, pooled Fetch runtime with safe defaults out of the box, paired with one small npm package (`pbssr`) for Vite builds, dev SSR, document assembly, and hydration.
+**How we do it differently:** `pbssr` treats Goja as a bounded Fetch runtime with fresh VMs and deny-by-default capabilities, and opt-in pooling for audited public workloads. One small npm package (`pbssr`) handles Vite builds, dev SSR, document assembly, and hydration.
 **Why customers choose us:** They keep their React/Preact/Vue Vite workflow and still deploy a single Go binary.
 
 ## Objections
@@ -60,7 +60,7 @@
 - "I love PocketBase's single binary, I don't want to spin up a Node container just for OG tags and SSR."
 - "Why am I building `<meta>` tags twice in Go and React?"
 - "Just spread my frontend onto PocketBase and serve HTML."
-**Words to use:** single binary, Goja, in-process `fetch`, PocketBase, Vite, zero Node process, Fetch handler, SSRF-safe, pooled VMs.
+**Words to use:** single binary, Goja, in-process `fetch`, PocketBase, Vite, zero Node process, Fetch handler, explicit Fetch grants, optional pooling for audited public workloads.
 **Words to avoid:** next-gen, seamless, robust, revolutionary, magic, drop-in replacement for every framework.
 
 ## Brand Voice

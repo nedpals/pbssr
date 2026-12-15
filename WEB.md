@@ -22,7 +22,7 @@ export default {
 };
 ```
 
-`renderDocument` safely serializes JSON into `__PB_SSR_DATA__` (via `createBootstrapScript`), preserves literal
+`renderDocument` serializes JSON into `__PB_SSR_DATA__` for the `application/json` script context (via `createBootstrapScript`), escapes generated IDs for HTML attributes, preserves literal
 replacement tokens in content, and rejects missing/duplicate roots or markers. For
 selective render modes without framework coupling, `pbssr/server` also exports
 `renderHeadOnlyDocument` (head/SEO tags with an empty root and no bootstrap payload),

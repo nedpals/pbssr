@@ -92,4 +92,5 @@ Keep production logging redacted, including any access logs or callbacks you ins
 
 - [Runtime limits and effective configuration](../DOCS.md#effective-configuration)
 - [Threat model, policy precedence, and verification evidence](security-model.md)
+- [Invariant-to-evidence traceability matrix](security-traceability.md)
 - [Security reporting and supported versions](../SECURITY.md)

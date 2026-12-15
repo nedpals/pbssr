@@ -1,6 +1,6 @@
 # PBSSR security model
 
-Draft v0.1 for maintainer review in [#148](https://github.com/nedpals/playground/issues/148). The version applies to this contract only. See the [v0.1.0 stabilization plan](https://github.com/nedpals/playground/issues/121) and [SECURITY.md](../SECURITY.md) for release plans and reporting status.
+Draft v0.1 for maintainer review in [#148](https://github.com/nedpals/playground/issues/148). The version applies to this contract only. See the [v0.1.0 stabilization plan](https://github.com/nedpals/playground/issues/121) and [SECURITY.md](../SECURITY.md) for release plans and reporting status. The [security traceability matrix](security-traceability.md) records test names, executed results, release blockers and open maintainer questions. [Residual risks](#residual-risks) explains the limits that remain.
 
 PBSSR runs trusted application JavaScript inside your Go process. A page can handle private data even when the visitor isn't signed in. For example, an invitation URL can identify the recipient, and a loader can return personal data without a cookie. The host must flag routes that can return private data before PBSSR looks in the cache or picks a VM.
 
@@ -107,7 +107,7 @@ again. Pooling and response sharing require independent decisions.
 | Request headers and credentials | The host selects headers visible to JS separately from headers sent to handlers. Credentials are excluded by default. Fetch rechecks each redirect and strips credentials when a redirect changes origin. |
 | Outbound HTTP | Requires a destination grant even with a custom transport. The built-in transport validates resolved addresses before dialing and ignores ambient proxy and transport hooks. |
 | Custom transport | PBSSR checks the request grant. The transport owner supplies connection-level validation and controls proxy and credential behavior. |
-| Node and native modules | The optional Node adapter supplies an isolated environment map and blocks file loading with its default registry. Hosts own the privileges granted by custom loaders, registries and Go hooks. |
+| Node and native modules | The optional Node adapter supplies a separate environment map copy and blocks file loading with its default registry. Hosts own the privileges granted by custom loaders, registries and Go hooks. |
 | Email and development | Email starts without Fetch and delivery stays with the application. Fast Node dev mode and Goja SSR have different capabilities. Verify production behavior with the built Goja bundle. |
 
 ## What still needs verification
@@ -271,31 +271,13 @@ need their own checks before making broader production claims.
 
 ## Verification evidence
 
-This table connects existing regressions to the release requirements. It records
-their scope so a library check can be followed by the appropriate consumer or
-deployment check.
-
-At revision `7f951509`, `go test -race -count=1 ./...` passed in each of
-`pbssr`, `pbssr/pocketbase` and `pbssr/nodejs` with Go 1.27.4 on
-darwin/arm64. After building PBSSR and the SSR fixtures with their locked
-dependencies, all four buffered and streamed document cases passed in
-Chromium 153.0.8010.12. Run the browser fixture from `pbssr/examples/ssr-fixtures`
-with the TanStack example's Playwright dependency and Chromium installed.
-
-```sh
-PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^TestDocumentBrowser$' .
-```
-
-| Requirement | Library evidence | Remaining release evidence |
-| --- | --- | --- |
-| VM ownership and cancellation (#122, #123, #133) | [Shutdown](../runtime/shutdown_test.go), [retirement](../runtime/retirement_test.go) and [async context](../runtime/asynccontext_test.go) tests use real VMs. | Repeated cancellation and reload under sustained work in #140. |
-| HTTP privacy and public cache sharing (#124, #125, #138, #139) | [Policy tests](../privacy_test.go), [revision tests](../cache_revision_test.go) and [real Site examples](../pbssrtest/example_test.go) cover private requests, public reuse and invalidation. | Run both consumers' compiled bundles, including consecutive and concurrent authenticated and anonymous Place App requests and WebDavao cache invalidation. |
-| Origin, grants and credentials (#124, #126, #135) | [Origin](../origin_test.go) and [authorization](../fetch/authorization_test.go) tests cover policy. The [Goja fixture tests](../fetch/fetchtest/integration_test.go) exercise selected credentials and denied routes through the renderer. | Run the consumer integration suites with their own middleware and configuration. |
-| Bounded work and I/O (#123, #127) | [Fetch budgets](../fetch/budget_test.go), [SSR I/O](../http_limits_test.go) and [bundle reads](../runtime/bundle_limit_test.go) cover limit enforcement and cancellation; [calibration](../PERFORMANCE-BASELINE.md#consumer-resource-limits) records sustained workloads and exact boundaries. | Host-owned HTTP deadlines, process memory limits and deployment admission. |
-| Header authority, output and public files (#128, #134) | [Header](../response_headers_test.go), [rooted filesystem](../client_root_test.go) and [Chromium document](../examples/ssr-fixtures/document_browser_test.go) regressions cover library behavior and built fixtures. | Verify container packaging, deployed proxy routes and any custom preview mounts in the supported deployment scope. |
-| Startup contracts, native access and diagnostics (#129, #131, #132, #134) | [Revision](../runtime/revision_test.go), [capability](../capabilities_test.go), [Node](../nodejs/nodejs_test.go) and [PocketBase redaction](../pocketbase/redaction_test.go) regressions cover the supported defaults. | Custom capabilities and logging remain host responsibilities. Final claims and supported versions are reviewed in #141 and #148. |
-| Email privacy and delivery ownership (#137, #139, #147) | [Fresh email calls](../email/email_test.go) and [offline rendering and MIME examples](../email/emailtest/example_test.go) cover rendering, independent of delivery. | Verify compiled consumer templates and application delivery mapping with fake senders. |
-| Distribution and release claims (#140, #141, #142, #148) | The linked local suites provide library evidence. | Hosted release checks, clean external install, maintainer approval and a verified disclosure policy. |
+The [security traceability matrix](security-traceability.md) records the executed
+commands and results, test files and test names, documentation links, release blockers
+and open maintainer questions for each mandatory invariant in
+[#148](https://github.com/nedpals/playground/issues/148). Its latest recorded run used
+base revision `95884213` on 2026-12-15. Earlier release verification results remain in
+[RELEASE-VERIFICATION.md](../RELEASE-VERIFICATION.md). Tests show only the exercised
+paths and configurations; no security audit or certification has been performed.
 
 ## Before release
 
@@ -346,3 +328,67 @@ The [legacy static tests](../legacy_static_test.go) cover rooted reads, known
 artifact aliases, filtered directory iteration, root lifetime and absent builds.
 The [PocketBase Site tests](../pocketbase/site_test.go) exercise the same asset
 policy through the normal mounted catch-all.
+
+## Residual risks
+
+The controls in this model and the tests recorded for [#140](https://github.com/nedpals/playground/issues/140)
+and [#148](https://github.com/nedpals/playground/issues/148) do not remove these limits.
+The host owns the controls listed below.
+
+Goja executes trusted application code in-process. A fresh VM separates JavaScript
+heap state for one call; Go memory, module state, native resources and application
+services stay shared. PBSSR cannot enforce a hard per-VM heap or CPU limit or stop a
+hostile bundle from exhausting the process.
+
+Pooled VMs retain module-scoped closures and changes to existing objects after
+globals, storage, timers and pending work are cleared. Reuse is limited to public
+workloads whose bundle and extensions are reviewed for retained request data.
+`AsyncLocalStorage` propagates request context and is not an isolation boundary.
+
+Cancellation works only when Go code cooperates. Timeouts and shutdown interrupt
+JavaScript and cancel run contexts. Native Go work, custom handlers, direct host
+bindings such as PocketBase `$app` queries, and workers that ignore their context can
+keep running and hold resources.
+
+Privacy classification belongs to the host. PBSSR cannot recognize every secret,
+private URL, loader result, tenant value or invitation token. Routes that may return
+private data must be classified before template injection, cache lookup and VM
+selection. Late response headers or status codes can stop storage and sharing after
+the VM ran and the cache was checked. A response already sent to a client cannot be
+recalled. Downstream caches, CDNs and service workers follow the host configuration.
+
+Trusted extensions cross the built-in boundary. Custom `http.RoundTripper`
+implementations, Node registries, `Options.FS`, module loaders, native modules,
+`OnInitVM` or raw Goja hooks, observers and log callbacks run with host privileges.
+They can add network, filesystem, environment or process access that the built-in
+defaults deny. Hosts review those capabilities and keep authorization, redaction and
+access logs under their control.
+
+Deployment and network policy stay with the operator. The built-in outbound transport
+checks resolved addresses and ignores ambient proxy settings for requests it handles.
+Hosts still own canonical origin and trusted-proxy configuration, TLS and proxy
+infrastructure, egress policy, HTTP read and write deadlines, process and container
+limits, rate limits and build-tree provenance. The static asset policy assumes the
+operator controls writes and mounts under the build root.
+
+Application output and delivery stay with the application. Document helpers escape
+generated element IDs and serialize bootstrap JSON for the `application/json` script
+context. Application HTML, attributes, URLs, raw markup sanitization, CSP and client
+security remain application responsibilities. Email helpers render content and leave
+recipients, headers, authorization and delivery to the application. Real provider
+delivery and deployed preview mounts are outside the local fake-sender tests.
+
+Web API compatibility is scoped to the declared server-side URL, Streams, Abort, Fetch,
+Headers, Request and Response surfaces and the optional Node subset. The pinned suite
+in [runtime/testdata/wpt/README.md](../runtime/testdata/wpt/README.md) records 40
+expected failures and intentional exclusions. These are compatibility gaps, not passes,
+and do not support a universal browser or Node compliance claim. The `pbssr-check` CLI
+validates SSR and library manifests and rejects `kind: "email"` manifests; see the
+[testing guide](testing.md#bundle-smoke-tests-with-pbssr-check).
+
+Local test evidence covers the exercised paths and configurations. Hosted CI,
+cross-platform, deployment, external-install and approval items remain open in
+[#140](https://github.com/nedpals/playground/issues/140) and
+[#148](https://github.com/nedpals/playground/issues/148). The
+[security traceability matrix](security-traceability.md) lists the specific blockers.
+No audit or certification has been performed.

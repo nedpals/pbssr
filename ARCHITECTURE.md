@@ -2,7 +2,7 @@
 
 ## Audit of the original `place-app` implementation
 
-The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Router + TanStack Query bundle can render inside Goja with in-process PocketBase subrequests, context cancellation (`vm.Interrupt`), and XSS-safe JSON escaping. Several assumptions held for `place-app` specifically but broke down as a general SSR runtime:
+The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Router + TanStack Query bundle can render inside Goja with in-process PocketBase subrequests, context cancellation (`vm.Interrupt`), and escaped bootstrap JSON for its script context. Several assumptions held for `place-app` specifically but broke down as a general SSR runtime:
 
 1. `sync.Pool` VM retention: Go's garbage collector clears `sync.Pool` on every GC cycle, forcing cold re-evaluation of the full JS bundle under memory pressure and leaving no way to warm up, cap idle count, evict idle VMs, or recycle VMs after a fixed number of renders.
 2. Unconditional `window = globalThis`: Setting `window` on the server breaks `typeof window === 'undefined'` SSR checks used across React, Vue, Svelte, Preact, and browser UI libraries, causing runtime crashes when client-only guards think they are in a browser.
@@ -15,7 +15,7 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 ## Changes in the extracted `pbssr`
 
-### Pool, isolation, and caching
+### VM pool, state separation, and caching
 
 `pbssr` is layered into a general-purpose Goja runtime package (`pbssr/runtime`), a bolt-on Web Fetch module (`pbssr/fetch`), and the root HTTP/SSR adapter (`pbssr`):
 
@@ -180,7 +180,7 @@ writes a complete immutable generation under `server/.pbssr-generations/<id>/` a
 by atomically replacing the regular manifest descriptor, which acts as the revision pointer;
 stable compatibility paths are updated afterward for older readers. Core `pbssr.Site` and
 PocketBase `RegisterSite` consume the descriptor's effective generation paths instead of
-repeating bundle/template/global names, isolating static serving to `clientDir` via `fs.Sub`
+repeating bundle/template/global names, scoping static serving to `clientDir` via `fs.Sub`
 while preserving support for legacy flat builds. In disk development mode, Site pins the
 manifest generation per request and uses a generation-bound renderer plus template. `PublicFS`
 allows a complete build to be embedded in a Go binary, while disk builds retain development

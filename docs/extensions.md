@@ -146,27 +146,27 @@ Key guarantees and author obligations:
 PBSSR executes trusted first-party bundles inside the Go process. Extensions run with
 full Go host privileges and must follow explicit least-privilege boundaries:
 
-- **No ambient host environment or filesystem:** By default `pbssr/nodejs` denies all
-  filesystem `require()` calls and overrides `require("process")` /
-  `require("node:process")` so host `os.Environ()` cannot leak—even if another package
-  in the binary imports `goja_nodejs/process`.
+- **Default adapter denies ambient host environment and filesystem access:** By
+  default `pbssr/nodejs` denies all filesystem `require()` calls and overrides
+  `require("process")` / `require("node:process")` so host `os.Environ()` cannot
+  leak—even if another package in the binary imports `goja_nodejs/process`.
 - **Explicit allowlists only:** Expose only the exact capabilities, keys, routes,
   files (`Options.FS`), or env pairs (`Options.Env`) the bundle needs. Never add a
   blanket "expose everything" switch.
 - **Defensive construction:** `nodejs.New` and `nodejs.Init` clone `Options.Env` and
   `Options.NativeModules` at construction so later caller mutations cannot race or
   silently expand privileges.
-- **Pooled vs fresh VMs:** A fresh VM isolates JavaScript heaps, whereas a pooled VM
-  retains module-scoped JS closures across runs even after `OnReset` and
-  `cleanGlobals()`. Go stores and native extensions remain shared across both modes.
-  Keep per-request or tenant-scoped data out of shared JS globals and module caches,
-  and audit extensions before enabling VM reuse on public HTTP routes. See
-  [docs/security-model.md](security-model.md).
+- **Pooled vs fresh VMs:** A fresh VM gives each call its own JavaScript heap,
+  whereas a pooled VM retains module-scoped JS closures across runs even after
+  `OnReset` and `cleanGlobals()`. Go stores and native extensions remain shared
+  across both modes. Keep per-request or tenant-scoped data out of shared JS globals
+  and module caches, and audit extensions before enabling VM reuse on public HTTP
+  routes. See [docs/security-model.md](security-model.md).
 
 ## 6. Per-runtime CommonJS registry policy
 
 `pbssr/nodejs` exposes named native modules through `goja_nodejs/require` under a
-strict per-runtime policy:
+per-runtime policy:
 
 - **Per-runtime registry, never global:** Every `nodejs.New(Options)` (and
   `nodejs.Init(Options)`) constructs its own `require.Registry` scoped to that
@@ -178,11 +178,12 @@ strict per-runtime policy:
   on the same VM returns `nodejs.ErrDuplicateRegistry` instead of silently overwriting
   `globalThis.require`. Combine all custom native modules into a single
   `nodejs.Options.NativeModules` map.
-- **Strict validation and conflict rejection:** Empty native module names and `nil`
+- **Validation and conflict rejection:** Empty native module names and `nil`
   loaders fail initialization with `nodejs.ErrInvalidNativeModule`. On the default
   restricted registry (`Options.Registry == nil`), attempting to override PBSSR-managed
   builtins (`"process"`, `"node:process"`, `"console"`, `"node:console"`) fails with
-  `nodejs.ErrNativeModuleConflict`.
+  `nodejs.ErrNativeModuleConflict`. The default registry restricts file and process
+  access; a supplied registry controls its own modules and loaders.
 - **No native ESM loader in Goja:** PBSSR does not add a custom native ESM module
   loader to Goja just to parse `import` syntax at runtime. Bundles remain self-contained
   ES2020 IIFEs; named native imports use the explicit bundler bridge below.
@@ -279,12 +280,12 @@ func TestKVExtension(t *testing.T) {
   and `SnippetBundle` wrap a JS function body in an explicit ES2020
   `async function()` entry and settle Promises through the real `VM.Await` loop
   (not imaginary top-level `await`).
-- **Fresh vs pooled guarantees:**
+- **Fresh vs pooled behavior:**
   - **Fresh VMs required** (`CallFresh`, `InvokeFresh`, `CallBytesFresh`,
     `RunFresh`, `ScenarioFresh`): use for sensitive, authenticated, or
-    tenant-scoped workloads to guarantee JS heap isolation (no retained
+    tenant-scoped workloads so each call gets a fresh JavaScript heap (no retained
     module-scoped closures or singleton caches) and immediate `OnDispose`
-    cleanup on exit. Go host stores remain shared unless isolated by the caller.
+    cleanup on exit. Go host stores remain shared unless the caller separates them.
   - **Pooled VMs** (`CallPooled`, `InvokePooled`, `CallBytesPooled`,
     `RunPooled`, `ScenarioCold`, `ScenarioWarm`, `ScenarioReused`,
     `ScenarioConcurrent`): use only for audited pure/public workloads and for

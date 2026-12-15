@@ -60,7 +60,7 @@ The [testing guide](docs/testing.md) covers Go `httptest` patterns, the optional
 
 1. Test JS shims and Vite build changes in real Goja in addition to Node or JSDOM. `pbssr/js-test/vite.test.ts` runs `go run ./cmd/pbssr-check -dir <dist>` to catch Goja ES2020 and runtime regressions.
 2. Run Go tests with `-race`. Pooled VM reuse, parallel `fetch()` subrequests, and `ResponseCache` invalidation are concurrent paths.
-3. Preserve security defaults: keep `AllowJSCredentials` off by default, keep SSRF dial filtering on the default outbound transport, and never forward host `SubrequestHeaders` cross-origin.
+3. Preserve security defaults: keep `AllowJSCredentials` off by default, keep dial-time address filtering in the default outbound transport, and never forward host `SubrequestHeaders` cross-origin.
 4. Use conventional commit messages (`feat(pbssr): ...`, `fix(pocketbase): ...`, `docs(pbssr): ...`) in focused, atomic commits.
 5. Update [DOCS.md](DOCS.md), [README.md](README.md), or [COMPATIBILITY.md](COMPATIBILITY.md) when public options or runtime guarantees change.
 
