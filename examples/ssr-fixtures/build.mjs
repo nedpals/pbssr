@@ -1,8 +1,147 @@
 import { build } from 'esbuild';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { build as viteBuild } from 'vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import solid from 'vite-plugin-solid';
 
 mkdirSync(new URL('./dist', import.meta.url), { recursive: true });
+
+const fixtureRoot = fileURLToPath(new URL('.', import.meta.url));
+const manifestFor = (clientDir, entry, template) => JSON.stringify({
+  version: 2,
+  kind: 'ssr',
+  clientDir,
+  entry,
+  globalName: '__PB_SSR__',
+  global: '__PB_SSR__',
+  template,
+}, null, 2) + '\n';
+
+const svelteGojaServerPlugin = {
+  name: 'pbssr-svelte-goja-server',
+  enforce: 'pre',
+  transform(code, id) {
+    if (!id.includes('/node_modules/svelte/src/internal/server/') || !code.includes('import(')) return null;
+    return {
+      code: code
+        .replace(
+          /import\(\s*['"]node:async_hooks['"]\s*\)/g,
+          'Promise.resolve({ AsyncLocalStorage: globalThis.AsyncLocalStorage })',
+        )
+        .replace(
+          /const obfuscated_import = \(module_name\) => import\(\/\* @vite-ignore \*\/ module_name\);/,
+          'const obfuscated_import = (module_name) => Promise.resolve({ webcrypto: globalThis.crypto });',
+        ),
+      map: null,
+    };
+  },
+};
+
+async function buildSvelteFixture() {
+  const root = path.join(fixtureRoot, 'src/svelte');
+  await viteBuild({
+    configFile: false,
+    root,
+    mode: 'production',
+    logLevel: 'warn',
+    plugins: [svelte({ compilerOptions: { experimental: { async: true } } })],
+    build: {
+      outDir: path.join(fixtureRoot, 'dist/svelte/client'),
+      emptyOutDir: true,
+      copyPublicDir: false,
+      target: 'es2020',
+      minify: false,
+    },
+  });
+  await viteBuild({
+    configFile: false,
+    root,
+    mode: 'production',
+    logLevel: 'warn',
+    plugins: [svelteGojaServerPlugin, svelte({ compilerOptions: { experimental: { async: true } } })],
+    build: {
+      ssr: path.join(root, 'entry-server.ts'),
+      outDir: path.join(fixtureRoot, 'dist/svelte/server'),
+      emptyOutDir: true,
+      copyPublicDir: false,
+      target: 'es2020',
+      minify: false,
+      sourcemap: false,
+      rollupOptions: {
+        output: {
+          format: 'iife',
+          name: '__PB_SSR__',
+          inlineDynamicImports: true,
+          entryFileNames: 'entry-server.cjs',
+          footer: "if (typeof globalThis !== 'undefined' && typeof __PB_SSR__ !== 'undefined') { globalThis.__PB_SSR__ = __PB_SSR__; }",
+        },
+      },
+    },
+    ssr: {
+      noExternal: true,
+      target: 'node',
+      resolve: { conditions: ['node', 'import', 'default'] },
+    },
+  });
+  writeFileSync(
+    path.join(fixtureRoot, 'dist/svelte/server/pbssr-manifest.json'),
+    manifestFor('client', 'server/entry-server.cjs', 'client/index.html'),
+  );
+}
+
+async function buildSolidFixture() {
+  const root = path.join(fixtureRoot, 'src/solid');
+  await viteBuild({
+    configFile: false,
+    root,
+    mode: 'production',
+    logLevel: 'warn',
+    plugins: [solid({ ssr: true })],
+    build: {
+      outDir: path.join(fixtureRoot, 'dist/solid/client'),
+      emptyOutDir: true,
+      copyPublicDir: false,
+      target: 'es2020',
+      minify: false,
+    },
+  });
+  await viteBuild({
+    configFile: false,
+    root,
+    mode: 'production',
+    logLevel: 'warn',
+    plugins: [solid({ ssr: true })],
+    build: {
+      ssr: path.join(root, 'entry-server.tsx'),
+      outDir: path.join(fixtureRoot, 'dist/solid/server'),
+      emptyOutDir: true,
+      copyPublicDir: false,
+      target: 'es2020',
+      minify: false,
+      sourcemap: false,
+      rollupOptions: {
+        output: {
+          format: 'iife',
+          name: '__PB_SSR__',
+          inlineDynamicImports: true,
+          entryFileNames: 'entry-server.cjs',
+          footer: "if (typeof globalThis !== 'undefined' && typeof __PB_SSR__ !== 'undefined') { globalThis.__PB_SSR__ = __PB_SSR__; }",
+        },
+      },
+    },
+    ssr: {
+      noExternal: true,
+      target: 'node',
+      resolve: { conditions: ['node', 'import', 'default'] },
+    },
+  });
+  writeFileSync(
+    path.join(fixtureRoot, 'dist/solid/server/pbssr-manifest.json'),
+    manifestFor('client', 'server/entry-server.cjs', 'client/index.html'),
+  );
+}
 
 const nodeStreamStubPath = fileURLToPath(new URL('../../js/node-stream-stub.ts', import.meta.url));
 const nodeStreamStubPlugin = {
@@ -20,6 +159,7 @@ const sharedConfig = {
   globalName: '__PB_SSR__',
   target: 'es2020',
   platform: 'browser',
+  nodePaths: [path.join(fixtureRoot, 'node_modules')],
   conditions: ['worker', 'browser', 'module', 'import', 'default'],
   define: {
     'process.env.NODE_ENV': '"production"',
@@ -96,3 +236,5 @@ await Promise.all(
     })
   )
 );
+
+await Promise.all([buildSvelteFixture(), buildSolidFixture()]);

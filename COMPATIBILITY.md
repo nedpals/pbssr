@@ -15,6 +15,8 @@ This table lists the versions declared by the repository and exercised by its fi
 | pnpm | `11.9.0` (`packageManager`) | CI and repository scripts use pnpm 11.9.0 with frozen lockfiles |
 | Vite | peer dependency `>=5.0.0 <9.0.0` | CI matrix runs Vite 5, 6, 7, and 8; repository lockfiles and local verification use Vite 6.4.6 |
 | React and React DOM | optional peer dependency `>=18.0.0 <20.0.0` | `examples/ssr-fixtures` and `examples/react-vite` lock React 19.3.1; `examples/tanstack-router` locks React 19.3.0 |
+| Svelte | Sync and async fixtures pin `svelte` 5.61.1 and `@sveltejs/vite-plugin-svelte` 6.2.4; Vite 6.4.6 | `examples/ssr-fixtures` builds Svelte server entries and Vite client assets |
+| Solid | Sync fixture pins `solid-js` 1.9.21 and `vite-plugin-solid` 2.11.10; Vite 6.4.6 | `examples/ssr-fixtures` builds a Solid server entry with server conditions and Vite client assets |
 | React Email | optional peer dependency `>=5.0.0` | Root workspace and email fixtures lock `react-email` 6.11.19 |
 | TypeScript | Fixture toolchain, not an npm peer dependency | Repository fixtures lock TypeScript 5.9.3 |
 | PocketBase | `pbssr/pocketbase` module requires `github.com/pocketbase/pocketbase v0.40.4` | Adapter and email delivery fixtures use PocketBase 0.40.4 |
@@ -33,6 +35,11 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | React 19 rendering, streaming, and hydration | React 19.3.1 (fixtures), 19.3.0 (TanStack example) | Tested | `examples/ssr-fixtures`, `examples/react-vite`, `js-test/react.test.ts`, and Chromium hydration tests |
 | Preact SSR | Preact 10.29.8, preact-render-to-string 6.8.3 | Tested | `examples/ssr-fixtures` and `js-test/react.test.ts`; client hydration remains application-owned |
 | Vue 3 SSR | Vue 3.5.47, `@vue/server-renderer` 3.5.47 | Tested | `examples/ssr-fixtures`; client hydration remains application-owned |
+| Svelte 5 sync SSR | `svelte` 5.61.1, `@sveltejs/vite-plugin-svelte` 6.2.4, Vite 6.4.6 | Tested | `examples/ssr-fixtures` Svelte server/client builds, Goja render, and Chromium hydration, head/CSS markers, CSP nonce, and interaction checks. The server build maps Svelte's Node-only dynamic imports to runtime globals (`globalThis.AsyncLocalStorage` and `globalThis.crypto`) |
+| Svelte 5 async SSR | `svelte` 5.61.1, `pbssr/asynccontext` | Experimental | `examples/ssr-fixtures` `/async` route with an `experimental.async` component, awaited `render()`, Goja render, and Chromium hydration and interaction checks. Requires the `pbssr/asynccontext` module (or another provider of `globalThis.AsyncLocalStorage`); the test also verifies the error without it |
+| Svelte 5 streaming SSR | `svelte` 5.61.1 | Unsupported | `svelte/server` 5.61.1 exports only `render`; no streaming server API is available in this fixture setup |
+| Solid 1.x sync SSR | `solid-js` 1.9.21, `vite-plugin-solid` 2.11.10, Vite 6.4.6 | Tested | `examples/ssr-fixtures` Solid server/client builds with server conditions, `renderToString` and `generateHydrationScript` with a nonce, Goja render, and Chromium hydration, head/CSS markers, CSP, and interaction checks |
+| Solid async and streaming SSR | `solid-js` 1.9.21 | Unsupported | Sync fixture only. Deferred after the basic fixture; PBSSR does not implement a positive-delay timer scheduler for async SSR |
 | PocketBase adapter | PocketBase 0.40.4 | Tested | `pbssr/pocketbase` Go tests and `examples/email-delivery` |
 | Email rendering and offline delivery recipes | `react-email` 6.11.19; go-mail 0.8.2; PocketBase 0.40.4; Resend SDK 3.17.0 | Tested | `pbssr/email` tests and `examples/email-delivery` offline MIME and fake delivery tests |
 | Built-in Web Platform APIs (Fetch, Streams, URL, encoding, crypto, Intl) | PBSSR Goja runtime and pinned WPT revision | Partial | `runtime/testdata/wpt/README.md` records the pinned suite inventory, 40 expected failures and exclusions; common Intl formats work, full DOM and ECMA-402 CLDR parity do not |
@@ -40,7 +47,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Optional `pbssr/asynccontext` | Minimal `AsyncLocalStorage` with `run`/`getStore` | Experimental | `pbssr/asynccontext` differential tests and runtime async-context tests; not an isolation boundary |
 | TanStack Router SSR | `@tanstack/react-router` 1.170.46, Query 5.104.1, `@tanstack/react-router-ssr-query` 1.167.3 | Experimental | `examples/tanstack-router` Goja and Chromium checks; full-document hydration works, progressive streaming remains experimental |
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | PocketBase 0.40.4 JSVM bindings | Experimental | `pbssr/pocketbase` tests; custom Go binary required; `$app` queries run synchronously without per-call context |
-| Full TanStack Start, Nuxt, SvelteKit, and Astro deployment adapters | Not implemented | Unsupported | No deployment adapters in this repository |
+| Full TanStack Start, Nuxt, SvelteKit, SolidStart, and Astro deployment adapters | Not implemented | Unsupported | No deployment adapters in this repository |
 | React Server Components | Not implemented | Unsupported | No RSC support or fixture |
 | Custom PBSSR routing or server-functions RPC | Not implemented | Unsupported | Routing remains application-owned |
 | Full Node.js compatibility (`fs`, `net`, `node:stream`, full `node:async_hooks`) | Not implemented | Unsupported | Goja is not a Node runtime; see the optional adapter limits above |
@@ -57,6 +64,11 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | React 19 (`renderToString` & `renderToReadableStream` + `mountReact`) | Tested | `<Suspense>` streaming, head hoisting, and bootstrap hydration |
 | Preact SSR | Tested | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects |
 | Vue 3 SSR | Tested | `@vue/server-renderer`, escaped HTML, per-request app creation |
+| Svelte 5 sync SSR | Tested | `svelte/server` `render()`, Vite client/server builds, head and CSS markers, CSP nonce, and Chromium hydration through `mountDocument` from `pbssr/client`; server build maps Node-only dynamic imports to runtime globals |
+| Svelte 5 async SSR | Experimental | Awaited `render()` with an `experimental.async` component and `pbssr/asynccontext` enabled, verified in Goja and Chromium; the render fails with `async_local_storage_unavailable` when the ASL module is absent |
+| Svelte 5 streaming SSR | Unsupported | `svelte/server` 5.61.1 exports only `render`; no streaming server API |
+| Solid 1.x sync SSR | Tested | Server conditions select `solid-js/web` server rendering; `renderToString` and `generateHydrationScript` with a nonce, Vite client/server builds, head and CSS markers, and Chromium hydration through `mountDocument` from `pbssr/client` |
+| Solid async and streaming SSR | Unsupported | Sync only; deferred after the basic fixture; no positive-delay timer scheduler |
 | Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node `devSsr` and native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), `pbssrLibrary` (`kind: "library"`), and immutable generation publication with atomic manifest pointers plus generation-pinned Go readers |
 | `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
@@ -65,7 +77,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Optional `pbssr/asynccontext` (`AsyncLocalStorage`) | Experimental | Minimal `run`/`getStore` wired into Goja Promises, zero-delay timers, `MessageChannel`, and `TryDispatchAsync`/`fetch`; generation-tagged against cross-run resurrection; **not** a security isolation boundary |
 | TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + full-document hydration and `@tanstack/react-router-ssr-query` verified in the standalone Goja/Chromium example with a `node:stream` build stub; progressive HTML streaming remains experimental |
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | Experimental | Custom Go binary required; `$app` queries run synchronously without per-call context |
-| Full TanStack Start / Nuxt / SvelteKit / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
+| Full TanStack Start / Nuxt / SvelteKit / SolidStart / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
 | React Server Components (RSC) | Unsupported | Deferred for v0.1.0 |
 | Custom PBSSR routing or server-functions RPC | Unsupported | Deferred for v0.1.0; routing remains app-owned |
 | Full Node.js compatibility (`fs`, `net`, `node:stream`, full `node:async_hooks`) | Unsupported | Deferred for v0.1.0; Goja is not a Node runtime (`enterWith`/`exit`/`bind`/`snapshot`/`AsyncResource`/`createHook` are unsupported) |
@@ -80,13 +92,19 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Preact | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects | Client build and hydration if needed |
 | React 19 | String rendering, Suspense streaming, pooling, shared hydration tests and Place App browser checks | Application router/state policy and client assets |
 | Vue 3 | Bundled `@vue/server-renderer`, escaped HTML, per-request app creation in a reused VM | Client build, router, hydration, compiler flags |
+| Svelte 5 | Sync and async `render()` (with `pbssr/asynccontext`), Vite client/server builds, head/CSS markers, CSP nonce, and Chromium hydration and interactions through `pbssr/client` | Streaming SSR, SvelteKit, router, and application state policy |
+| Solid 1.x | Sync `renderToString` and `generateHydrationScript`, Vite server conditions and client build, and Chromium hydration and interactions through `pbssr/client` | Async or streaming SSR, SolidStart, router, and application state policy |
 | Other component frameworks | No integration fixture yet | A proven build/render/hydration adapter |
-| Full framework servers | No Nuxt/SvelteKit/Astro deployment adapter | Framework-specific output and runtime integration |
+| Full framework servers | No Nuxt/SvelteKit/SolidStart/Astro deployment adapter | Framework-specific output and runtime integration |
 
 The framework fixtures establish server rendering. `pbssr/react` adds a shared
 React mount/hydration lifecycle exercised by package tests and Place App's React/
 TanStack hydration tests. Application router and state policy remain app-owned. See `examples/ssr-fixtures/src/vue-app.ts` for Vue's server entry
-and `build.mjs` for its compile-time feature flags.
+and `build.mjs` for its compile-time feature flags. The Svelte 5 and Solid 1 fixtures
+build their client assets and server entries with Vite from
+`examples/ssr-fixtures/src/svelte` and `src/solid`; both hydrate through
+`mountDocument` from `pbssr/client`. Svelte async SSR uses the minimal
+`pbssr/asynccontext` module for `AsyncLocalStorage`.
 
 ## Pick an onboarding path
 

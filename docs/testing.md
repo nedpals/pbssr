@@ -659,7 +659,7 @@ Write deterministic tests for new policy behavior. Use `pbssrtest.WithSiteObserv
 
 The [security model](security-model.md) and [application security guide](security.md) define the current trust boundaries. The [security traceability matrix](security-traceability.md) maps the invariant tests to files, release blockers and open maintainer questions. PBSSR runs trusted application bundles and extensions in the Go process. A fresh VM separates JavaScript state for one execution, while Go memory, native modules, and application services remain shared. Do not treat `pbssr` testing helpers, pooled VMs, or `AsyncLocalStorage` as a boundary for untrusted code or as a hard per-VM heap limit. See [SECURITY.md](../SECURITY.md) for the current disclosure and reporting status.
 
-For browser output review, the standalone document fixture can exercise Chromium with Playwright when dependencies are installed. Follow [CONTRIBUTING.md](../CONTRIBUTING.md#running-checks) for the exact command and fixture build steps.
+For browser output review, the standalone document fixture and the Svelte 5/Solid 1 fixture can exercise Chromium with Playwright when dependencies are installed. Follow [CONTRIBUTING.md](../CONTRIBUTING.md#running-checks) for the exact commands and fixture build steps.
 
 ## Contributors
 

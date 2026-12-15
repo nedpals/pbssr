@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--pbssr-head--><title>Solid fallback</title><!--/pbssr-head-->
+  </head>
+  <body>
+    <div id="root"><!--ssr-outlet--></div>
+    <script nonce="pbssr-solid-nonce">
+      window.__PBSSR_SSR_BUTTON__ = document.getElementById('counter');
+      window.__PBSSR_SSR_CONTENT__ = document.getElementById('ssr-content');
+    </script>
+    <script type="module" src="/entry-client.tsx"></script>
+  </body>
+</html>

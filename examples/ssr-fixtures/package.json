@@ -11,13 +11,19 @@
     "preact-render-to-string": "^6.5.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "solid-js": "1.9.21",
+    "svelte": "5.61.1",
     "vue": "^3.5.47"
   },
   "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "6.2.4",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "esbuild": "^0.25.0",
-    "typescript": "^5.7.0"
+    "playwright": "1.63.0",
+    "typescript": "^5.7.0",
+    "vite": "6.4.6",
+    "vite-plugin-solid": "2.11.10"
   },
   "packageManager": "pnpm@11.9.0"
 }

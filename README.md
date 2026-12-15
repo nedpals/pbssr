@@ -2,7 +2,7 @@
 
 **Peanut Butter Sandwich Spread Renderer** (aka PocketBase SSR).
 
-Render React, Preact, Vue, or plain JavaScript right inside your Go binary using [Goja](https://github.com/dop251/goja), without running a Node.js server alongside it. Works with PocketBase in five lines or standalone with `net/http`.
+Render React, Preact, Vue, Svelte 5, Solid, or plain JavaScript right inside your Go binary using [Goja](https://github.com/dop251/goja), without running a Node.js server alongside it. Works with PocketBase in five lines or standalone with `net/http`.
 
 [Read the full documentation](DOCS.md) | [Compatibility and limits](COMPATIBILITY.md) | [Architecture notes](ARCHITECTURE.md)
 
@@ -207,7 +207,7 @@ From a checkout with Go 1.27+, Node 24, and pnpm 11.9.0:
 ./pbssr/scripts/check.sh
 ```
 
-This runs `go vet` and `go test -race` across all Go modules, builds and tests the `pbssr` npm package (including executing Vite output in real Goja via `pbssr-check`), and verifies the React 19, Preact, and Vue 3 fixtures.
+This runs `go vet` and `go test -race` across all Go modules, builds and tests the `pbssr` npm package (including executing Vite output in real Goja via `pbssr-check`), and verifies the React 19, Preact, Vue 3, Svelte 5, and Solid 1 fixtures.
 
 ## Contributing
 
