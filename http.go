@@ -233,7 +233,7 @@ func (r *Renderer) invokeFetchEntry(v *runtime.VM, location *url.URL, req *http.
 			}
 		}
 		if _, ok := goja.AssertFunction(entry.Get("fetch")); !ok {
-			return nil, 0, nil, fmt.Errorf("pbssr: entry %q is not a function (expected `export default (req, ctx) => Response` or `export default { fetch(req, ctx) {} }`)", "fetch")
+			return nil, 0, nil, errMissingFetch
 		}
 		value, err = v.CallEntry(entry, "fetch", request, data)
 		if err == nil && (value == nil || goja.IsUndefined(value) || goja.IsNull(value)) {

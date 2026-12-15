@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/internal/entry"
 )
 
 const (
@@ -143,10 +144,11 @@ type bundleState struct {
 
 // Runtime compiles a JS bundle lazily and pools initialized Goja VMs across runs.
 type Runtime struct {
-	cfg     Config
-	checks  chan struct{}
-	slots   chan struct{}
-	workers chan struct{}
+	cfg        Config
+	checkEntry func(*goja.Object, string) error
+	checks     chan struct{}
+	slots      chan struct{}
+	workers    chan struct{}
 
 	closing      chan struct{}
 	drained      chan struct{}
@@ -216,13 +218,21 @@ func (cfg Config) Normalized() Config {
 
 // New creates a Runtime without reading or compiling its bundle.
 func New(cfg Config) *Runtime {
+	return NewWithEntryCheck(cfg, nil)
+}
+
+// NewWithEntryCheck creates a lazy runtime for an adapter with a mandatory
+// entry contract. Before publication and on explicit validation, check runs
+// on the initializing VM outside pool locks. The method is the requested
+// Call or Invoke name, or "" for other operations. Do not retain the object.
+func NewWithEntryCheck(cfg Config, check func(*goja.Object, string) error) *Runtime {
 	cfg = cfg.Normalized()
 	if len(cfg.Modules) > 0 {
 		cfg.Modules = append([]Module(nil), cfg.Modules...)
 	}
 	abort, cancel := context.WithCancel(context.Background())
 	r := &Runtime{
-		cfg: cfg, closing: make(chan struct{}), drained: make(chan struct{}),
+		cfg: cfg, checkEntry: check, closing: make(chan struct{}), drained: make(chan struct{}),
 		abort: abort, cancelActive: cancel,
 		workers: make(chan struct{}, cfg.MaxAsyncWorkers),
 		checks:  make(chan struct{}, 1),
@@ -260,6 +270,8 @@ type bundleLoad struct {
 	candidate bool
 	// Per-owner checks must never be shared through the pending state.
 	required [][]string
+	method   string
+	explicit bool
 }
 
 var errSuperseded = errors.New("pbssr: bundle revision superseded during initialization")
@@ -433,8 +445,9 @@ func (r *Runtime) admit() bool {
 }
 
 // Validate initializes and disposes a fresh VM, publishing the bundle if
-// needed. It checks the configured global without invoking exports, running
-// run hooks or warming the pool. RenderTimeout applies as it does for Run.
+// needed. It checks the configured global and any mandatory entry contract
+// configured with NewWithEntryCheck without invoking exports, running run
+// hooks or warming the pool. RenderTimeout applies as it does for Run.
 func (r *Runtime) Validate(ctx context.Context) error {
 	return r.ValidateEntry(ctx)
 }
@@ -442,7 +455,7 @@ func (r *Runtime) Validate(ctx context.Context) error {
 // ValidateEntry performs Validate and checks each group of callable alternatives
 // before publishing a candidate. Names follow Call resolution. For example,
 // []string{"", "fetch"} accepts a function or a fetch method. Separate groups
-// require separate methods. Checks apply only to this validation.
+// require separate methods. Additional checks apply only to this validation.
 func (r *Runtime) ValidateEntry(ctx context.Context, required ...[]string) error {
 	_, err := r.validate(ctx, true, required)
 	return err
@@ -493,6 +506,7 @@ func (r *Runtime) validate(ctx context.Context, alwaysInit bool, required [][]st
 		return 0, err
 	}
 	if alwaysInit || load.candidate {
+		load.explicit = alwaysInit
 		load.required = required
 		if _, err := r.execute(ctx, load, r.newVMState(), true, nil); err != nil {
 			return 0, err
@@ -529,6 +543,11 @@ func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if load.candidate {
+			r.finishValidation(load.state)
+		}
+	}()
 	st := load.state
 	if n <= 0 {
 		n = r.cfg.PoolSize
@@ -667,6 +686,10 @@ func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
 // Run acquires a pooled VM (or creates a fresh one if opts.FreshVM is true),
 // sets up the run context and interrupt handling, and invokes fn(ctx, vm).
 func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Context, *VM) error) error {
+	return r.run(ctx, opts, "", fn)
+}
+
+func (r *Runtime) run(ctx context.Context, opts RunOptions, method string, fn func(context.Context, *VM) error) error {
 	if !r.admit() {
 		return ErrClosed
 	}
@@ -730,6 +753,7 @@ func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Cont
 	if err != nil {
 		return err
 	}
+	load.method = method
 	var v *VM
 	if !load.candidate {
 		if err := ctx.Err(); err != nil {
@@ -759,8 +783,13 @@ func (r *Runtime) initialize(ctx context.Context, load bundleLoad, v *VM) error 
 			return err
 		}
 	}
+	if r.checkEntry != nil && (load.candidate || load.explicit) {
+		if err := r.checkEntry(v.entry, load.method); err != nil {
+			return err
+		}
+	}
 	for _, alternatives := range load.required {
-		if _, _, err := resolveEntryCallable(v.entry, alternatives...); err != nil {
+		if _, _, err := entry.Resolve(v.entry, alternatives...); err != nil {
 			return err
 		}
 	}
@@ -901,7 +930,7 @@ func (r *Runtime) CallBytesWithOptions(ctx context.Context, opts CallOptions, me
 
 // Consume the settled result while this run still owns the VM.
 func (r *Runtime) call(ctx context.Context, opts CallOptions, method string, args []any, consume func(*goja.Runtime, goja.Value) error) error {
-	return r.Run(ctx, RunOptions(opts), func(_ context.Context, v *VM) error {
+	return r.run(ctx, RunOptions(opts), method, func(_ context.Context, v *VM) error {
 		gojaVM := v.Goja()
 		jsArgs := make([]goja.Value, len(args))
 		for i, arg := range args {
@@ -912,7 +941,7 @@ func (r *Runtime) call(ctx context.Context, opts CallOptions, method string, arg
 			jsArgs[i] = jsVal
 		}
 
-		fn, thisObj, err := resolveEntryCallable(v.Entry(), method)
+		fn, thisObj, err := entry.Resolve(v.Entry(), method)
 		if err != nil {
 			return err
 		}
@@ -930,52 +959,6 @@ func (r *Runtime) call(ctx context.Context, opts CallOptions, method string, arg
 		}
 		return consume(gojaVM, val)
 	})
-}
-
-func resolveEntryCallable(entry *goja.Object, methods ...string) (goja.Callable, goja.Value, error) {
-	if entry == nil {
-		return nil, nil, errors.New("pbssr: entry object is nil")
-	}
-	def, _ := entry.Get("default").(*goja.Object)
-	for _, method := range methods {
-		if method == "" {
-			if def != nil {
-				if fn, ok := goja.AssertFunction(def); ok {
-					return fn, entry, nil
-				}
-			}
-			if fn, ok := goja.AssertFunction(entry); ok {
-				return fn, goja.Undefined(), nil
-			}
-			continue
-		}
-		if def != nil {
-			if fn, ok := goja.AssertFunction(def.Get(method)); ok {
-				return fn, def, nil
-			}
-		}
-		if fn, ok := goja.AssertFunction(entry.Get(method)); ok {
-			return fn, entry, nil
-		}
-	}
-	if len(methods) == 0 {
-		return nil, nil, errors.New("pbssr: empty entry requirement")
-	}
-	if len(methods) > 1 {
-		names := make([]string, len(methods))
-		for i, name := range methods {
-			if name == "" {
-				names[i] = "a default function"
-			} else {
-				names[i] = fmt.Sprintf("a %q method", name)
-			}
-		}
-		return nil, nil, fmt.Errorf("pbssr: expected %s", strings.Join(names, " or "))
-	}
-	if methods[0] == "" {
-		return nil, nil, errors.New("pbssr: entry is not a function")
-	}
-	return nil, nil, fmt.Errorf("pbssr: entry %q is not a function", methods[0])
 }
 
 // Call awaits an entry function and JSON-decodes its result into Out.

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/internal/entry"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -125,7 +127,19 @@ func New(cfg Config) *Renderer {
 	r.PoolSize = cmp.Or(r.PoolSize, defaultPoolSize)
 	r.MaxIdleTime = cmp.Or(r.MaxIdleTime, defaultMaxIdleTime)
 	r.MaxRendersPerVM = cmp.Or(r.MaxRendersPerVM, defaultMaxRendersPerVM)
-	return &Renderer{rt: runtime.New(r)}
+	return &Renderer{rt: runtime.NewWithEntryCheck(r, checkEmailEntry)}
+}
+
+func checkEmailEntry(obj *goja.Object, method string) error {
+	if _, _, err := entry.Resolve(obj, "render"); err != nil {
+		return err
+	}
+	if method == "render" {
+		// Legacy bundles used only for rendering can omit the catalogue.
+		return entry.CheckOptional(obj, "list")
+	}
+	_, _, err := entry.Resolve(obj, "list")
+	return err
 }
 
 // Render renders the named email template with the provided props.
@@ -155,7 +169,7 @@ func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
 // Validate checks both email exports in one fresh VM without listing
 // templates, rendering a message or warming the pool.
 func (r *Renderer) Validate(ctx context.Context) error {
-	return r.rt.ValidateEntry(ctx, []string{"render"}, []string{"list"})
+	return r.rt.Validate(ctx)
 }
 
 // Warmup pre-initializes up to min(n, poolSize) VMs in the underlying runtime.

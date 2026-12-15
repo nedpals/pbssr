@@ -12,10 +12,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"testing/synctest"
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 func writeCacheBundle(t *testing.T, path, version string) {
@@ -247,5 +249,32 @@ func TestCacheRevisionChangesDuringLookup(t *testing.T) {
 			checkCachePage(t, c, CacheMiss, "replacement")
 			checkCachePage(t, c, CacheHit, "replacement")
 		})
+	}
+}
+
+func TestCacheRejectsInvalidEntryBeforeHit(t *testing.T) {
+	const good = `var __PB_SSR__ = {fetch(){return new Response("cached")}}`
+	files := fstest.MapFS{"entry": {Data: []byte(good)}}
+	r := New(Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload()}})
+	defer r.Close()
+	c := NewResponseCache(r, CacheConfig{TTL: time.Hour})
+	defer c.Close()
+	checkCachePage(t, c, CacheMiss, "cached")
+	before := r.Stats()
+	files["entry"].Data = []byte(`var __PB_SSR__ = {fetch: false}`)
+	res, _, err := c.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
+	if err == nil || !strings.Contains(err.Error(), "fetch") || res != nil || r.Runtime().Revision() != 1 || c.Stats().Entries != 1 {
+		t.Fatalf("rejection: %v, renderer=%+v cache=%+v", err, r.Stats(), c.Stats())
+	}
+	files["entry"].Data = []byte(good)
+	checkCachePage(t, c, CacheHit, "cached")
+	if st := r.Stats(); st.VMCreations != before.VMCreations+1 || st.TotalRenders != before.TotalRenders {
+		t.Fatalf("unexpected validation or render: before=%+v after=%+v", before, st)
+	}
+	files["entry"].Data = []byte(`var __PB_SSR__ = () => new Response("fresh")`)
+	checkCachePage(t, c, CacheMiss, "fresh")
+	checkCachePage(t, c, CacheHit, "fresh")
+	if st := r.Stats(); r.Runtime().Revision() != 2 || st.VMCreations != before.VMCreations+3 || st.TotalRenders != before.TotalRenders+1 {
+		t.Fatalf("replacement stats: before=%+v after=%+v rev=%d", before, st, r.Runtime().Revision())
 	}
 }

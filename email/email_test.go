@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -406,6 +407,175 @@ func TestEmailExplicitBundle(t *testing.T) {
 		}
 		if got, err := r.Render(t.Context(), "check-fetch", nil); err != nil || got.Text != "fetch=undefined" {
 			t.Fatalf("unexpected Fetch access: %+v %v", got, err)
+		}
+	}
+}
+
+func TestEmailRejectsInvalidPublication(t *testing.T) {
+	const good = `var Mail = {default: {render(){return {html:"hello"}}}, list(){return [{name:"welcome"}]}}`
+	for _, tc := range []struct{ op, entry, missing string }{
+		{"render", "{render: false, list(){}}", "render"},
+		{"render", "{render(){throw Error('called')}, list: 1}", "list"},
+		{"templates", "{render(){}}", "list"},
+		{"templates", "{list(){throw Error('called')}}", "render"},
+		{"warmup", "{default: {render(){}, list: false}}", "list"},
+		{"revision", "{list(){}}", "render"},
+		{"run", "{render(){}}", "list"},
+	} {
+		t.Run(tc.op+"/"+tc.missing, func(t *testing.T) {
+			files := fstest.MapFS{"entry": {Data: []byte(good)}}
+			var starts, disposed atomic.Int32
+			var r *email.Renderer
+			r = email.New(email.Config{GlobalName: "Mail", Runtime: runtime.Config{
+				Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
+					v.OnRunStart(func(context.Context) error { starts.Add(1); return nil })
+					v.OnDispose(func() {
+						_ = r.Stats()
+						disposed.Add(1)
+					})
+					return nil
+				})},
+			}})
+			defer r.Close()
+			ctx := t.Context()
+			if err := r.Warmup(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			files["entry"].Data = []byte("var Mail = " + tc.entry)
+			var err error
+			switch tc.op {
+			case "render":
+				_, err = r.Render(ctx, "welcome", nil)
+			case "templates":
+				_, err = r.Templates(ctx)
+			case "warmup":
+				err = r.Warmup(ctx, 1)
+			case "revision":
+				_, err = r.Runtime().CheckedRevision(ctx)
+			case "run":
+				err = r.Runtime().Run(ctx, runtime.RunOptions{}, func(context.Context, *runtime.VM) error {
+					t.Fatal("ran rejected entry")
+					return nil
+				})
+			}
+			if st := r.Stats(); err == nil || !strings.Contains(err.Error(), tc.missing) || starts.Load() != 0 || disposed.Load() != 1 || st.BundleReloads != 1 || st.IdleVMs != 1 || st.VMCreations != 2 {
+				t.Fatalf("rejection: %v, starts=%d disposed=%d stats=%+v", err, starts.Load(), disposed.Load(), st)
+			}
+			files["entry"].Data = []byte(good)
+			if msg, err := r.Render(ctx, "welcome", nil); err != nil || msg.HTML != "hello" || r.Runtime().Revision() != 1 {
+				t.Fatalf("standby: %+v %v %+v", msg, err, r.Stats())
+			}
+			files["entry"].Data = []byte(strings.Replace(good, "welcome", "new", 1))
+			if list, err := r.Templates(ctx); err != nil || len(list) != 1 || list[0].Name != "new" || r.Runtime().Revision() != 2 || r.Stats().VMCreations != 4 {
+				t.Fatalf("replacement: %+v %v %+v", list, err, r.Stats())
+			}
+		})
+	}
+}
+
+func TestEmailLegacyRenderOnlyPublication(t *testing.T) {
+	const v1 = `var Mail = { render(name) { return { html: "<p>v1:" + name + "</p>" }; } }`
+	const v2 = `var Mail = { default: { render(name) { return { html: "<p>v2:" + name + "</p>" }; } } }`
+	files := fstest.MapFS{"entry": {Data: []byte(v1)}}
+	r := email.New(email.Config{GlobalName: "Mail", Runtime: runtime.Config{
+		Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+	}})
+	defer r.Close()
+	ctx := t.Context()
+
+	// Explicit validation, Warmup, Templates and CheckedRevision require list on cold start.
+	if err := r.Validate(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 0 {
+		t.Fatalf("cold Validate: %v rev=%d", err, r.Runtime().Revision())
+	}
+	if err := r.Warmup(ctx, 1); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 0 {
+		t.Fatalf("cold Warmup: %v rev=%d", err, r.Runtime().Revision())
+	}
+	if _, err := r.Templates(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 0 {
+		t.Fatalf("cold Templates: %v rev=%d", err, r.Runtime().Revision())
+	}
+	if rev, err := r.Runtime().CheckedRevision(ctx); err == nil || !strings.Contains(err.Error(), "list") || rev != 0 {
+		t.Fatalf("cold CheckedRevision: %d %v", rev, err)
+	}
+
+	// Render publishes a legacy render-only bundle in one VM.
+	before := r.Stats()
+	if msg, err := r.Render(ctx, "welcome", nil); err != nil || msg.HTML != "<p>v1:welcome</p>" || r.Runtime().Revision() != 1 || r.Stats().VMCreations != before.VMCreations+1 {
+		t.Fatalf("cold Render: %+v %v before=%+v after=%+v", msg, err, before, r.Stats())
+	}
+
+	// Validate and Templates still fail on the published render-only bundle without clearing revision 1.
+	if err := r.Validate(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 1 {
+		t.Fatalf("published Validate: %v rev=%d", err, r.Runtime().Revision())
+	}
+	if _, err := r.Templates(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 1 {
+		t.Fatalf("published Templates: %v rev=%d", err, r.Runtime().Revision())
+	}
+
+	// Non-callable list or broken render is rejected even on Render, preserving standby revision 1.
+	for _, bad := range []string{
+		`var Mail = { render() { return { html: "x" }; }, list: false }`,
+		`var Mail = { render: 1 }`,
+	} {
+		files["entry"].Data = []byte(bad)
+		if _, err := r.Render(ctx, "welcome", nil); err == nil || r.Runtime().Revision() != 1 {
+			t.Fatalf("bad(%s): %v rev=%d", bad, err, r.Runtime().Revision())
+		}
+	}
+
+	// Valid legacy render-only replacement publishes at revision 2.
+	files["entry"].Data = []byte(v2)
+	if msg, err := r.Render(ctx, "welcome", nil); err != nil || msg.HTML != "<p>v2:welcome</p>" || r.Runtime().Revision() != 2 {
+		t.Fatalf("reload Render: %+v %v rev=%d", msg, err, r.Runtime().Revision())
+	}
+}
+
+func TestEmailImplicitPublicationShapes(t *testing.T) {
+	for _, shape := range []string{
+		`{ render: r, list: l }`,
+		`{ default: { render: r, list: l } }`,
+		`{ default: { render: r }, list: l }`,
+		`{ render: r, default: { list: l } }`,
+		`{ default: { render: 1, list: 1 }, render: r, list: l }`,
+	} {
+		for _, op := range []string{"render", "templates", "warmup", "revision"} {
+			t.Run(shape+"/"+op, func(t *testing.T) {
+				src := `function r() { return { html: "<p>ok</p>" }; }
+				function l() { return [{ name: "welcome" }]; }
+				var Mail = ` + shape
+				if op == "warmup" || op == "revision" {
+					src = `function r() { throw Error("unexpected render"); }
+					function l() { throw Error("unexpected list"); }
+					var Mail = ` + shape
+				}
+				r := email.New(email.Config{
+					GlobalName: "Mail",
+					Runtime:    runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(src))},
+				})
+				defer r.Close()
+				ctx := t.Context()
+				switch op {
+				case "render":
+					if msg, err := r.Render(ctx, "welcome", nil); err != nil || msg.HTML != "<p>ok</p>" {
+						t.Fatalf("render: %+v %v", msg, err)
+					}
+				case "templates":
+					if list, err := r.Templates(ctx); err != nil || len(list) != 1 || list[0].Name != "welcome" {
+						t.Fatalf("templates: %+v %v", list, err)
+					}
+				case "warmup":
+					if err := r.Warmup(ctx, 1); err != nil || r.Stats().IdleVMs != 1 || r.Stats().TotalRenders != 0 {
+						t.Fatalf("warmup: %v %+v", err, r.Stats())
+					}
+				case "revision":
+					if rev, err := r.Runtime().CheckedRevision(ctx); err != nil || rev != 1 || r.Stats().TotalRenders != 0 {
+						t.Fatalf("revision: %d %v %+v", rev, err, r.Stats())
+					}
+				}
+				if st := r.Stats(); st.VMCreations != 1 || st.BundleReloads != 1 {
+					t.Fatalf("expected single VM publication: %+v", st)
+				}
+			})
 		}
 	}
 }

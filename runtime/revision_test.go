@@ -353,3 +353,87 @@ func TestValidateEntryConcurrentRequirements(t *testing.T) {
 		t.Fatalf("version=%v missing=%v revision=%d", err, firstErr, r.Revision())
 	}
 }
+
+func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
+	t.Run("standalone runtime allows plain global object", func(t *testing.T) {
+		files := fstest.MapFS{"entry": {Data: []byte(`var __PB_SSR__ = {}`)}}
+		r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload()})
+		defer r.Close()
+		ctx := t.Context()
+		if err := r.Warmup(ctx, 1); err != nil {
+			t.Fatalf("Warmup: %v", err)
+		}
+		if rev, err := r.CheckedRevision(ctx); err != nil || rev != 1 {
+			t.Fatalf("CheckedRevision: %d %v", rev, err)
+		}
+		if err := r.Run(ctx, runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
+			if v.Entry() == nil {
+				t.Fatal("nil entry")
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if st := r.Stats(); st.VMCreations != 1 || st.IdleVMs != 1 {
+			t.Fatalf("expected single VM without duplicate validation: %+v", st)
+		}
+	})
+
+	t.Run("entry check runs outside locks without duplicate VM", func(t *testing.T) {
+		files := fstest.MapFS{"entry": {Data: []byte(`var __PB_SSR__ = { work() { return "ok"; } }`)}}
+		var r *runtime.Runtime
+		var methods []string
+		var disposed atomic.Int32
+		check := func(obj *goja.Object, method string) error {
+			// Stats and Revision acquire mu; calling them here verifies check runs unlocked.
+			_ = r.Stats()
+			_ = r.Revision()
+			methods = append(methods, method)
+			if _, ok := goja.AssertFunction(obj.Get("work")); !ok {
+				return errors.New("missing work")
+			}
+			return nil
+		}
+		r = runtime.NewWithEntryCheck(runtime.Config{
+			Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+			Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
+				v.OnDispose(func() {
+					_ = r.Stats()
+					disposed.Add(1)
+				})
+				return nil
+			})},
+		}, check)
+		defer r.Close()
+		ctx := t.Context()
+
+		if err := r.Warmup(ctx, 1); err != nil {
+			t.Fatalf("Warmup: %v", err)
+		}
+		if st := r.Stats(); st.VMCreations != 1 || st.IdleVMs != 1 || st.BundleReloads != 1 || disposed.Load() != 0 {
+			t.Fatalf("warmup stats: %+v disposed=%d", st, disposed.Load())
+		}
+
+		// Invalid reload via Call passes method name and preserves standby pool.
+		files["entry"] = &fstest.MapFile{Data: []byte(`var __PB_SSR__ = { work: false }`)}
+		if _, err := r.Call(ctx, "work"); err == nil || !strings.Contains(err.Error(), "missing work") {
+			t.Fatalf("expected rejection, got %v", err)
+		}
+		if st := r.Stats(); st.VMCreations != 2 || st.IdleVMs != 1 || st.BundleReloads != 1 || disposed.Load() != 1 {
+			t.Fatalf("rejection stats: %+v disposed=%d", st, disposed.Load())
+		}
+		if len(methods) != 2 || methods[0] != "" || methods[1] != "work" {
+			t.Fatalf("unexpected methods: %v", methods)
+		}
+
+		// Valid reload via Call publishes in one VM without duplicate validation.
+		files["entry"] = &fstest.MapFile{Data: []byte(`var __PB_SSR__ = { work() { return "v2"; } }`)}
+		got, err := runtime.Call[string](r, ctx, "work")
+		if err != nil || got != "v2" {
+			t.Fatalf("reload Call: %q %v", got, err)
+		}
+		if st := r.Stats(); st.VMCreations != 3 || st.IdleVMs != 1 || st.BundleReloads != 2 || disposed.Load() != 2 {
+			t.Fatalf("reload stats: %+v disposed=%d", st, disposed.Load())
+		}
+	})
+}

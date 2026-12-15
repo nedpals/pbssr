@@ -2,6 +2,10 @@ package pbssr
 
 import (
 	"context"
+	"errors"
+
+	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/internal/entry"
 
 	"github.com/nedpals/playground/pbssr/fetch"
 	"github.com/nedpals/playground/pbssr/runtime"
@@ -22,7 +26,16 @@ func New(cfg Config) *Renderer {
 func newRenderer(effective rendererConfig) *Renderer {
 	rt := effective.Runtime
 	rt.Modules = append([]runtime.Module{fetch.New(effective.Fetch)}, rt.Modules...)
-	return &Renderer{cfg: effective, rt: runtime.New(rt)}
+	return &Renderer{cfg: effective, rt: runtime.NewWithEntryCheck(rt, checkHTTPEntry)}
+}
+
+var errMissingFetch = errors.New("pbssr: entry \"fetch\" is not a function (expected `export default (req, ctx) => Response` or `export default { fetch(req, ctx) {} }`)")
+
+func checkHTTPEntry(obj *goja.Object, _ string) error {
+	if _, _, err := entry.Resolve(obj, "", "fetch"); err != nil {
+		return errMissingFetch
+	}
+	return nil
 }
 
 // Runtime returns the underlying pooled Goja runtime.
@@ -33,7 +46,7 @@ func (r *Renderer) Runtime() *runtime.Runtime {
 // Validate initializes a fresh VM and checks for a callable HTTP entry
 // without rendering a request or warming the pool.
 func (r *Renderer) Validate(ctx context.Context) error {
-	return r.rt.ValidateEntry(ctx, []string{"", "fetch"})
+	return r.rt.Validate(ctx)
 }
 
 // Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize) VMs into the idle pool.
