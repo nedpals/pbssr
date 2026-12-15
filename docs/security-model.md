@@ -12,7 +12,7 @@ Go code has to honor cancellation. PBSSR can't impose a hard heap or CPU limit o
 
 ## What PBSSR does today
 
-The baseline is `c9960b4e42759c921a0f2797d4d6b585b08046f9`, with updates for [#126](https://github.com/nedpals/playground/issues/126) and HTTP request privacy under [#124](https://github.com/nedpals/playground/issues/124).
+The defaults below describe the current library. See the [verification evidence](#verification-evidence) for the revision tested and the deployment checks still due.
 
 - [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Email Render and Templates use fresh VMs and leave Fetch out by default. Direct runtime calls still reuse VMs by default.
 - Incoming credentials, credentials selected by the host for JS or subrequests, unclassified application context, PocketBase authentication, and restrictive host response headers force private rendering. Private responses use `Cache-Control: private, no-store`. `ContextIsPublic` classifies application context independently of `CachePartition`. Site can classify its own template metadata.
@@ -50,9 +50,9 @@ Operators must also limit how much work the process accepts and how often client
 3. Deny access unless the host has granted the specific permission. Host callbacks may mark more requests private or further restrict access and sharing. They can't waive required checks. Treat uncertainty as private. Never serve a fallback shell for a denied request.
 4. Check each request and redirect, each cache refresh, and each decision to share or store a response. Check headers before sending them. Stop sharing if a new restriction appears. By then PBSSR may already have read the cache or used a pooled VM, so the host must flag any route that could return private data up front.
 
-### When to reuse a VM or a response
+## Current VM, cache and permission decisions
 
-The HTTP request policy implements [#124](https://github.com/nedpals/playground/issues/124). Raw runtime reuse and config consolidation remain separate work.
+The HTTP request policy implements [#124](https://github.com/nedpals/playground/issues/124). The host classifies inputs that only the application understands.
 
 Treat a request as private if any of these apply, even when the host chose Public or supplied a cache partition.
 
@@ -72,22 +72,24 @@ The most restrictive rule wins. The host still authorizes access before assertin
 | FreshVM set explicitly | Always run in a fresh VM | Bypass |
 | BypassCache set explicitly | Keep the VM choice above | Bypass |
 | Email | Render and Templates use fresh VMs. Direct calls through the exposed runtime have separate reuse semantics; use them only with an audited, public, stateless workload if pooling. Warmup does not accelerate fresh email calls. | None |
-| Direct runtime Call or Run | Fresh by default. The caller classifies the data and may opt into reuse only for audited, stateless work. | No HTTP policy or response cache |
+| Direct runtime `Call` or `Run` | Reuse is allowed by default. For sensitive calls, use `CallWithOptions` or `Run` with `FreshVM: true`. | No HTTP policy or response cache |
 
 A public cache hit can skip rendering entirely. Set FreshVM explicitly to force a new render. Setting the pool size only controls how many VMs the pool can hold.
 
+[#148](https://github.com/nedpals/playground/issues/148) still needs a maintainer
+decision on making direct runtime calls fresh by default. The proposal requires
+a compatibility review and measurements for callers that reuse VMs today.
+
 Before allowing reuse, check whether the bundle, dependencies or extensions retain inputs, URLs, API responses or secrets. Repeat the review when they change. Each fresh call initializes a VM and evaluates the bundle again. Compare latency, throughput and retained memory with pooled calls before settling the defaults.
 
-### Which features need permission
-
-| Feature | Proposed rules |
+| Feature | Current decision |
 | --- | --- |
-| In-process HTTP | Require a handler and a policy that explicitly allows the normalized target and method. Keep authentication, tenant and CSRF checks in the middleware. Block recursive SSR. An internal request marker gives the caller no extra privileges. |
-| Request headers and credentials | Choose separately which headers JS can see and which credentials the handler receives. Pass only what's needed. Never forward credentials automatically, let JS impersonate a user or send credentials across origins. Redirects can't expand permissions or silently restore credentials. |
-| Outbound HTTP | Start with outbound requests disabled. Once enabled, check the HTTP(S) URL against the destination policy. The built-in transport must check resolved IPs as it connects, including mapped addresses and special-use ranges. It must ignore environment proxies, implicit credentials and inherited dial or TLS hooks. Limit redirects and check every hop, including redirects to internal handlers. |
-| Custom transport | A custom RoundTripper runs with the host's privileges. PBSSR still requires outbound permission and checks requests before sending them. The host must provide equivalent connection, proxy and credential checks because the built-in dialer no longer applies. |
-| Native code | By default, block file loading through require and access to the host environment and process. Allow specific modules, files and values individually. Review raw Goja access, OnInitVM, PocketBase bindings and custom registries, loaders, filesystems and callbacks as privileged Go code. Never grant all permissions with one switch. |
-| Email and development | Email rendering starts without HTTP or Fetch and never sends mail on its own. Keep real email props and secrets out of previews and logs. Fast Node development gives code different privileges, so test production behavior in Goja. |
+| In-process HTTP | Requires a handler and an explicit grant. The host's middleware still owns authentication, tenant authorization and CSRF. Supported adapters stop recursive SSR. |
+| Request headers and credentials | The host selects headers visible to JS separately from headers sent to handlers. Credentials are excluded by default. Fetch rechecks each redirect and strips credentials when a redirect changes origin. |
+| Outbound HTTP | Requires a destination grant even with a custom transport. The built-in transport validates resolved addresses before dialing and ignores ambient proxy and transport hooks. |
+| Custom transport | PBSSR checks the request grant. The transport owner supplies connection-level validation and controls proxy and credential behavior. |
+| Node and native modules | The optional Node adapter supplies an isolated environment map and blocks file loading with its default registry. Hosts own the privileges granted by custom loaders, registries and Go hooks. |
+| Email and development | Email starts without Fetch and delivery stays with the application. Fast Node dev mode and Goja SSR have different capabilities. Verify production behavior with the built Goja bundle. |
 
 ## What still needs verification
 
@@ -214,7 +216,12 @@ paths. The [observer tests](../observer_test.go), [runtime observer tests](../ru
 exercise all five domains, adversarial sentinel redaction across both capturing
 observers and JSON `slog` handlers, and re-entrant lock-free inspection under `-race`.
 
-Check which defaults take effect with zero configuration, which files and environment values code can read, and how PBSSR reports structured reasons for decisions and redacts errors. Capture output in [diagnostics](../diagnostics_test.go) and [Node integration](../nodejs/nodejs_test.go) tests. Default production output must exclude credentials, tokens, private URLs, bodies, email props, unsafe exception text, stack traces and source maps. Document how development differs in the [usage docs](../DOCS.md).
+The [PocketBase production diagnostics regression](../pocketbase/redaction_test.go)
+checks SSR and email errors and console output using synthetic private payloads.
+The [Node adapter tests](../nodejs/nodejs_test.go) cover the default file loader
+and environment. Host access logs and custom log or error callbacks remain
+under host control. Development diagnostics can include details that production
+defaults redact. See the [usage docs](../DOCS.md).
 
 ### Email (#137, #139, #147)
 
@@ -232,6 +239,34 @@ URLs must return 404 in both apps.
 This evidence covers the local split builds and their default preview path.
 Container packaging, deployed proxy routes and custom preview mounts still
 need their own checks before making broader production claims.
+
+## Verification evidence
+
+This table connects existing regressions to the release requirements. It records
+their scope so a library check can be followed by the appropriate consumer or
+deployment check.
+
+At revision `7f951509`, `go test -race -count=1 ./...` passed in each of
+`pbssr`, `pbssr/pocketbase` and `pbssr/nodejs` with Go 1.27.4 on
+darwin/arm64. After building PBSSR and the SSR fixtures with their locked
+dependencies, all four buffered and streamed document cases passed in
+Chromium 153.0.8010.12. Run the browser fixture from `pbssr/examples/ssr-fixtures`
+with the TanStack example's Playwright dependency and Chromium installed.
+
+```sh
+PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^TestDocumentBrowser$' .
+```
+
+| Requirement | Library evidence | Remaining release evidence |
+| --- | --- | --- |
+| VM ownership and cancellation (#122, #123, #133) | [Shutdown](../runtime/shutdown_test.go), [retirement](../runtime/retirement_test.go) and [async context](../runtime/asynccontext_test.go) tests use real VMs. | Repeated cancellation and reload under sustained work in #140. Direct runtime reuse policy stays in #148. |
+| HTTP privacy and public cache sharing (#124, #125, #138, #139) | [Policy tests](../privacy_test.go), [revision tests](../cache_revision_test.go) and [real Site examples](../pbssrtest/example_test.go) cover private requests, public reuse and invalidation. | Run both consumers' compiled bundles, including consecutive and concurrent authenticated and anonymous Place App requests and WebDavao cache invalidation. |
+| Origin, grants and credentials (#124, #126, #135) | [Origin](../origin_test.go) and [authorization](../fetch/authorization_test.go) tests cover policy. The [Goja fixture tests](../fetch/fetchtest/integration_test.go) exercise selected credentials and denied routes through the renderer. | Run the consumer integration suites with their own middleware and configuration. |
+| Bounded work and I/O (#123, #127) | [Fetch budgets](../fetch/budget_test.go), [SSR I/O](../http_limits_test.go) and [bundle reads](../runtime/bundle_limit_test.go) cover limit enforcement and cancellation. | Sustained workload calibration and process-level limits. |
+| Header authority, output and public files (#128, #134) | [Header](../response_headers_test.go), [rooted filesystem](../client_root_test.go) and [Chromium document](../examples/ssr-fixtures/document_browser_test.go) regressions cover library behavior and built fixtures. | Verify container packaging, deployed proxy routes and any custom preview mounts in the supported deployment scope. |
+| Startup contracts, native access and diagnostics (#129, #131, #132, #134) | [Revision](../runtime/revision_test.go), [capability](../capabilities_test.go), [Node](../nodejs/nodejs_test.go) and [PocketBase redaction](../pocketbase/redaction_test.go) regressions cover the supported defaults. | Custom capabilities and logging remain host responsibilities. Final claims and supported versions are reviewed in #141 and #148. |
+| Email privacy and delivery ownership (#137, #139, #147) | [Fresh email calls](../email/email_test.go) and [offline rendering and MIME examples](../email/emailtest/example_test.go) cover rendering, independent of delivery. | Verify compiled consumer templates and application delivery mapping with fake senders. |
+| Distribution and release claims (#140, #141, #142, #148) | The linked local suites provide library evidence. | Hosted release checks, clean external install, maintainer approval and a verified disclosure policy. |
 
 ## Before release
 
