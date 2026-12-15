@@ -83,9 +83,45 @@ module fix. The scanner returned status 3.
 
 A repeat of the scan using Go 1.27.5 and `-show=verbose` reported zero
 standard-library findings, `GO-2026-7051` at symbol level and
-`GO-2026-7052` at module level for the same `x/net` version. The audit
-covered the root Go module. Optional modules and applications still need
-their own dependency scans.
+`GO-2026-7052` at module level for the same `x/net` version.
+
+On 2026-12-15, the dependency update based on `e4c4f71d` (#218)
+selected `golang.org/x/net` v0.64.0 in all 11 updated module graphs.
+The Go advisory records list v0.64.0 as the module fix for both IDs.
+[GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051)
+[GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052)
+
+`go list -mod=readonly -m all` also confirmed `x/crypto` v0.60.0,
+`x/mod` v0.42.0, `x/sync` v0.25.0, `x/sys` v0.50.0, `x/text` v0.44.0
+and `x/tools` v0.52.0 in each selected graph. Graph membership includes
+transitive modules outside the packages loaded by the scanner.
+`go mod tidy -diff` and `go mod verify` passed in all 11 modules.
+
+The follow-up used `govulncheck` v1.1.4 on Go 1.27.5, macOS arm64 and
+the public Go vulnerability database. Install the pinned scanner once,
+then run it from each module directory in source mode.
+
+```sh
+export GOTOOLCHAIN=go1.27.5 GOWORK=off
+scan_bin="$(mktemp -d)"
+GOBIN="$scan_bin" go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+GOFLAGS=-mod=readonly "$scan_bin/govulncheck" -show=verbose ./...
+```
+
+| Scanned modules | Exit status | Findings |
+| --- | --- | --- |
+| PBSSR core, Node, PocketBase | 0 in each | None |
+| Place App server, WebDavao server | 0 in each | None |
+| Email delivery, extensions, React/Vite, SSR fixtures, TanStack Router, vanilla | 0 in each | None |
+
+The SSR fixtures module also exited 0 with no findings when scanned with
+`-test` to include its test packages. The other rows cover the default
+source scan without test packages.
+
+The `go 1.27.0` directives still declare the minimum compiler version.
+Go 1.27.5 supplies the patched standard library for this release verification.
+`CGO_ENABLED=0 go build ./...` passed for all 11 modules on both Go 1.27.0
+and Go 1.27.5.
 
 `pnpm audit --prod` exited 0 with zero findings. `pnpm audit --json` exited 1
 with two critical Tinypool records and three moderate Vitest or
