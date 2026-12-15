@@ -315,7 +315,7 @@ func runColdScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc
 		t.Fatalf("cold runtime initial stats = %+v, want zero creations and idle VMs", before)
 	}
 
-	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
 		t.Fatalf("cold run failed: %v", err)
 	}
 	after := rt.Stats()
@@ -343,7 +343,7 @@ func runWarmScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc
 		t.Fatalf("missing vm_created event after Warmup: %+v", obs.Events())
 	}
 
-	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
 		t.Fatalf("warm run failed: %v", err)
 	}
 	delta := StatsDelta(before, rt.Stats())
@@ -365,7 +365,7 @@ func runReusedScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFu
 	rt := New(t, cfg)
 	ctx := Context(t)
 
-	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
 		t.Fatalf("reused run 1 failed: %v", err)
 	}
 	s1 := rt.Stats()
@@ -373,7 +373,7 @@ func runReusedScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFu
 		t.Fatalf("reused run 1 stats = %+v, want IdleVMs=1 and VMCreations>=1", s1)
 	}
 
-	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
 		t.Fatalf("reused run 2 failed: %v", err)
 	}
 	s2 := rt.Stats()
@@ -406,7 +406,7 @@ func runConcurrentScenario(t *testing.T, baseCfg runtime.Config, workload Worklo
 	ctx := Context(t)
 
 	err := RunConcurrent(ctx, workers, func(ctx context.Context, _ int) error {
-		return workload(ctx, rt, runtime.CallOptions{})
+		return workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true})
 	})
 	if err != nil {
 		t.Fatalf("concurrent run failed: %v", err)

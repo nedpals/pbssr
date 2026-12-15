@@ -16,7 +16,7 @@ Go code has to honor cancellation. PBSSR can't impose a hard heap or CPU limit o
 
 The defaults below describe the current library. See the [verification evidence](#verification-evidence) for the revision tested and the deployment checks still due.
 
-- [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Email Render and Templates use fresh VMs and leave Fetch out by default. Direct runtime calls still reuse VMs by default.
+- [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Email Render and Templates use fresh VMs and leave Fetch out by default. Direct runtime calls use fresh VMs by default.
 - Incoming credentials, credentials selected by the host for JS or subrequests, unclassified application context, PocketBase authentication, and restrictive host response headers force private rendering. Private responses use `Cache-Control: private, no-store`. `ContextIsPublic` classifies application context independently of `CachePartition`. Site can classify its own template metadata.
 - HTTP rendering resolves one [canonical origin](../DOCS.md#canonical-origin-and-trusted-proxies) before cache key selection or VM execution. Host configuration takes precedence. A host may explicitly allow a directly connected proxy to select among approved origins. Requests without either source use the in-memory loopback origin.
 - The optional [ResponseCache](../cache.go) applies request privacy before its key callback. FreshVM and BypassCache skip lookup, sharing, storage and revalidation. Streaming skips the cache. Only stored responses can reach waiting callers. Other waiters render independently.
@@ -27,7 +27,7 @@ The defaults below describe the current library. See the [verification evidence]
 
 ## Proposed contract
 
-The v0.1 design uses a fresh VM by default and makes pooling an explicit optimization. The direct runtime change and release verification are tracked in [#148](https://github.com/nedpals/playground/issues/148). Auto, Public and Private describe how the HTTP policy handles a request.
+The v0.1 design uses a fresh VM by default and makes pooling an explicit optimization. Release verification is tracked in [#148](https://github.com/nedpals/playground/issues/148). Auto, Public and Private describe how the HTTP policy handles a request.
 
 ### Trust boundaries and responsibilities
 
@@ -88,16 +88,13 @@ The most restrictive rule wins. The host still authorizes access before assertin
 | FreshVM set explicitly | Always run in a fresh VM | Bypass |
 | BypassCache set explicitly | Keep the VM choice above | Bypass |
 | Email | Render and Templates use fresh VMs. Direct calls through the exposed runtime have separate reuse semantics; use them only with an audited, public, stateless workload if pooling. Warmup does not accelerate fresh email calls. | None |
-| Direct runtime `Call` or `Run` | Reuse is allowed by default. For sensitive calls, use `CallWithOptions` or `Run` with `FreshVM: true`. | No HTTP policy or response cache |
+| Direct runtime `Call` or `Run` | Fresh. Audited workloads may set `AllowPooledVM: true` in `CallOptions` or `RunOptions`. `FreshVM: true` overrides reuse. | No HTTP policy or response cache |
 
 A public cache hit can skip rendering entirely. Set FreshVM explicitly to force a new render. Setting the pool size only controls how many VMs the pool can hold.
 
-The v0.1 decision is to use fresh execution by default for direct runtime
-calls and make pooling an explicit opt-in. Keep the current behavior documented
-until the implementation ships. Inventory callers that depend on warmup,
-retained state, or pooled latency and document their migration. Measure
-representative fresh and pooled calls under #140 and test both execution choices
-across direct call variants, cancellation, and reload.
+Callers migrating from implicit reuse can opt in through the runtime options.
+Warmup prepares VMs for opted-in calls. Continue measuring fresh and pooled
+workloads under [#140](https://github.com/nedpals/playground/issues/140).
 
 Before opting in to pooling, check whether the bundle, dependencies, or
 extensions retain inputs, URLs, API responses, or secrets. Repeat the review
@@ -281,7 +278,7 @@ PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^TestD
 
 | Requirement | Library evidence | Remaining release evidence |
 | --- | --- | --- |
-| VM ownership and cancellation (#122, #123, #133) | [Shutdown](../runtime/shutdown_test.go), [retirement](../runtime/retirement_test.go) and [async context](../runtime/asynccontext_test.go) tests use real VMs. | Repeated cancellation and reload under sustained work in #140. Direct runtime fresh-default implementation stays in #148. |
+| VM ownership and cancellation (#122, #123, #133) | [Shutdown](../runtime/shutdown_test.go), [retirement](../runtime/retirement_test.go) and [async context](../runtime/asynccontext_test.go) tests use real VMs. | Repeated cancellation and reload under sustained work in #140. |
 | HTTP privacy and public cache sharing (#124, #125, #138, #139) | [Policy tests](../privacy_test.go), [revision tests](../cache_revision_test.go) and [real Site examples](../pbssrtest/example_test.go) cover private requests, public reuse and invalidation. | Run both consumers' compiled bundles, including consecutive and concurrent authenticated and anonymous Place App requests and WebDavao cache invalidation. |
 | Origin, grants and credentials (#124, #126, #135) | [Origin](../origin_test.go) and [authorization](../fetch/authorization_test.go) tests cover policy. The [Goja fixture tests](../fetch/fetchtest/integration_test.go) exercise selected credentials and denied routes through the renderer. | Run the consumer integration suites with their own middleware and configuration. |
 | Bounded work and I/O (#123, #127) | [Fetch budgets](../fetch/budget_test.go), [SSR I/O](../http_limits_test.go) and [bundle reads](../runtime/bundle_limit_test.go) cover limit enforcement and cancellation. | Sustained workload calibration and process-level limits. |
@@ -292,8 +289,7 @@ PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^TestD
 
 ## Before release
 
-Before finalizing the contract, land and verify fresh defaults for direct
-runtime calls. Review [reporting and version support](../SECURITY.md) before
+Before finalizing the contract, review the runtime and deployment evidence. Review [reporting and version support](../SECURITY.md) before
 public distribution. Record any P1 deferrals and the verification still needed.
 
 - [#140](https://github.com/nedpals/playground/issues/140) must record the revision, configuration, platforms, exact commands, results and open findings for each requirement. Include Go race tests, JS and browser tests, pinned WPT cases, bounded fuzzing, both consumer integrations, performance comparisons and dependency review. Missing evidence or an undocumented way around a required check blocks release.

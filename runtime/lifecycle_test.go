@@ -100,7 +100,7 @@ func TestLifecycle(t *testing.T) {
 				}
 			})
 			run := func() error {
-				opts := runtime.RunOptions{FreshVM: tc.name == "fresh" || tc.name == "dispose panic"}
+				opts := runtime.RunOptions{AllowPooledVM: tc.name != "fresh" && tc.name != "dispose panic"}
 				return r.Run(ctx, opts, func(_ context.Context, v *runtime.VM) error {
 					record("execute")
 					switch tc.name {
@@ -243,7 +243,7 @@ func TestMultiModuleOrderingAndGlobalSnapshot(t *testing.T) {
 	})
 
 	for i := range 2 {
-		got, err := runtime.Call[string](r, t.Context(), "check")
+		got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "check")
 		if err != nil {
 			t.Fatalf("call %d failed: %v", i, err)
 		}
@@ -358,7 +358,7 @@ func TestMultiModuleReloadFailurePreservesPublishedPool(t *testing.T) {
 	})
 	defer rt.Close()
 
-	got, err := runtime.Call[string](rt, t.Context(), "version")
+	got, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
 	if err != nil || got != "v1" {
 		t.Fatalf("initial call: %q, %v", got, err)
 	}
@@ -372,7 +372,7 @@ func TestMultiModuleReloadFailurePreservesPublishedPool(t *testing.T) {
 	if err := os.WriteFile(bundlePath, []byte(`globalThis.__PB_SSR__ = { version() { return "v2"; } };`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtime.Call[string](rt, t.Context(), "version"); err == nil {
+	if _, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version"); err == nil {
 		t.Fatal("expected reload failure")
 	}
 	// Candidate VM's m2 and m1 disposers ran; published v1 revision and idle VM remain intact.
@@ -388,7 +388,7 @@ func TestMultiModuleReloadFailurePreservesPublishedPool(t *testing.T) {
 	if err := os.WriteFile(bundlePath, []byte(`globalThis.__PB_SSR__ = { version() { return "v1"; } };`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err = runtime.Call[string](rt, t.Context(), "version")
+	got, err = runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
 	if err != nil || got != "v1" {
 		t.Fatalf("recovered call: %q, %v", got, err)
 	}

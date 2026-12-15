@@ -44,7 +44,7 @@ func TestRejectedRevisionKeepsPool(t *testing.T) {
 			defer r.Close()
 			assertBundleVersion(t, r, 1)
 			files["entry"] = &fstest.MapFile{Data: []byte(tt.src)}
-			_, err := r.Call(t.Context(), "version")
+			_, err := r.CallWithOptions(t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("reload: %v", err)
 			}
@@ -366,7 +366,7 @@ func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
 		if rev, err := r.CheckedRevision(ctx); err != nil || rev != 1 {
 			t.Fatalf("CheckedRevision: %d %v", rev, err)
 		}
-		if err := r.Run(ctx, runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
+		if err := r.Run(ctx, runtime.RunOptions{AllowPooledVM: true}, func(_ context.Context, v *runtime.VM) error {
 			if v.Entry() == nil {
 				t.Fatal("nil entry")
 			}
@@ -428,7 +428,7 @@ func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
 
 		// Valid reload via Call publishes in one VM without duplicate validation.
 		files["entry"] = &fstest.MapFile{Data: []byte(`var __PB_SSR__ = { work() { return "v2"; } }`)}
-		got, err := runtime.Call[string](r, ctx, "work")
+		got, err := runtime.CallWithOptions[string](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "work")
 		if err != nil || got != "v2" {
 			t.Fatalf("reload Call: %q %v", got, err)
 		}

@@ -242,14 +242,14 @@ func TestGenerationExpiryPooledReuseCancellationRecycleAndRace(t *testing.T) {
 		})
 		defer rt.Close()
 
-		if _, err := runtime.Call[string](rt, t.Context(), "run1"); err != nil {
+		if _, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run1"); err != nil {
 			t.Fatalf("run1 failed: %v", err)
 		}
 		type run2Out struct {
 			LeakedSeen string            `json:"leakedSeen"`
 			Current    map[string]string `json:"current"`
 		}
-		got, err := runtime.Call[run2Out](rt, t.Context(), "run2")
+		got, err := runtime.CallWithOptions[run2Out](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run2")
 		if err != nil {
 			t.Fatalf("run2 failed: %v", err)
 		}

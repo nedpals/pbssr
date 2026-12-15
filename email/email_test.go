@@ -303,7 +303,7 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Poison the idle VM through the explicitly exposed raw runtime.
-	if _, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "x", map[string]any{"secret": "pooled secret"}); err != nil {
+	if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "x", map[string]any{"secret": "pooled secret"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{"alice secret", "bob secret"} {
@@ -319,7 +319,7 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 		}
 	}
 	// Fresh calls bypass and do not overwrite the idle pool.
-	msg, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "x", map[string]any{"secret": "last"})
+	msg, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "x", map[string]any{"secret": "last"})
 	if err != nil || msg.HTML != "pooled secret" {
 		t.Fatalf("raw pooled call: %+v, %v", msg, err)
 	}
@@ -715,7 +715,7 @@ func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Poison the idle VM via the raw runtime.
-	if _, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "secret", secretProps{User: "pool", Secret: "poisoned"}); err != nil {
+	if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "secret", secretProps{User: "pool", Secret: "poisoned"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -758,7 +758,7 @@ func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
 	}
 
 	// Idle pooled VM was neither consumed nor cleared by typed fresh renders.
-	msg, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "secret", secretProps{User: "check", Secret: "after"})
+	msg, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "secret", secretProps{User: "check", Secret: "after"})
 	if err != nil || msg.Text != "poisoned" {
 		t.Fatalf("expected untouched poisoned pool VM, got %+v, %v", msg, err)
 	}
@@ -855,7 +855,7 @@ func TestValidateTemplates(t *testing.T) {
 		if err := r.Warmup(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "welcome", nil); err != nil {
+		if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "welcome", nil); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
@@ -864,7 +864,7 @@ func TestValidateTemplates(t *testing.T) {
 			}
 		}
 		// Idle pool still holds the poisoned VM, proving ValidateTemplates bypassed it.
-		list, err := runtime.Call[[]email.TemplateInfo](r.Runtime(), ctx, "list")
+		list, err := runtime.CallWithOptions[[]email.TemplateInfo](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "list")
 		if err != nil || len(list) != 1 || list[0].Name != "poisoned" {
 			t.Fatalf("expected poisoned pool VM untouched, got %+v, %v", list, err)
 		}

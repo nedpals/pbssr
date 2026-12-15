@@ -96,7 +96,7 @@ func TestRetireDuringOwnership(t *testing.T) {
 						done <- r.Warmup(t.Context(), 1)
 						return
 					}
-					done <- r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error {
+					done <- r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true}, func(context.Context, *runtime.VM) error {
 						if phase == "run" {
 							hold()
 						}
@@ -166,7 +166,7 @@ func TestDisposeIdle(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Second)
-		if err := r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error { return nil }); err != nil {
+		if err := r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true}, func(context.Context, *runtime.VM) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		if disposed.Load() != 2 || r.Stats().VMEvictions != 2 {

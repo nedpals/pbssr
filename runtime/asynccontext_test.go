@@ -345,7 +345,7 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 			c.Modules = []runtime.Module{newTestContextModule()}
 		})
 
-		if got, err := runtime.Call[string](r, t.Context(), "run1"); err != nil || got != "armed" {
+		if got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run1"); err != nil || got != "armed" {
 			t.Fatalf("run1: %q, %v", got, err)
 		}
 		// Run 2 resolves the leaked Promise from Run 1 while inside its own context.
@@ -355,7 +355,7 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 			Observed     string `json:"observed"`
 			AfterResolve string `json:"afterResolve"`
 		}
-		got, err := runtime.Call[run2Res](r, t.Context(), "run2", true)
+		got, err := runtime.CallWithOptions[run2Res](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run2", true)
 		if err != nil {
 			t.Fatalf("run2 failed: %v", err)
 		}
@@ -447,7 +447,7 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 
 		for i := range 3 {
 			want := fmt.Sprintf("req-%d", i)
-			got, err := runtime.Call[string](r, t.Context(), "echo", want)
+			got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "echo", want)
 			if err != nil || got != want {
 				t.Fatalf("call %d: got %q, %v, want %q", i, got, err, want)
 			}
@@ -546,7 +546,7 @@ func TestAsyncContextConcurrentPoolRace(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			id := fmt.Sprintf("req-%02d", idx)
-			got, err := runtime.Call[string](r, t.Context(), "work", id)
+			got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "work", id)
 			if err != nil {
 				errs <- fmt.Errorf("%s: %w", id, err)
 				return

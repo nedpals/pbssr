@@ -193,7 +193,7 @@ func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOption
 	})
 
 	var out *http.Response
-	err = r.rt.Run(runCtx, runtime.RunOptions{FreshVM: decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
+	err = r.rt.Run(runCtx, runtime.RunOptions{AllowPooledVM: !decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
 		resp, err := r.fetchFromVM(v, location, req, options, reqBody)
 		if err != nil {
 			return err
@@ -250,7 +250,7 @@ func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, 
 		Handler:           handler,
 	})
 
-	return r.rt.Run(runCtx, runtime.RunOptions{FreshVM: decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
+	return r.rt.Run(runCtx, runtime.RunOptions{AllowPooledVM: !decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
 		return r.serveFetchFromVM(v, location, w, req, options, reqBody)
 	})
 }

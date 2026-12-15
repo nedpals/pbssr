@@ -91,13 +91,14 @@ func TestInvoke(t *testing.T) {
 		} }
 	`)
 	ctx := t.Context()
-	if err := r.Invoke(ctx, "set", 42); err != nil {
+	pooled := runtime.CallOptions{AllowPooledVM: true}
+	if err := r.InvokeWithOptions(ctx, pooled, "set", 42); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.InvokeWithOptions(ctx, runtime.CallOptions{FreshVM: true}, "set", 99); err != nil {
+	if err := r.Invoke(ctx, "set", 99); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := runtime.Call[int](r, ctx, "get"); err != nil || n != 42 {
+	if n, err := runtime.CallWithOptions[int](r, ctx, pooled, "get"); err != nil || n != 42 {
 		t.Fatalf("pooled state: %d, %v", n, err)
 	}
 }

@@ -101,19 +101,20 @@ func TestCallBytes(t *testing.T) {
 	if got, err := r.CallBytes(ctx, "sub", 8, 8); err != nil || got == nil || len(got) != 0 {
 		t.Errorf("zero-length view: %#v, %v", got, err)
 	}
-	got, err := r.CallBytes(ctx, "sub", 2, 4)
+	pooled := runtime.CallOptions{AllowPooledVM: true}
+	got, err := r.CallBytesWithOptions(ctx, pooled, "sub", 2, 4)
 	if err != nil || !bytes.Equal(got, []byte{0, 255}) {
 		t.Fatalf("subarray: %v, %v", got, err)
 	}
 	got[1] = 1
-	if err := r.Invoke(ctx, "mutate"); err != nil {
+	if err := r.InvokeWithOptions(ctx, pooled, "mutate"); err != nil {
 		t.Fatal(err)
 	}
-	again, err := r.CallBytes(ctx, "sub", 2, 4)
+	again, err := r.CallBytesWithOptions(ctx, pooled, "sub", 2, 4)
 	if err != nil || !bytes.Equal(again, []byte{42, 255}) || got[0] != 0 {
 		t.Errorf("aliased bytes: Go %v, JS %v, %v", got, again, err)
 	}
-	fresh, err := r.CallBytesWithOptions(ctx, runtime.CallOptions{FreshVM: true}, "sub", 2, 4)
+	fresh, err := r.CallBytes(ctx, "sub", 2, 4)
 	if err != nil || !bytes.Equal(fresh, []byte{0, 255}) {
 		t.Errorf("fresh: %v, %v", fresh, err)
 	}

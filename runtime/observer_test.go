@@ -227,7 +227,7 @@ func TestLifecycleObserverEvents(t *testing.T) {
 
 	// 7. Pooled runs hitting MaxRendersPerVM=2 -> vm_retired(max_renders)
 	for range 2 {
-		if _, err := rt.Call(context.Background(), "render", "pooled"); err != nil {
+		if _, err := rt.CallWithOptions(context.Background(), runtime.CallOptions{AllowPooledVM: true}, "render", "pooled"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -243,7 +243,7 @@ func TestLifecycleObserverEvents(t *testing.T) {
 		t.Fatalf("missing vm_created/warmup: %+v", cap.snapshot())
 	}
 	time.Sleep(60 * time.Millisecond)
-	if _, err := rt.Call(context.Background(), "render", "after-idle"); err != nil {
+	if _, err := rt.CallWithOptions(context.Background(), runtime.CallOptions{AllowPooledVM: true}, "render", "after-idle"); err != nil {
 		t.Fatal(err)
 	}
 	if !cap.has(runtime.EventLifecycle, "vm_retired", "idle_expired") {
@@ -254,7 +254,7 @@ func TestLifecycleObserverEvents(t *testing.T) {
 	if err := os.WriteFile(bundlePath, []byte(`globalThis.__PB_SSR__ = { render(x) { return "v2:" + x; } };`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rt.Call(context.Background(), "render", "v2"); err != nil {
+	if _, err := rt.CallWithOptions(context.Background(), runtime.CallOptions{AllowPooledVM: true}, "render", "v2"); err != nil {
 		t.Fatal(err)
 	}
 	if !cap.has(runtime.EventLifecycle, "revision_published", "reloaded") {

@@ -305,7 +305,7 @@ func TestStreamBudgetRunEnd(t *testing.T) {
 		  return true;
 		}};`, fetch.Config{}, runtime.Config{PoolSize: 1})
 	for range 2 {
-		if ok, err := runtime.Call[bool](rt, t.Context(), "run"); !ok || err != nil {
+		if ok, err := runtime.CallWithOptions[bool](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run"); !ok || err != nil {
 			t.Fatalf("cleanup: %t %v", ok, err)
 		}
 	}

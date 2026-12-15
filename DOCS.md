@@ -224,7 +224,16 @@ Choose the call by what Go needs back. All four forms JSON-encode arguments, inv
 | `rt.Invoke(ctx, "notify", event)` | Returns only an error. Skips result serialization, even for cyclic objects. |
 | `rt.CallBytes(ctx, "thumbnail", id)` | Returns a Go-owned `[]byte` copied before the VM can be reused. |
 
-Direct calls reuse VMs by default. For sensitive or unclassified data, set `opts := runtime.CallOptions{FreshVM: true}`. Pass it immediately after `ctx` to `runtime.CallWithOptions[T]`, `rt.CallWithOptions`, `rt.InvokeWithOptions` or `rt.CallBytesWithOptions`. Set `Timeout` to override the runtime deadline. A fresh VM separates JavaScript state only. Go services remain shared.
+Direct `Run`, `Call`, `Invoke`, and `CallBytes` use fresh VMs by default.
+For a workload audited for retained JavaScript state, opt into reuse with
+`runtime.RunOptions{AllowPooledVM: true}` or
+`runtime.CallOptions{AllowPooledVM: true}`. Pass call options after `ctx` to
+`runtime.CallWithOptions[T]`, `rt.CallWithOptions`, `rt.InvokeWithOptions` or
+`rt.CallBytesWithOptions`. Migrate existing callers that intentionally reuse
+state or rely on warmed VMs to those explicit options. `FreshVM: true` takes
+precedence over the pooling opt-in. `Warmup` prepares the pool for opted-in
+runs. Set `Timeout` to override the runtime deadline. Fresh VMs separate
+JavaScript state while Go services remain shared.
 
 **Typed results.** A missing JSON result, including `undefined`, is an error even for pointers. Top-level JSON `null` returns nil for a nil-capable type such as `*int`, a slice, a map or an interface. It fails for an `int`, struct or array. Other results follow Go's `encoding/json` rules, including nested nulls and missing fields. A decode failure returns the zero value and an error. Use `Invoke` for functions that return nothing.
 

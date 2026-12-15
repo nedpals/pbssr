@@ -184,30 +184,46 @@ func TestCallFormatsAndGenerics(t *testing.T) {
 		}
 	})
 
-	t.Run("FreshVM bypasses pool", func(t *testing.T) {
+	t.Run("default calls keep the warm pool untouched", func(t *testing.T) {
 		r := newTestRuntime(t, `
-			var counter = 0;
-			var __PB_SSR__ = {
-				inc: function() { return ++counter; }
-			};
+			let counter = 0;
+			globalThis.__PB_SSR__ = { inc() { return ++counter; } };
 		`)
-		v1, err := runtime.Call[int](r, ctx, "inc")
-		if err != nil || v1 != 1 {
-			t.Fatalf("expected 1, got %d (%v)", v1, err)
+		if err := r.Warmup(ctx, 1); err != nil {
+			t.Fatal(err)
 		}
-		// Pooled call reuses same VM (counter -> 2).
-		v2, err := runtime.Call[int](r, ctx, "inc")
-		if err != nil || v2 != 2 {
-			t.Fatalf("expected 2, got %d (%v)", v2, err)
+		pooled := runtime.CallOptions{AllowPooledVM: true}
+		for _, tc := range []struct {
+			name string
+			opts runtime.CallOptions
+			want int
+		}{
+			{"pooled", pooled, 1},
+			{"zero options", runtime.CallOptions{}, 1},
+			{"explicit fresh overrides pooling", runtime.CallOptions{FreshVM: true, AllowPooledVM: true}, 1},
+			{"pooled again", pooled, 2},
+		} {
+			if got, err := runtime.CallWithOptions[int](r, ctx, tc.opts, "inc"); err != nil || got != tc.want {
+				t.Fatalf("%s: got %d, %v, want %d", tc.name, got, err, tc.want)
+			}
 		}
-		// FreshVM gets a brand-new VM (counter -> 1) and does not return it to pool.
-		v3, err := runtime.CallWithOptions[int](r, ctx, runtime.CallOptions{FreshVM: true}, "inc")
-		if err != nil || v3 != 1 {
-			t.Fatalf("expected 1 on FreshVM, got %d (%v)", v3, err)
+		if got, err := runtime.Call[int](r, ctx, "inc"); err != nil || got != 1 {
+			t.Fatalf("plain Call: got %d, %v, want 1", got, err)
 		}
-		st := r.Stats()
-		if st.VMCreations != 2 || st.IdleVMs != 1 {
-			t.Fatalf("unexpected stats after FreshVM: %+v", st)
+		if err := r.Run(ctx, runtime.RunOptions{}, func(_ context.Context, vm *runtime.VM) error {
+			value, err := vm.CallEntry(vm.Entry(), "inc")
+			if err != nil {
+				return err
+			}
+			if got := value.ToInteger(); got != 1 {
+				t.Errorf("plain Run: got %d, want 1", got)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.Stats(); st.VMCreations != 5 || st.IdleVMs != 1 {
+			t.Fatalf("unexpected pool stats: %+v", st)
 		}
 	})
 }
@@ -245,7 +261,7 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 			c.PoolSize = 1
 		})
 
-		v1, err := runtime.Call[int](r, ctx, "check")
+		v1, err := runtime.CallWithOptions[int](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "check")
 		if err != nil || v1 != 7 {
 			t.Fatalf("expected 7, got %d (%v)", v1, err)
 		}
@@ -257,11 +273,11 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 		}
 
 		// Second run on same pooled VM: stray global was cleaned, module global survived.
-		stray, err := runtime.Call[string](r, ctx, "hasStray")
+		stray, err := runtime.CallWithOptions[string](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "hasStray")
 		if err != nil || stray != "undefined" {
 			t.Fatalf("expected stray global to be undefined, got %q (%v)", stray, err)
 		}
-		v2, err := runtime.Call[int](r, ctx, "check")
+		v2, err := runtime.CallWithOptions[int](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "check")
 		if err != nil || v2 != 7 {
 			t.Fatalf("expected module global to survive cleanGlobals, got %d (%v)", v2, err)
 		}
@@ -394,7 +410,7 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 		}
 
 		for i := 0; i < 3; i++ {
-			if _, err := r.Call(ctx, "ping"); err != nil {
+			if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); err != nil {
 				t.Fatalf("Call %d failed: %v", i, err)
 			}
 		}
@@ -412,7 +428,7 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 		if err := r.Warmup(ctx, 1); !errors.Is(err, runtime.ErrClosed) {
 			t.Fatalf("expected ErrClosed on Warmup after Close, got %v", err)
 		}
-		if _, err := r.Call(ctx, "ping"); !errors.Is(err, runtime.ErrClosed) {
+		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); !errors.Is(err, runtime.ErrClosed) {
 			t.Fatalf("expected ErrClosed on Call after Close, got %v", err)
 		}
 	})
@@ -423,11 +439,11 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 			c.PoolSize = 1
 			c.MaxIdleTime = 15 * time.Millisecond
 		})
-		if _, err := r.Call(ctx, "ping"); err != nil {
+		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); err != nil {
 			t.Fatalf("first Call failed: %v", err)
 		}
 		time.Sleep(30 * time.Millisecond)
-		if _, err := r.Call(ctx, "ping"); err != nil {
+		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); err != nil {
 			t.Fatalf("second Call failed: %v", err)
 		}
 		st := r.Stats()
@@ -630,7 +646,7 @@ func TestCoreWebAPIsAndNoFetchByDefault(t *testing.T) {
 		c.PoolSize = 1
 	})
 
-	raw, err := r.Call(ctx, "inspect")
+	raw, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "inspect")
 	if err != nil {
 		t.Fatalf("Call inspect failed: %v", err)
 	}
@@ -700,7 +716,7 @@ func TestCoreWebAPIsAndNoFetchByDefault(t *testing.T) {
 	}
 
 	// Verify storage is cleared on reset between pooled runs.
-	cleared, err := runtime.Call[map[string]*string](r, ctx, "checkStorageCleared")
+	cleared, err := runtime.CallWithOptions[map[string]*string](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "checkStorageCleared")
 	if err != nil {
 		t.Fatalf("checkStorageCleared failed: %v", err)
 	}

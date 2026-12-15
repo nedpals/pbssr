@@ -70,9 +70,11 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 		PriorScratch *string `json:"priorScratch"`
 	}
 
+	pooled := runtime.CallOptions{AllowPooledVM: true}
+
 	// First pooled run.
 	ctx1 := syncmod.WithRunTag(t.Context(), "req-1")
-	r1, err := runtime.Call[tagResult](rt, ctx1, "tag", "alpha")
+	r1, err := runtime.CallWithOptions[tagResult](rt, ctx1, pooled, "tag", "alpha")
 	if err != nil {
 		t.Fatalf("first call failed: %v", err)
 	}
@@ -82,7 +84,7 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 
 	// Second pooled run reuses the VM: runCount increments, scratch was cleared by OnReset.
 	ctx2 := syncmod.WithRunTag(t.Context(), "req-2")
-	r2, err := runtime.Call[tagResult](rt, ctx2, "tag", "beta")
+	r2, err := runtime.CallWithOptions[tagResult](rt, ctx2, pooled, "tag", "beta")
 	if err != nil {
 		t.Fatalf("second call failed: %v", err)
 	}
@@ -91,7 +93,7 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 	}
 
 	// Invoke runs side effects without JSON serialization and still resets cleanly.
-	if err := rt.Invoke(ctx2, "touch", "k", "v"); err != nil {
+	if err := rt.InvokeWithOptions(ctx2, pooled, "touch", "k", "v"); err != nil {
 		t.Fatalf("Invoke failed: %v", err)
 	}
 

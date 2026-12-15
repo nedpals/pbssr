@@ -250,7 +250,7 @@ func RunFresh(rt *runtime.Runtime, ctx context.Context, fn func(context.Context,
 // RunPooled executes fn on a pooled VM (reusing an idle VM when available).
 // Use only for audited pure/public workloads.
 func RunPooled(rt *runtime.Runtime, ctx context.Context, fn func(context.Context, *runtime.VM) error) error {
-	return rt.Run(ctx, runtime.RunOptions{FreshVM: false}, fn)
+	return rt.Run(ctx, runtime.RunOptions{AllowPooledVM: true}, fn)
 }
 
 // CallFresh invokes method on a single-use fresh VM and JSON-decodes the result
@@ -264,7 +264,7 @@ func CallFresh[Out any](rt *runtime.Runtime, ctx context.Context, method string,
 // and JSON-decodes the result into Out. Use only for audited pure/public
 // workloads.
 func CallPooled[Out any](rt *runtime.Runtime, ctx context.Context, method string, args ...any) (Out, error) {
-	return runtime.CallWithOptions[Out](rt, ctx, runtime.CallOptions{FreshVM: false}, method, args...)
+	return runtime.CallWithOptions[Out](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, method, args...)
 }
 
 // CallBytesFresh invokes method on a single-use fresh VM and returns a Go-owned
@@ -276,7 +276,7 @@ func CallBytesFresh(rt *runtime.Runtime, ctx context.Context, method string, arg
 // CallBytesPooled invokes method on a pooled VM and returns a Go-owned copy of
 // its returned binary view or ArrayBuffer.
 func CallBytesPooled(rt *runtime.Runtime, ctx context.Context, method string, args ...any) ([]byte, error) {
-	return rt.CallBytesWithOptions(ctx, runtime.CallOptions{FreshVM: false}, method, args...)
+	return rt.CallBytesWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, method, args...)
 }
 
 // InvokeFresh invokes method on a single-use fresh VM for its side effects.
@@ -286,5 +286,5 @@ func InvokeFresh(rt *runtime.Runtime, ctx context.Context, method string, args .
 
 // InvokePooled invokes method on a pooled VM for its side effects.
 func InvokePooled(rt *runtime.Runtime, ctx context.Context, method string, args ...any) error {
-	return rt.InvokeWithOptions(ctx, runtime.CallOptions{FreshVM: false}, method, args...)
+	return rt.InvokeWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, method, args...)
 }

@@ -318,7 +318,7 @@ func writeBundle(t *testing.T, path, src string) {
 
 func assertBundleVersion(t *testing.T, r *runtime.Runtime, want int) {
 	t.Helper()
-	version, err := runtime.Call[int](r, t.Context(), "version")
+	version, err := runtime.CallWithOptions[int](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
 	if err != nil || version != want {
 		t.Fatalf("version = %d, err = %v, want %d", version, err, want)
 	}

@@ -16,10 +16,8 @@ a separately isolated execution environment.
    only what the visitor may see. A signed-out visitor can still be looking at
    an invitation, a reset link, or a personalized page.
 
-HTTP rendering uses fresh VMs by default. Email rendering and template listing
-also use fresh VMs. **Direct runtime calls still allow reuse today.** Use
-`FreshVM: true` with `CallWithOptions` or `Run` for sensitive calls. PBSSR's
-v0.1 design makes direct calls fresh by default too.
+HTTP rendering, email rendering and template listing, and direct runtime calls
+use fresh VMs by default. Keep sensitive executions fresh.
 
 | If you're building… | Start with… |
 | --- | --- |
@@ -63,7 +61,8 @@ permission predicates can access.
 **Pool only if the workload can safely reuse JavaScript state.** A pooled VM
 can retain values in closures and objects. For HTTP, `AllowPooledVM` requires a
 public workload and a review of the bundle and extensions for retained
-request data. Keep sensitive executions fresh.
+request data. Direct runtime callers can opt in with `AllowPooledVM: true` in
+`CallOptions` or `RunOptions` when they have made the same review.
 
 **Cache only if the output is safe to share.** A public cache hit can serve a
 response without executing JavaScript. If output varies with application context, assert

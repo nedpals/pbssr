@@ -125,14 +125,22 @@ type Stats struct {
 
 // RunOptions configures a single Runtime.Run invocation.
 type RunOptions struct {
+	// FreshVM forces a new VM even if AllowPooledVM is set.
 	FreshVM bool
-	Timeout time.Duration
+	// AllowPooledVM permits reuse for a workload audited for shared JS state.
+	// The zero value uses a fresh VM.
+	AllowPooledVM bool
+	Timeout       time.Duration
 }
 
 // CallOptions configures a single Call, Invoke, or CallBytes invocation.
 type CallOptions struct {
+	// FreshVM forces a new VM even if AllowPooledVM is set.
 	FreshVM bool
-	Timeout time.Duration
+	// AllowPooledVM permits reuse for a workload audited for shared JS state.
+	// The zero value uses a fresh VM.
+	AllowPooledVM bool
+	Timeout       time.Duration
 }
 
 type bundleState struct {
@@ -749,8 +757,7 @@ func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
 	return nil
 }
 
-// Run acquires a pooled VM (or creates a fresh one if opts.FreshVM is true),
-// sets up the run context and interrupt handling, and invokes fn(ctx, vm).
+// Run invokes fn(ctx, vm) in a fresh VM unless opts allows reuse.
 func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Context, *VM) error) error {
 	return r.run(ctx, opts, "", fn)
 }
@@ -820,12 +827,13 @@ func (r *Runtime) run(ctx context.Context, opts RunOptions, method string, fn fu
 		return err
 	}
 	load.method = method
+	fresh := opts.FreshVM || !opts.AllowPooledVM
 	var v *VM
 	if !load.candidate {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		load.state, v, err = r.checkout(opts.FreshVM)
+		load.state, v, err = r.checkout(fresh)
 		if err != nil {
 			return err
 		}
@@ -833,7 +841,7 @@ func (r *Runtime) run(ctx context.Context, opts RunOptions, method string, fn fu
 	if v == nil {
 		v = r.newVMState()
 	}
-	_, err = r.execute(ctx, load, v, opts.FreshVM, fn)
+	_, err = r.execute(ctx, load, v, fresh, fn)
 	return err
 }
 

@@ -92,7 +92,7 @@ func BenchmarkEmailRawPooledCall(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		msg, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "welcome", props)
+		msg, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "welcome", props)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func BenchmarkEmailRawPooledCallParallel(b *testing.B) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			msg, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "welcome", props)
+			msg, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "welcome", props)
 			if err != nil {
 				b.Fatal(err)
 			}
