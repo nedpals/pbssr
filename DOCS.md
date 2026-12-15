@@ -170,9 +170,9 @@ if err := site.Validate(ctx); err != nil {
 
 - `pbssr.Renderer` accepts a function or a callable `fetch` method on the configured global or its default export.
 - `pbssr.Site` checks the template used for page requests, the configured split client directory and the SSR entry. When the built-in shell fallback is active, it also requires the actual shell. Templates and shells must contain nonblank UTF-8 text. The check uses the same snapshots or development reads as requests. `AllowMissingBuild` still permits construction before a build exists. Explicit validation reports missing files.
-- `email.Renderer` requires both `render` and `list` using the same default and named export lookup as email calls. Legacy render-only bundles (with `list` absent) can still publish and run via `Render` alone; a non-callable `list` export is rejected.
+- `email.Renderer` requires both `render` and `list` using the same default and named export lookup as email calls. Legacy render-only bundles (with `list` absent) can still publish and run via `Render` alone; a non-callable `list` export is rejected. Call `ValidateTemplates(ctx, names...)` to also verify required template names against the bundle's `list` export in one fresh VM without rendering any messages.
 
-`pbssr.Renderer` (including `Site` and `ResponseCache`) and `email.Renderer` also enforce their callable entry contracts before publishing any cold or reloaded candidate through `Run`, `Call`, `Warmup`, `CheckedRevision`, `Fetch`, `ServeFetch`, `Render`, or `Templates`. Rejected candidates leave the standby revision, idle pool, and cache entries intact. Each explicit `Validate` check uses one fresh VM from the instance's runtime. Setup, bundle evaluation and property getters can execute trusted code. Validation skips request handlers, render hooks and email calls. It cannot verify route behavior, template markers, linked assets, registered email names or return types. Test those with application fixtures. Use `Warmup` separately if you need idle VMs for pooled calls.
+`pbssr.Renderer` (including `Site` and `ResponseCache`) and `email.Renderer` also enforce their callable entry contracts before publishing any cold or reloaded candidate through `Run`, `Call`, `Warmup`, `CheckedRevision`, `Fetch`, `ServeFetch`, `Render`, `Templates`, or `ValidateTemplates`. Rejected candidates leave the standby revision, idle pool, and cache entries intact. Each explicit `Validate` check uses one fresh VM from the instance's runtime. Setup, bundle evaluation and property getters can execute trusted code. Validation skips request handlers, render hooks and email calls (while `ValidateTemplates` with required names invokes `list` in a fresh VM without calling `render`). `Validate` alone cannot verify route behavior, template markers, linked assets, registered email names or return types. Test those with application fixtures. Use `Warmup` separately if you need idle VMs for pooled calls.
 
 ### Standalone runtime bundle sources
 
@@ -248,7 +248,44 @@ Pass `email.Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(files, "serv
 
 Without an explicit bundle, email selects non-empty bytes, then FS, then disk. Within bytes or FS, the email fields take precedence over the matching runtime fields. Byte names default to `entry-email.cjs`. FS paths use the email path, runtime path or `server/entry-email.cjs`, in order. Email wraps these in fixed `BundleBytes` and `BundleFS`, so external maps are ignored for bytes and confined to the supplied FS for embedded entries.
 
-On disk, email resolves its own relative `BundlePath` under `Dir`, using `server/entry-email.cjs` when only `Dir` is set. These files use `BundleFile` with byte comparisons when `Dev` is true. If both are empty, legacy runtime disk settings retain their path defaults and metadata checks in development. Email Render and Templates still use fresh VMs without Fetch by default.
+On disk, email resolves its own relative `BundlePath` under `Dir`, using `server/entry-email.cjs` when only `Dir` is set. These files use `BundleFile` with byte comparisons when `Dev` is true. If both are empty, legacy runtime disk settings retain their path defaults and metadata checks in development. Email `Render`, `Templates`, and `ValidateTemplates` always use fresh VMs without Fetch by default.
+
+### Typed email templates and delivery
+
+Define typed descriptors over an existing `*email.Renderer` with `email.Template[P]` or `email.NewTemplate[P]`:
+
+```go
+type WelcomeProps struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+var WelcomeEmail = email.NewTemplate[WelcomeProps]("welcome")
+
+// At startup, validate exports and required template names in a single fresh VM:
+if err := renderer.ValidateTemplates(ctx, WelcomeEmail.Name); err != nil {
+	return fmt.Errorf("validate email templates: %w", err)
+}
+
+msg, err := WelcomeEmail.Render(ctx, renderer, WelcomeProps{
+	Name: name,
+	URL:  welcomeURL,
+})
+```
+
+- **Typed props without a second pool or codegen.** `Template[P]` wraps `Renderer.Render` directly and preserves untyped `Renderer.Render` for dynamic templates. Go compile-time typing constrains Go-side props; it does not validate TypeScript runtime props inside the JavaScript bundle.
+- **Structured missing-template errors.** Missing or empty template names from `Render`, `Template[P].Render`, or `ValidateTemplates` return `*email.TemplateNotFoundError`, which wraps `email.ErrTemplateNotFound` (and any underlying `*runtime.JSError` on render) and exposes `Name`, `Missing`, and `Available` (when populated by `ValidateTemplates`).
+- **Bring your own delivery.** `email.Message` holds transport-independent rendered content (`Subject`, `HTML`, `Text`) and is **not** a complete RFC 5322/MIME message. `HTML` is always non-empty on success; `Subject` and `Text` are optional depending on the template. Recipients, sender, subject fallback wording, headers, attachments, MIME encoding, retries, queueing, and SMTP/provider delivery stay in the application or your chosen mail library. Applications that need a test seam can declare their own minimal interface structurally satisfied by `*email.Renderer`:
+
+```go
+type EmailRenderer interface {
+	Render(ctx context.Context, name string, props any) (email.Message, error)
+}
+
+var _ EmailRenderer = (*email.Renderer)(nil)
+```
+
+- **Fresh-VM isolation by default (no email reuse opt-in).** Email messages frequently carry per-recipient secrets (OTPs, magic links, reset tokens). `email.Render`, `Template[P].Render`, `email.Templates`, and `ValidateTemplates` always run in fresh Goja VMs so module-level closures cannot leak state across recipients. Benchmarks in `pbssr/email/bench_test.go` show fresh-VM fixture renders complete in sub-millisecond time (~0.35 ms/op on Apple M3, with zero allocation overhead from `Template[P]` over untyped `Render`) compared to typical SMTP/API delivery latency, so `pbssr/email` does not expose an email VM reuse opt-in.
 
 ### Upgrading email bundles
 

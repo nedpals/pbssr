@@ -36,15 +36,98 @@ var (
 	ErrBundleNotFound = runtime.ErrBundleNotFound
 	// ErrBusy indicates that all configured email render slots are in use.
 	ErrBusy = runtime.ErrBusy
-	// ErrClosed is returned when Render, Templates, Validate, or Warmup is called on a closed Renderer.
+	// ErrClosed is returned when Render, Templates, Validate, ValidateTemplates, or Warmup is called on a closed Renderer.
 	ErrClosed = runtime.ErrClosed
 )
 
-// Message represents the rendered output of an email template.
+// TemplateNotFoundError reports one or more empty or unregistered email template names.
+// It wraps ErrTemplateNotFound for errors.Is checks and preserves any underlying cause in Err.
+type TemplateNotFoundError struct {
+	// Name is the requested template name for single-template lookups, or the first
+	// missing template name when multiple required templates are absent.
+	Name string
+	// Missing lists the missing or empty template names in first-seen deduplicated order.
+	Missing []string
+	// Available lists the registered template names reported by the bundle when known
+	// (populated by ValidateTemplates).
+	Available []string
+	// Err holds the underlying runtime or JavaScript error when one caused the lookup failure.
+	Err error
+}
+
+func (e *TemplateNotFoundError) Error() string {
+	missing := e.Missing
+	if len(missing) == 0 && e.Name != "" {
+		missing = []string{e.Name}
+	}
+	var b strings.Builder
+	b.WriteString(ErrTemplateNotFound.Error())
+	switch len(missing) {
+	case 0:
+		if e.Err != nil {
+			fmt.Fprintf(&b, ": %v", e.Err)
+		}
+		return b.String()
+	case 1:
+		if strings.TrimSpace(missing[0]) == "" {
+			b.WriteString(": empty template name")
+		} else {
+			fmt.Fprintf(&b, ": %q", missing[0])
+		}
+	default:
+		b.WriteString(": ")
+		for i, name := range missing {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "%q", name)
+		}
+	}
+	if len(e.Available) > 0 {
+		fmt.Fprintf(&b, " (available: %s)", strings.Join(e.Available, ", "))
+	}
+	if e.Err != nil {
+		fmt.Fprintf(&b, ": %v", e.Err)
+	}
+	return b.String()
+}
+
+func (e *TemplateNotFoundError) Unwrap() []error {
+	if e.Err != nil {
+		return []error{ErrTemplateNotFound, e.Err}
+	}
+	return []error{ErrTemplateNotFound}
+}
+
+// Message represents transport-independent rendered email content (HTML, Text, and optional Subject).
+// It is not a complete RFC 5322/MIME message: recipients, sender, subject fallback wording,
+// headers, attachments, MIME encoding, and delivery remain the caller's responsibility.
+// HTML is always non-empty on a successful render; Subject and Text may be empty depending on the template.
 type Message struct {
 	HTML    string `json:"html"`
 	Text    string `json:"text"`
 	Subject string `json:"subject,omitempty"`
+}
+
+// Template is a typed descriptor for a named email template rendered through an email.Renderer.
+// Go compile-time typing constrains the props passed from Go; it does not validate TypeScript
+// runtime props inside the JavaScript bundle.
+type Template[P any] struct {
+	Name string
+}
+
+// NewTemplate returns a typed descriptor for the named email template.
+func NewTemplate[P any](name string) Template[P] {
+	return Template[P]{Name: name}
+}
+
+// Render renders the template using r with typed props in a fresh VM.
+// Subject fallback wording and message delivery remain the caller's responsibility.
+func (t Template[P]) Render(ctx context.Context, r *Renderer, props P) (Message, error) {
+	if r == nil {
+		return Message{}, errors.New("pbssr/email: nil renderer")
+	}
+	return r.Render(ctx, t.Name, props)
 }
 
 // TemplateInfo describes a registered email template in the bundle.
@@ -142,16 +225,24 @@ func checkEmailEntry(obj *goja.Object, method string) error {
 	return err
 }
 
-// Render renders the named email template with the provided props.
+// Render renders the named email template with the provided props in a fresh VM.
+// Empty or unknown template names return a *TemplateNotFoundError wrapping ErrTemplateNotFound.
 func (r *Renderer) Render(ctx context.Context, name string, props any) (Message, error) {
-	if name == "" {
-		return Message{}, fmt.Errorf("%w: empty template name", ErrTemplateNotFound)
+	if strings.TrimSpace(name) == "" {
+		return Message{}, &TemplateNotFoundError{
+			Name:    name,
+			Missing: []string{name},
+		}
 	}
 	msg, err := runtime.CallWithOptions[Message](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "render", name, props)
 	if err != nil {
 		var jsErr *runtime.JSError
 		if errors.As(err, &jsErr) && jsErr.Code == "PBSSR_EMAIL_TEMPLATE_NOT_FOUND" {
-			return Message{}, fmt.Errorf("%w: %w", ErrTemplateNotFound, err)
+			return Message{}, &TemplateNotFoundError{
+				Name:    name,
+				Missing: []string{name},
+				Err:     err,
+			}
 		}
 		return Message{}, err
 	}
@@ -161,7 +252,7 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 	return msg, nil
 }
 
-// Templates lists the templates exposed by the email bundle.
+// Templates lists the templates exposed by the email bundle in a fresh VM.
 func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
 	return runtime.CallWithOptions[[]TemplateInfo](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "list")
 }
@@ -170,6 +261,57 @@ func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
 // templates, rendering a message or warming the pool.
 func (r *Renderer) Validate(ctx context.Context) error {
 	return r.rt.Validate(ctx)
+}
+
+// ValidateTemplates validates the email bundle in a fresh VM and verifies that every
+// required template name is registered by the bundle's list export, without rendering
+// any templates or consuming pooled VMs.
+// When no required names are given, it behaves like Validate and checks both render
+// and list exports without invoking list.
+// Missing or empty required names return a *TemplateNotFoundError wrapping ErrTemplateNotFound.
+func (r *Renderer) ValidateTemplates(ctx context.Context, required ...string) error {
+	if len(required) == 0 {
+		return r.Validate(ctx)
+	}
+	templates, err := r.Templates(ctx)
+	if err != nil {
+		return err
+	}
+	availableSet := make(map[string]struct{}, len(templates))
+	available := make([]string, 0, len(templates))
+	for _, tpl := range templates {
+		if strings.TrimSpace(tpl.Name) == "" {
+			continue
+		}
+		if _, dup := availableSet[tpl.Name]; dup {
+			continue
+		}
+		availableSet[tpl.Name] = struct{}{}
+		available = append(available, tpl.Name)
+	}
+	seenRequired := make(map[string]struct{}, len(required))
+	var missing []string
+	for _, name := range required {
+		if _, dup := seenRequired[name]; dup {
+			continue
+		}
+		seenRequired[name] = struct{}{}
+		if strings.TrimSpace(name) == "" {
+			missing = append(missing, name)
+			continue
+		}
+		if _, ok := availableSet[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return &TemplateNotFoundError{
+			Name:      missing[0],
+			Missing:   missing,
+			Available: available,
+		}
+	}
+	return nil
 }
 
 // Warmup pre-initializes up to min(n, poolSize) VMs in the underlying runtime.

@@ -5,9 +5,12 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -577,5 +580,341 @@ func TestEmailImplicitPublicationShapes(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTemplateTypedRender(t *testing.T) {
+	// Verify structural compatibility with an application-owned renderer interface.
+	type consumerRenderer interface {
+		Render(ctx context.Context, name string, props any) (email.Message, error)
+	}
+	var _ consumerRenderer = (*email.Renderer)(nil)
+
+	type welcomeProps struct {
+		Name string `json:"name"`
+	}
+	type otpProps struct {
+		Code string `json:"code"`
+	}
+
+	welcome := email.Template[welcomeProps]{Name: "welcome"}
+	otp := email.NewTemplate[otpProps]("async-otp")
+	welcomeMap := email.NewTemplate[map[string]any]("welcome")
+	emptyHTML := email.NewTemplate[struct{}]("empty-html")
+	unknown := email.NewTemplate[welcomeProps]("does-not-exist")
+	emptyName := email.Template[welcomeProps]{}
+	blankName := email.NewTemplate[welcomeProps]("   ")
+
+	r := email.New(email.Config{
+		BundleBytes: []byte(sampleEmailBundle),
+	})
+	defer r.Close()
+	ctx := t.Context()
+
+	// Typed struct props returning Subject, HTML, and Text together.
+	msg, err := welcome.Render(ctx, r, welcomeProps{Name: "Grace"})
+	if err != nil {
+		t.Fatalf("welcome.Render: %v", err)
+	}
+	if msg.Subject != "Welcome Grace" || msg.HTML != "<h1>Hello Grace</h1>" || msg.Text != "Hello Grace" {
+		t.Fatalf("unexpected welcome message: %+v", msg)
+	}
+
+	// Async typed template with omitted Subject (caller owns subject fallback).
+	msg, err = otp.Render(ctx, r, otpProps{Code: "987654"})
+	if err != nil {
+		t.Fatalf("otp.Render: %v", err)
+	}
+	if msg.Subject != "" || msg.HTML != "<p>Code: 987654</p>" || msg.Text != "Code: 987654" {
+		t.Fatalf("unexpected otp message: %+v", msg)
+	}
+
+	// Map props through Template[map[string]any].
+	msg, err = welcomeMap.Render(ctx, r, map[string]any{"name": "Linus"})
+	if err != nil {
+		t.Fatalf("welcomeMap.Render: %v", err)
+	}
+	if msg.Subject != "Welcome Linus" || msg.HTML != "<h1>Hello Linus</h1>" || msg.Text != "Hello Linus" {
+		t.Fatalf("unexpected map message: %+v", msg)
+	}
+
+	// Nil renderer fails cleanly without panicking.
+	if _, err := welcome.Render(ctx, nil, welcomeProps{Name: "Nil"}); err == nil {
+		t.Fatal("expected error for nil renderer")
+	}
+
+	// Empty and whitespace template names fail before JS with structured TemplateNotFoundError.
+	for _, tc := range []struct {
+		label string
+		tpl   email.Template[welcomeProps]
+		want  string
+	}{
+		{"empty", emptyName, ""},
+		{"blank", blankName, "   "},
+	} {
+		_, err := tc.tpl.Render(ctx, r, welcomeProps{Name: "Ada"})
+		var notFound *email.TemplateNotFoundError
+		if !errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &notFound) {
+			t.Fatalf("%s name: got %v, want *TemplateNotFoundError wrapping ErrTemplateNotFound", tc.label, err)
+		}
+		if notFound.Name != tc.want || !slices.Equal(notFound.Missing, []string{tc.want}) || notFound.Err != nil {
+			t.Fatalf("%s name: unexpected fields %+v", tc.label, notFound)
+		}
+		if !strings.Contains(err.Error(), "empty template name") {
+			t.Fatalf("%s name: unexpected message %q", tc.label, err.Error())
+		}
+	}
+
+	// Unknown template name wraps both ErrTemplateNotFound and *runtime.JSError in *TemplateNotFoundError.
+	_, err = unknown.Render(ctx, r, welcomeProps{Name: "Ada"})
+	var notFound *email.TemplateNotFoundError
+	var jsErr *runtime.JSError
+	if !errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &notFound) || !errors.As(err, &jsErr) {
+		t.Fatalf("unknown template: got %v, want *TemplateNotFoundError wrapping ErrTemplateNotFound and *runtime.JSError", err)
+	}
+	if notFound.Name != "does-not-exist" || !slices.Equal(notFound.Missing, []string{"does-not-exist"}) || jsErr.Code != "PBSSR_EMAIL_TEMPLATE_NOT_FOUND" {
+		t.Fatalf("unknown template: unexpected structured fields notFound=%+v jsErr=%+v", notFound, jsErr)
+	}
+
+	// Invalid render result (empty HTML) returns ErrInvalidResult, not ErrTemplateNotFound.
+	_, err = emptyHTML.Render(ctx, r, struct{}{})
+	if !errors.Is(err, email.ErrInvalidResult) || errors.Is(err, email.ErrTemplateNotFound) {
+		t.Fatalf("empty-html: got %v, want ErrInvalidResult", err)
+	}
+}
+
+func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
+	bundle := `
+	let previous = "initial";
+	globalThis.__PB_EMAIL__ = {
+	  render(name, props) {
+	    const seen = previous;
+	    previous = props.secret;
+	    return { html: "<p>" + seen + "</p>", text: seen, subject: "For " + props.user };
+	  },
+	  list() { return [{ name: "secret" }]; }
+	};`
+	type secretProps struct {
+		User   string `json:"user"`
+		Secret string `json:"secret"`
+	}
+	secretTpl := email.NewTemplate[secretProps]("secret")
+
+	r := email.New(email.Config{
+		BundleBytes: []byte(bundle),
+		Runtime: runtime.Config{
+			MaxConcurrent:  4,
+			PoolSize:       2,
+			AcquireTimeout: 5 * time.Second,
+		},
+	})
+	defer r.Close()
+	ctx := t.Context()
+
+	if err := r.Warmup(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	// Poison the idle VM via the raw runtime.
+	if _, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "secret", secretProps{User: "pool", Secret: "poisoned"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Consecutive typed renders must each see fresh VM state.
+	for _, user := range []string{"alice", "bob", "carol"} {
+		msg, err := secretTpl.Render(ctx, r, secretProps{User: user, Secret: user + "-token"})
+		if err != nil {
+			t.Fatalf("consecutive %s: %v", user, err)
+		}
+		if msg.HTML != "<p>initial</p>" || msg.Text != "initial" || msg.Subject != "For "+user {
+			t.Fatalf("consecutive %s leaked state: %+v", user, msg)
+		}
+	}
+
+	// Concurrent typed renders must remain isolated under -race.
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for g := range 8 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for iter := range 4 {
+				user := fmt.Sprintf("u%d-%d", worker, iter)
+				msg, err := secretTpl.Render(ctx, r, secretProps{User: user, Secret: "secret-" + user})
+				if err != nil {
+					errs <- fmt.Errorf("%s: %w", user, err)
+					return
+				}
+				if msg.HTML != "<p>initial</p>" || msg.Text != "initial" || msg.Subject != "For "+user {
+					errs <- fmt.Errorf("%s: leaked state %+v", user, msg)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	// Idle pooled VM was neither consumed nor cleared by typed fresh renders.
+	msg, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "secret", secretProps{User: "check", Secret: "after"})
+	if err != nil || msg.Text != "poisoned" {
+		t.Fatalf("expected untouched poisoned pool VM, got %+v, %v", msg, err)
+	}
+}
+
+func TestValidateTemplates(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("no required names validates exports without calling list or render", func(t *testing.T) {
+		bundle := `globalThis.__PB_EMAIL__ = {
+			render() { throw new Error("unexpected render"); },
+			list() { throw new Error("unexpected list"); }
+		};`
+		r := email.New(email.Config{BundleBytes: []byte(bundle)})
+		defer r.Close()
+
+		if err := r.ValidateTemplates(ctx); err != nil {
+			t.Fatalf("ValidateTemplates(): %v", err)
+		}
+		if st := r.Stats(); st.VMCreations != 1 || st.IdleVMs != 0 || st.TotalRenders != 0 {
+			t.Fatalf("unexpected stats: %+v", st)
+		}
+	})
+
+	t.Run("validates required names in fresh VM without invoking render", func(t *testing.T) {
+		bundle := `globalThis.__PB_EMAIL__ = {
+			render() { throw new Error("unexpected render"); },
+			list() {
+				return [
+					{ name: "welcome" },
+					{ name: "issue" },
+					{ name: "welcome" },
+					{ name: "" },
+					{ name: "   " }
+				];
+			}
+		};`
+		r := email.New(email.Config{BundleBytes: []byte(bundle)})
+		defer r.Close()
+
+		if err := r.ValidateTemplates(ctx, "welcome", "issue", "welcome"); err != nil {
+			t.Fatalf("ValidateTemplates(welcome, issue): %v", err)
+		}
+		if st := r.Stats(); st.VMCreations != 1 || st.IdleVMs != 0 {
+			t.Fatalf("expected single fresh VM without pooling, got %+v", st)
+		}
+
+		// Missing, duplicate, empty, and blank required names return structured *TemplateNotFoundError.
+		err := r.ValidateTemplates(ctx, "welcome", "", "submission", "submission", "  ", "digest")
+		var notFound *email.TemplateNotFoundError
+		if !errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &notFound) {
+			t.Fatalf("got %v, want *TemplateNotFoundError wrapping ErrTemplateNotFound", err)
+		}
+		wantMissing := []string{"", "submission", "  ", "digest"}
+		wantAvailable := []string{"welcome", "issue"}
+		if notFound.Name != "" || !slices.Equal(notFound.Missing, wantMissing) || !slices.Equal(notFound.Available, wantAvailable) {
+			t.Fatalf("unexpected TemplateNotFoundError: %+v", notFound)
+		}
+		if msg := err.Error(); !strings.Contains(msg, `"submission"`) || !strings.Contains(msg, `(available: welcome, issue)`) {
+			t.Fatalf("unexpected error string: %q", msg)
+		}
+
+		// Empty name is still rejected even though the bundle's list() emitted {name: ""}.
+		err = r.ValidateTemplates(ctx, "")
+		notFound = nil
+		if !errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &notFound) {
+			t.Fatalf("empty required name: got %v", err)
+		}
+		if notFound.Name != "" || !slices.Equal(notFound.Missing, []string{""}) || !strings.EqualFold(notFound.Available[0], "welcome") {
+			t.Fatalf("empty required name fields: %+v", notFound)
+		}
+		if !strings.Contains(err.Error(), "empty template name") {
+			t.Fatalf("empty required name message: %q", err.Error())
+		}
+	})
+
+	t.Run("fresh VM isolation against poisoned pooled VM", func(t *testing.T) {
+		bundle := `
+		let listed = ["welcome", "otp"];
+		globalThis.__PB_EMAIL__ = {
+			render(name) {
+				listed = ["poisoned"];
+				return { html: "<p>ok</p>", text: "ok" };
+			},
+			list() {
+				const out = listed.map(name => ({ name }));
+				listed = ["mutated"];
+				return out;
+			}
+		};`
+		r := email.New(email.Config{BundleBytes: []byte(bundle), Runtime: runtime.Config{PoolSize: 1}})
+		defer r.Close()
+
+		if err := r.Warmup(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runtime.Call[email.Message](r.Runtime(), ctx, "render", "welcome", nil); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := r.ValidateTemplates(ctx, "welcome", "otp"); err != nil {
+				t.Fatalf("ValidateTemplates saw poisoned/mutated state: %v", err)
+			}
+		}
+		// Idle pool still holds the poisoned VM, proving ValidateTemplates bypassed it.
+		list, err := runtime.Call[[]email.TemplateInfo](r.Runtime(), ctx, "list")
+		if err != nil || len(list) != 1 || list[0].Name != "poisoned" {
+			t.Fatalf("expected poisoned pool VM untouched, got %+v, %v", list, err)
+		}
+	})
+
+	t.Run("rejects broken exports, missing bundle, and closed renderer", func(t *testing.T) {
+		noRender := email.New(email.Config{BundleBytes: []byte(`globalThis.__PB_EMAIL__ = { list() { return [{name: "welcome"}]; } };`)})
+		defer noRender.Close()
+		if err := noRender.ValidateTemplates(ctx, "welcome"); err == nil || !strings.Contains(err.Error(), "render") || noRender.Runtime().Revision() != 0 {
+			t.Fatalf("missing render export: got %v rev=%d", err, noRender.Runtime().Revision())
+		}
+
+		noList := email.New(email.Config{BundleBytes: []byte(`globalThis.__PB_EMAIL__ = { render() { return { html: "<p>ok</p>" }; } };`)})
+		defer noList.Close()
+		if err := noList.ValidateTemplates(ctx, "welcome"); err == nil || !strings.Contains(err.Error(), "list") || noList.Runtime().Revision() != 0 {
+			t.Fatalf("missing list export: got %v rev=%d", err, noList.Runtime().Revision())
+		}
+
+		missing := email.New(email.Config{Dir: t.TempDir()})
+		defer missing.Close()
+		if err := missing.ValidateTemplates(ctx, "welcome"); !errors.Is(err, email.ErrBundleNotFound) {
+			t.Fatalf("missing bundle: got %v, want ErrBundleNotFound", err)
+		}
+
+		closed := email.New(email.Config{BundleBytes: []byte(sampleEmailBundle)})
+		if err := closed.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := closed.ValidateTemplates(ctx); !errors.Is(err, email.ErrClosed) {
+			t.Fatalf("closed ValidateTemplates(): got %v, want ErrClosed", err)
+		}
+		if err := closed.ValidateTemplates(ctx, "welcome"); !errors.Is(err, email.ErrClosed) {
+			t.Fatalf("closed ValidateTemplates(welcome): got %v, want ErrClosed", err)
+		}
+		if err := closed.ValidateTemplates(ctx, ""); !errors.Is(err, email.ErrClosed) {
+			t.Fatalf("closed ValidateTemplates(''): got %v, want ErrClosed", err)
+		}
+	})
+}
+
+func TestTemplateNotFoundErrorFormatting(t *testing.T) {
+	if got := (&email.TemplateNotFoundError{}).Error(); got != email.ErrTemplateNotFound.Error() {
+		t.Fatalf("zero error = %q", got)
+	}
+	if got := (&email.TemplateNotFoundError{Name: "welcome"}).Error(); !strings.Contains(got, `"welcome"`) {
+		t.Fatalf("name-only error = %q", got)
+	}
+	cause := errors.New("boom")
+	e := &email.TemplateNotFoundError{Err: cause}
+	if !errors.Is(e, email.ErrTemplateNotFound) || !errors.Is(e, cause) || !strings.Contains(e.Error(), "boom") {
+		t.Fatalf("cause-only error = %q", e.Error())
 	}
 }
