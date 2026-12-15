@@ -2,6 +2,8 @@ package ssrfixtures_test
 
 import (
 	"bytes"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -112,7 +114,6 @@ func items1000SiteFS(tb testing.TB) fstest.MapFS {
   "kind": "ssr",
   "clientDir": "client",
   "entry": "server/entry-server.cjs",
-  "globalName": "__PB_SSR__",
   "global": "__PB_SSR__",
   "template": "client/index.html"
 }`)},
@@ -131,11 +132,15 @@ func newItems1000Site(tb testing.TB, handler http.Handler, cache *pbssr.CacheCon
 		Cache:    cache,
 		Warmup:   1,
 		Renderer: pbssr.Config{
-			AllowFetch:     allowFixtureRoutes(items1000Route),
-			RenderTimeout:  10 * time.Second,
-			PoolSize:       4,
-			MaxConcurrent:  4,
-			AcquireTimeout: 5 * time.Second,
+			Runtime: runtime.Config{
+				RenderTimeout:  10 * time.Second,
+				PoolSize:       4,
+				MaxConcurrent:  4,
+				AcquireTimeout: 5 * time.Second,
+			},
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes(items1000Route),
+			},
 		},
 		Options: options,
 	})

@@ -480,7 +480,7 @@ describe('DocumentHeadAssets and DocumentBodyAssets', () => {
     expect(parsed.body.querySelectorAll('link')).toHaveLength(0);
   });
 
-  it('handles empty, null, undefined, and legacy hand-crafted TemplateAssets cleanly', () => {
+  it('handles empty, null, undefined, and hand-crafted TemplateAssets cleanly', () => {
     expect(renderToString(createElement(DocumentHeadAssets, { assets: undefined }))).toBe('');
     expect(renderToString(createElement(DocumentHeadAssets, { assets: null }))).toBe('');
     expect(renderToString(createElement(DocumentBodyAssets, { assets: undefined }))).toBe('');
@@ -491,6 +491,14 @@ describe('DocumentHeadAssets and DocumentBodyAssets', () => {
       modulePreloads: ['/chunk.js'],
       inlineScripts: [{ type: 'module', content: 'console.log("init")' }],
       scripts: ['/entry.js', '/entry.js'],
+      headAssets: [
+        { rel: 'stylesheet', href: '/a.css' },
+        { rel: 'modulepreload', href: '/chunk.js' },
+      ],
+      bodyAssets: [
+        { type: 'module', content: 'console.log("init")' },
+        { src: '/entry.js', type: 'module' },
+      ],
     };
     const headHtml = renderToString(createElement(DocumentHeadAssets, { assets: manualAssets }));
     expect(headHtml.match(/\/a\.css/g)).toHaveLength(1);

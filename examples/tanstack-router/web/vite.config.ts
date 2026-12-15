@@ -8,7 +8,7 @@ const fromReadableStream = createRequire(require.resolve('readable-stream'));
 
 export default defineConfig({
   // Goja needs readable-stream's async generators lowered by the bundler.
-  plugins: [react(), pbssr({ target: 'es2017' })],
+  plugins: [react(), pbssr({ ssr: { target: 'es2017' } })],
   resolve: {
     alias: [
       { find: /^node:stream$/, replacement: 'readable-stream' },

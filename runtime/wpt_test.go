@@ -137,7 +137,7 @@ func TestWebPlatform(t *testing.T) {
 		t.Run(suite.name, func(t *testing.T) {
 			bundle := strings.Join([]string{harness, wptStart, suite.source, wptFinish}, "\n")
 			r := newTestRuntime(t, bundle, func(cfg *runtime.Config) {
-				cfg.BundleName = suite.name + ".js"
+				cfg.Bundle = runtime.BundleBytes(suite.name+".js", []byte(bundle))
 				// The 896-row URL matrix can exceed the 3s default under -race
 				// scheduling contention; preserve the test's exact suite budget.
 				cfg.RenderTimeout = -1

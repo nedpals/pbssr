@@ -37,16 +37,13 @@ type Mailer struct {
 func NewMailer(app core.App, cfg MailerConfig) *Mailer {
 	ecfg := cfg.Email
 
-	if cfg.PublicFS != nil && ecfg.FS == nil && len(ecfg.BundleBytes) == 0 {
+	if cfg.PublicFS != nil && ecfg.FS == nil && len(ecfg.BundleBytes) == 0 && ecfg.Runtime.Bundle.IsZero() {
 		ecfg.FS = cfg.PublicFS
 	} else if ecfg.Dir == "" &&
 		ecfg.FS == nil &&
 		ecfg.BundlePath == "" &&
 		len(ecfg.BundleBytes) == 0 &&
-		len(ecfg.Runtime.BundleBytes) == 0 &&
-		ecfg.Runtime.BundlePath == "" &&
-		ecfg.Runtime.BundleFS == nil &&
-		ecfg.Runtime.BuildDir == "" {
+		ecfg.Runtime.Bundle.IsZero() {
 		if cfg.PublicDir != "" {
 			ecfg.Dir = cfg.PublicDir
 		} else {

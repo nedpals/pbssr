@@ -11,28 +11,22 @@ import (
 )
 
 func TestBuildManifestContract(t *testing.T) {
-	valid := `{"version":1,"entry":"server/app.cjs","globalName":"app","template":"index.html"}`
+	valid := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"index.html"}`
 	manifest, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(valid)}})
-	if err != nil || manifest.Entry != "server/app.cjs" || manifest.GlobalName != "app" || manifest.Template != "index.html" || manifest.ClientDir != "" {
+	if err != nil || manifest.Entry != "server/app.cjs" || manifest.Global != "app" || manifest.Template != "index.html" || manifest.ClientDir != "" {
 		t.Fatalf("%+v %v", manifest, err)
 	}
 
-	split := `{"version":1,"entry":"server/app.cjs","globalName":"app","template":"client/index.html","clientDir":"client"}`
+	split := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`
 	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(split)}})
-	if err != nil || manifest.Entry != "server/app.cjs" || manifest.GlobalName != "app" || manifest.Template != "client/index.html" || manifest.ClientDir != "client" {
-		t.Fatalf("%+v %v", manifest, err)
-	}
-
-	dotClient := `{"version":1,"entry":"server/app.cjs","globalName":"app","template":"index.html","clientDir":"."}`
-	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(dotClient)}})
-	if err != nil || manifest.ClientDir != "." {
+	if err != nil || manifest.Entry != "server/app.cjs" || manifest.Global != "app" || manifest.Template != "client/index.html" || manifest.ClientDir != "client" {
 		t.Fatalf("%+v %v", manifest, err)
 	}
 
 	v2SSR := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"__APP__","template":"client/index.html","clientDir":"client","requires":["web.fetch","web.streams.readable"]}`
 	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(v2SSR)}})
 	if err != nil || manifest.Version != 2 || manifest.Kind != ManifestKindSSR || manifest.EffectiveKind() != ManifestKindSSR ||
-		manifest.Global != "__APP__" || manifest.GlobalName != "__APP__" || manifest.EffectiveGlobal() != "__APP__" ||
+		manifest.Global != "__APP__" || manifest.EffectiveGlobal() != "__APP__" ||
 		!reflect.DeepEqual(manifest.Requires, []string{"web.fetch", "web.streams.readable"}) {
 		t.Fatalf("v2 ssr: %+v %v", manifest, err)
 	}
@@ -40,7 +34,7 @@ func TestBuildManifestContract(t *testing.T) {
 	v2Email := `{"version":2,"kind":"email","entry":"server/entry-email.cjs","global":"__PB_EMAIL__","requires":["web.url","web.encoding"]}`
 	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(v2Email)}})
 	if err != nil || manifest.Version != 2 || manifest.Kind != ManifestKindEmail || manifest.EffectiveKind() != ManifestKindEmail ||
-		manifest.GlobalName != "__PB_EMAIL__" || manifest.Template != "" ||
+		manifest.Global != "__PB_EMAIL__" || manifest.Template != "" ||
 		!reflect.DeepEqual(manifest.Requires, []string{"web.url", "web.encoding"}) {
 		t.Fatalf("v2 email: %+v %v", manifest, err)
 	}
@@ -48,7 +42,7 @@ func TestBuildManifestContract(t *testing.T) {
 	v2Library := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","global":"__PB_LIB__","requires":["web.url","web.encoding"]}`
 	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(v2Library)}})
 	if err != nil || manifest.Version != 2 || manifest.Kind != ManifestKindLibrary || manifest.EffectiveKind() != ManifestKindLibrary ||
-		manifest.GlobalName != "__PB_LIB__" || manifest.EffectiveGlobal() != "__PB_LIB__" ||
+		manifest.Global != "__PB_LIB__" || manifest.EffectiveGlobal() != "__PB_LIB__" ||
 		manifest.Template != "" || manifest.ClientDir != "" ||
 		!reflect.DeepEqual(manifest.Requires, []string{"web.url", "web.encoding"}) {
 		t.Fatalf("v2 library: %+v %v", manifest, err)
@@ -64,31 +58,27 @@ func TestBuildManifestContract(t *testing.T) {
 		t.Fatalf("NewSite with library manifest: got %v, want kind \"library\" error", err)
 	}
 
-	matchingGlobals := `{"version":2,"kind":"ssr","entry":"server/app.cjs","globalName":"__APP__","global":"__APP__","template":"index.html"}`
-	manifest, err = LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(matchingGlobals)}})
-	if err != nil || manifest.GlobalName != "__APP__" || manifest.Global != "__APP__" {
-		t.Fatalf("matching globals: %+v %v", manifest, err)
-	}
-
 	for _, invalid := range []string{
 		`{}`,
 		`{"version":3}`,
+		`{"version":1,"entry":"server/app.cjs","template":"index.html","globalName":"app"}`,
 		`{"version":0,"entry":"server/app.cjs","template":"index.html","globalName":"app"}`,
-		`{"version":2,"kind":"worker","entry":"server/app.cjs","template":"index.html","globalName":"app"}`,
-		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","globalName":"__A__","global":"__B__"}`,
+		`{"version":2,"kind":"worker","entry":"server/app.cjs","template":"index.html","global":"app"}`,
+		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","globalName":"app"}`,
+		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"app","clientDir":"."}`,
 		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"__A__","requires":[""]}`,
 		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"__A__","requires":["web"]}`,
 		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"__A__","requires":["WEB.fetch"]}`,
 		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"__A__","requires":["web..fetch"]}`,
 		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"__A__","requires":["web/fetch"]}`,
 		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"__A__","requires":[" web.fetch"]}`,
-		`{"version":1,"entry":"../secret.js","template":"index.html","globalName":"app"}`,
-		`{"version":1,"entry":"/absolute.js","template":"index.html","globalName":"app"}`,
-		`{"version":1,"entry":"server/app.cjs","template":"client/index.html","globalName":"app","clientDir":"../client"}`,
-		`{"version":1,"entry":"server/app.cjs","template":"client/index.html","globalName":"app","clientDir":"/client"}`,
-		`{"version":1,"entry":"server/app.cjs","template":"client/index.html","globalName":"app","clientDir":"server/public"}`,
-		`{"version":1,"entry":"server/app.cjs","template":"client/index.html","globalName":"app","clientDir":"SERVER/public"}`,
-		`{"version":1,"entry":"custom/app.cjs","template":"client/index.html","globalName":"app","clientDir":"custom/app.cjs.map"}`,
+		`{"version":2,"kind":"ssr","entry":"../secret.js","template":"index.html","global":"app"}`,
+		`{"version":2,"kind":"ssr","entry":"/absolute.js","template":"index.html","global":"app"}`,
+		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"client/index.html","global":"app","clientDir":"../client"}`,
+		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"client/index.html","global":"app","clientDir":"/client"}`,
+		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"client/index.html","global":"app","clientDir":"server/public"}`,
+		`{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"client/index.html","global":"app","clientDir":"SERVER/public"}`,
+		`{"version":2,"kind":"ssr","entry":"custom/app.cjs","template":"client/index.html","global":"app","clientDir":"custom/app.cjs.map"}`,
 	} {
 		if _, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(invalid)}}); err == nil {
 			t.Fatalf("accepted %s", invalid)
@@ -107,12 +97,10 @@ func TestBuildManifestContract(t *testing.T) {
 		{"bad-json", `{not json`, []string{BuildManifestPath, "decode build manifest"}},
 		{"bad-version", `{"version":3}`, []string{BuildManifestPath, "version 3"}},
 		{"bad-kind", `{"version":2,"kind":"worker","entry":"server/app.cjs","template":"index.html","global":"app"}`, []string{BuildManifestPath, `kind "worker"`}},
-		{"conflicting-global", `{"version":2,"entry":"server/app.cjs","template":"index.html","globalName":"a","global":"b"}`, []string{BuildManifestPath, "conflicting globalName", "global"}},
-		{"bad-capability", `{"version":2,"entry":"server/app.cjs","template":"index.html","global":"app","requires":["bad cap"]}`, []string{BuildManifestPath, "capability ID", "bad cap"}},
-		{"bad-path", `{"version":1,"entry":"../secret.js","template":"index.html","globalName":"app"}`, []string{BuildManifestPath, "../secret.js"}},
-		{"missing-all", `{"version":1}`, []string{BuildManifestPath, "entry", "template", "globalName"}},
-		{"missing-global", `{"version":1,"entry":"server/app.cjs","template":"index.html"}`, []string{BuildManifestPath, "missing globalName"}},
-		{"v2-missing-global", `{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html"}`, []string{BuildManifestPath, "missing globalName"}},
+		{"bad-capability", `{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html","global":"app","requires":["bad cap"]}`, []string{BuildManifestPath, "capability ID", "bad cap"}},
+		{"bad-path", `{"version":2,"kind":"ssr","entry":"../secret.js","template":"index.html","global":"app"}`, []string{BuildManifestPath, "../secret.js"}},
+		{"missing-all", `{"version":2,"kind":"ssr"}`, []string{BuildManifestPath, "entry", "template", "global"}},
+		{"missing-global", `{"version":2,"kind":"ssr","entry":"server/app.cjs","template":"index.html"}`, []string{BuildManifestPath, "missing global"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: &fstest.MapFile{Data: []byte(tc.raw)}})
@@ -129,15 +117,15 @@ func TestBuildManifestContract(t *testing.T) {
 }
 
 func TestBuildManifestPathValidation(t *testing.T) {
-	base := BuildManifest{Version: 1, Entry: "server/app.cjs", Template: "client/index.html", GlobalName: "app", ClientDir: "client"}
+	base := BuildManifest{Version: 2, Kind: ManifestKindSSR, Entry: "server/app.cjs", Template: "client/index.html", Global: "app", ClientDir: "client"}
 	for _, tc := range []struct {
 		name  string
 		edit  func(*BuildManifest)
 		valid bool
 	}{
 		{"split", func(*BuildManifest) {}, true},
-		{"legacy empty", func(m *BuildManifest) { m.ClientDir = "" }, true},
-		{"legacy dot", func(m *BuildManifest) { m.ClientDir = "." }, true},
+		{"omitted clientDir", func(m *BuildManifest) { m.ClientDir = "" }, true},
+		{"dot clientDir", func(m *BuildManifest) { m.ClientDir = "." }, false},
 		{"template outside client", func(m *BuildManifest) { m.Template = "server/template.html" }, true},
 		{"entry sibling prefix", func(m *BuildManifest) { m.Entry = "client-private/app.cjs" }, true},
 		{"manifest sibling prefix", func(m *BuildManifest) { m.ClientDir = "serve" }, true},

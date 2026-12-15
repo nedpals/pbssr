@@ -59,7 +59,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Standalone Go (`net/http` `Site` & `Handler`) | Tested | Rooted static FS access, `Warmup`, `Stream`, `Fallback`, and `SiteConfig.Handler` |
-| PocketBase adapter (`RegisterSite`, `Handler`, `NewRouterHandler`) | Tested | Catch-all route guard, `FreshOnAuth`, collection invalidation, shutdown |
+| PocketBase adapter (`RegisterSite`, `Handler`, `NewRouterHandler`) | Tested | Catch-all route guard, collection invalidation, shutdown |
 | Plain JS SSR | Tested | Zero-bundler `examples/vanilla`, native form actions, live disk reload |
 | React 19 (`renderToString` & `renderToReadableStream` + `mountReact`) | Tested | `<Suspense>` streaming, head hoisting, and bootstrap hydration |
 | Preact SSR | Tested | Bundled HTML rendering, API subrequests, POST actions, cookies, redirects |
@@ -69,7 +69,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Svelte 5 streaming SSR | Unsupported | `svelte/server` 5.61.1 exports only `render`; no streaming server API |
 | Solid 1.x sync SSR | Tested | Server conditions select `solid-js/web` server rendering; `renderToString` and `generateHydrationScript` with a nonce, Vite client/server builds, head and CSS markers, and Chromium hydration through `mountDocument` from `pbssr/client` |
 | Solid async and streaming SSR | Unsupported | Sync only; deferred after the basic fixture; no positive-delay timer scheduler |
-| Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node `devSsr` and native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), `pbssrLibrary` (`kind: "library"`), and immutable generation publication with atomic manifest pointers plus generation-pinned Go readers |
+| Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node dev mode (`dev: { mode: 'node' }`, default) and native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), `pbssrLibrary` (`kind: "library"`), and immutable generation publication with atomic manifest pointers plus generation-pinned Go readers |
 | `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
 | `pbssr-check` CLI | Tested | SSR and `"kind": "library"` manifest validation, bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
@@ -121,9 +121,9 @@ serialization. `pbssr/react` mounts React apps; `pbssr/client` supports
 other frameworks through render/hydrate callbacks. You still own asset references,
 request-scoped stores, routing, and which data is safe to serialize. The Vite plugin
 outputs client assets to `dist/client/` and private server artifacts to `dist/server/`,
-includes dev SSR middleware (`devSsr: true` by default via `configureServer`, with optional
-`devContext(req)` and automatic resolution of root-relative `fetch('/api/...')` + same-origin
-cookies through Vite's `server.proxy`) for executing the server entry during `vite dev`,
+includes dev SSR middleware (`dev: { mode: 'node' }`, default, via `configureServer`, with
+optional `dev.context(req)` and automatic resolution of root-relative `fetch('/api/...')` +
+same-origin cookies through Vite's `server.proxy`) for executing the server entry during `vite dev`,
 though it is not a framework HMR/router adapter. See [Vite dev (Node) vs production (Goja)](DOCS.md#vite-dev-node-vs-production-goja) for runtime differences between `vite dev` and Goja, and run `pbssr-check` on the built bundle. Vite 5-8 are exercised in CI. Target
 ES2020 and bundle dependencies into one IIFE.
 
@@ -190,9 +190,10 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   Already served stale responses cannot be recalled.
 - Cache lookups check the runtime source. Cold starts and reloads can run
   initialization hooks in a validation VM before rendering. A rejected build
-  returns an error even on a would-be hit. The renderer detects changes by
-  modification time or size. Set `FixedBundle` to skip checks after publication.
-  A new revision retires previous entries, misses and refreshes together.
+  returns an error even on a would-be hit. Explicit dev reload compares entry
+  bytes; fixed and byte-backed bundles need only a revision read after
+  publication. A new revision retires previous entries, misses and refreshes
+  together.
 - [Runtime entries](DOCS.md#bundle-byte-limits) over 16 MiB fail to load.
   External maps over 16 MiB lose diagnostic mapping. Custom filesystems
   must support reading through `Open`, even if they implement `ReadFile`.

@@ -10,11 +10,11 @@ import (
 )
 
 func FuzzLoadBuildManifestRawJSON(f *testing.F) {
-	f.Add([]byte(`{"version":1,"entry":"server/entry.cjs","template":"client/index.html","clientDir":"client","globalName":"__PB_SSR__"}`))
+	f.Add([]byte(`{"version":2,"kind":"ssr","entry":"server/entry.cjs","template":"client/index.html","clientDir":"client","global":"__PB_SSR__"}`))
 	f.Add([]byte(`{"version":2,"kind":"library","entry":"server/lib.cjs","global":"__PB_EMAIL__","requires":["web.url","web.fetch"]}`))
-	f.Add([]byte(`{"version":2,"kind":"email","entry":"server/email.cjs","globalName":"__PB_EMAIL__"}`))
-	f.Add([]byte(`{"version":3,"entry":"server/entry.cjs","template":"client/index.html","globalName":"__PB_SSR__"}`))
-	f.Add([]byte(`{"version":1,"entry":"server/./entry.cjs","template":"client/index.html","globalName":"__PB_SSR__"}`))
+	f.Add([]byte(`{"version":2,"kind":"email","entry":"server/email.cjs","global":"__PB_EMAIL__"}`))
+	f.Add([]byte(`{"version":3,"entry":"server/entry.cjs","template":"client/index.html","global":"__PB_SSR__"}`))
+	f.Add([]byte(`{"version":2,"kind":"ssr","entry":"server/./entry.cjs","template":"client/index.html","global":"__PB_SSR__"}`))
 	f.Add([]byte(`{`))
 	f.Add([]byte(`null`))
 	f.Add([]byte(`[]`))
@@ -33,14 +33,14 @@ func FuzzLoadBuildManifestRawJSON(f *testing.F) {
 		if got == nil {
 			t.Fatal("returned nil manifest with nil error")
 		}
-		if got.Version != 1 && got.Version != 2 {
+		if got.Version != 2 {
 			t.Fatalf("accepted unsupported manifest version %d", got.Version)
 		}
 		if !fs.ValidPath(got.Entry) || strings.ContainsAny(got.Entry, "\\\x00") {
 			t.Fatalf("accepted unsafe entry path %q", got.Entry)
 		}
-		if got.GlobalName == "" {
-			t.Fatalf("accepted manifest without effective globalName: %+v", got)
+		if got.Global == "" {
+			t.Fatalf("accepted manifest without global: %+v", got)
 		}
 		switch got.EffectiveKind() {
 		case ManifestKindSSR:

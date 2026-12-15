@@ -103,14 +103,10 @@ function validatePublishManifest(manifestPath: string, data: Record<string, unkn
   const fail = (message: string): never => {
     throw new Error(`pb-ssr: build manifest ${manifestPath}: ${message}`);
   };
-  if (manifest.version !== 1 && manifest.version !== 2) fail(`unsupported version ${JSON.stringify(manifest.version)} (expected 1 or 2)`);
-  const kind = typeof manifest.kind === 'string' && manifest.kind ? manifest.kind : 'ssr';
+  if (manifest.version !== 2) fail(`unsupported version ${JSON.stringify(manifest.version)} (expected 2)`);
+  const kind = manifest.kind;
   if (kind !== 'ssr' && kind !== 'email' && kind !== 'library') fail(`invalid kind ${JSON.stringify(kind)}`);
-  if (manifest.globalName !== undefined && manifest.global !== undefined && manifest.globalName !== manifest.global) {
-    fail('conflicting globalName and global values');
-  }
-  const globalName = manifest.globalName ?? manifest.global;
-  if (typeof globalName !== 'string' || !globalName.trim()) fail('missing required field globalName');
+  if (typeof manifest.global !== 'string' || !manifest.global.trim()) fail('missing required field global');
   const entry = portablePath(manifestPath, 'entry', manifest.entry, true)!;
   const template = portablePath(manifestPath, 'template', manifest.template, kind === 'ssr');
   const clientDir = portablePath(manifestPath, 'clientDir', manifest.clientDir, false);
@@ -192,15 +188,15 @@ function stableBundleContents(generationBundleAbs: string, fileName: string, gen
   return text.includes(marker) ? text.replace(marker, `//# sourceMappingURL=${generationMapFromStable}`) : contents;
 }
 
-interface CompatibilityBackup {
+interface StableBackup {
   target: string;
   backup?: string;
 }
 
-function backupRegularFile(target: string, tag: string): CompatibilityBackup {
+function backupRegularFile(target: string, tag: string): StableBackup {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat) return { target };
-  if (!stat.isFile()) throw new Error(`pb-ssr: expected a regular file at compatibility path ${target}`);
+  if (!stat.isFile()) throw new Error(`pb-ssr: expected a regular file at stable path ${target}`);
   const backup = path.join(path.dirname(target), `.${path.basename(target)}.${tag}.bak`);
   try {
     // Prefer a metadata-only hardlink; fall back to copying on filesystems
@@ -218,7 +214,7 @@ function backupRegularFile(target: string, tag: string): CompatibilityBackup {
  * The immutable revision lives in `<targetDir>/.pbssr-generations/<id>/`.
  * Publication commits by atomically replacing the regular `pbssr-manifest.json`
  * pointer, whose `generation` paths all address files inside that directory.
- * Stable compatibility artifacts are updated atomically after the commit and
+ * Stable artifacts are updated atomically after the commit and
  * backed by metadata-only hardlinks for failure rollback, so the happy path
  * does not read old bundles or source maps.
  */
@@ -265,7 +261,7 @@ export function publishStagedGojaRevision(opts: PublishStagedGojaRevisionOptions
   fs.mkdirSync(generationsRoot, { recursive: true });
   fs.renameSync(opts.stageDir, finalGenDir);
 
-  const backups: CompatibilityBackup[] = [];
+  const backups: StableBackup[] = [];
   let rollbackFailed = false;
   try {
     if (opts.manifest) {

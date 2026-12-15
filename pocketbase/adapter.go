@@ -90,13 +90,6 @@ type HandlerOptions struct {
 	Observer pbssr.DecisionObserver
 }
 
-// FreshOnAuth returns true when the PocketBase request has an authenticated
-// record (re != nil && re.Auth != nil).
-// Deprecated: PocketBase route adapters enforce request privacy automatically.
-func FreshOnAuth(re *core.RequestEvent) bool {
-	return re != nil && re.Auth != nil
-}
-
 // eventFetchOptions carries PocketBase authentication and the host's response
 // headers into buffered rendering. Authentication grants no forwarding rights.
 func eventFetchOptions(re *core.RequestEvent, opts pbssr.FetchOptions) pbssr.FetchOptions {

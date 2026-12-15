@@ -152,7 +152,8 @@ type Config struct {
 	GlobalName string
 	// Dev checks disk entry bytes on use. Runtime.Bundle controls its own reload policy.
 	Dev bool
-	// Runtime.Bundle overrides all legacy sources. GlobalName here wins over Runtime.GlobalName.
+	// Runtime.Bundle overrides email source fields and keeps its own reload policy.
+	// GlobalName here wins over Runtime.GlobalName.
 	// Email-tuned defaults when zero: MaxConcurrent=2, PoolSize=2, MaxIdleTime=1m, MaxRendersPerVM=200, RenderTimeout=3s.
 	Runtime runtime.Config
 }
@@ -163,34 +164,24 @@ type Renderer struct {
 	rt *runtime.Runtime
 }
 
-// Preserve the email adapter's legacy selection order, including overrides
-// within each source kind. Explicit bundles carry their own name and reload mode.
+// Select an explicit Runtime.Bundle, else email Bytes, FS, or disk sources.
+// Explicit bundles carry their own name and reload mode.
 func (cfg Config) bundle() runtime.Bundle {
-	r := cfg.Runtime
-	if !r.Bundle.IsZero() {
-		return r.Bundle
+	if !cfg.Runtime.Bundle.IsZero() {
+		return cfg.Runtime.Bundle
 	}
-	data := cfg.BundleBytes
-	if len(data) == 0 {
-		data = r.BundleBytes
+	if len(cfg.BundleBytes) != 0 {
+		return runtime.BundleBytes(cmp.Or(cfg.BundleName, defaultBundleName), cfg.BundleBytes)
 	}
-	if len(data) != 0 {
-		return runtime.BundleBytes(cmp.Or(cfg.BundleName, r.BundleName, defaultBundleName), data)
-	}
-	files := cfg.FS
-	if files == nil {
-		files = r.BundleFS
-	}
-	if files != nil {
-		name := cmp.Or(cfg.BundlePath, r.BundlePath, defaultBundlePath)
-		return runtime.BundleFS(files, strings.TrimPrefix(filepath.ToSlash(name), "/"))
+	if cfg.FS != nil {
+		name := cmp.Or(cfg.BundlePath, defaultBundlePath)
+		return runtime.BundleFS(cfg.FS, strings.TrimPrefix(filepath.ToSlash(name), "/"))
 	}
 	name := cfg.BundlePath
 	if cfg.Dir != "" && !filepath.IsAbs(name) {
 		name = filepath.Join(cfg.Dir, cmp.Or(name, defaultBundlePath))
 	}
 	if name == "" {
-		// Leave runtime-only legacy paths and BuildDir to the runtime.
 		return runtime.Bundle{}
 	}
 	b := runtime.BundleFile(name)
@@ -204,7 +195,6 @@ func (cfg Config) bundle() runtime.Bundle {
 func New(cfg Config) *Renderer {
 	r := cfg.Runtime
 	r.Bundle = cfg.bundle()
-	r.FixedBundle = !cfg.Dev
 	r.GlobalName = cmp.Or(cfg.GlobalName, r.GlobalName, defaultGlobalName)
 	r.MaxConcurrent = cmp.Or(r.MaxConcurrent, defaultMaxConcurrent)
 	r.PoolSize = cmp.Or(r.PoolSize, defaultPoolSize)
@@ -213,13 +203,9 @@ func New(cfg Config) *Renderer {
 	return &Renderer{rt: runtime.NewWithEntryCheck(r, checkEmailEntry)}
 }
 
-func checkEmailEntry(obj *goja.Object, method string) error {
+func checkEmailEntry(obj *goja.Object, _ string) error {
 	if _, _, err := entry.Resolve(obj, "render"); err != nil {
 		return err
-	}
-	if method == "render" {
-		// Legacy bundles used only for rendering can omit the catalogue.
-		return entry.CheckOptional(obj, "list")
 	}
 	_, _, err := entry.Resolve(obj, "list")
 	return err

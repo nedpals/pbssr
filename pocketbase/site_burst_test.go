@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -102,8 +103,12 @@ func TestPocketBaseRegisterSiteBurstDefaultAcquireTimeout(t *testing.T) {
 		PublicFS: pbBurstSiteFS(),
 		Origin:   "https://example.test",
 		Renderer: pbssr.Config{
-			MaxConcurrent: 2,
-			AllowFetch:    allowFixtureRoutes("GET /api/hold", "GET /api/burst"),
+			Runtime: runtime.Config{
+				MaxConcurrent: 2,
+			},
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes("GET /api/hold", "GET /api/burst"),
+			},
 		},
 		Handler: pbadapter.HandlerOptions{
 			Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
@@ -177,14 +182,20 @@ func TestPocketBaseRegisterSiteExplicitFailFastAndRetryAfter(t *testing.T) {
 	}{
 		{
 			name: "flat negative AcquireTimeout",
-			cfg:  pbssr.Config{MaxConcurrent: 1, AcquireTimeout: -1},
+			cfg: pbssr.Config{
+				Runtime: runtime.Config{
+					MaxConcurrent:  1,
+					AcquireTimeout: -1,
+				},
+			},
 		},
 		{
 			name: "nested Runtime negative AcquireTimeout",
 			cfg: pbssr.Config{
-				MaxConcurrent:  1,
-				AcquireTimeout: 2 * time.Second,
-				Runtime:        runtime.Config{AcquireTimeout: -1},
+				Runtime: runtime.Config{
+					AcquireTimeout: -1,
+					MaxConcurrent:  1,
+				},
 			},
 		},
 	} {
@@ -211,7 +222,7 @@ func TestPocketBaseRegisterSiteExplicitFailFastAndRetryAfter(t *testing.T) {
 				return e.Next()
 			})
 
-			tc.cfg.AllowFetch = allowFixtureRoutes("GET /api/hold")
+			tc.cfg.Fetch.AllowFetch = allowFixtureRoutes("GET /api/hold")
 			var readySite *pbadapter.Site
 			pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 				PublicFS: pbBurstSiteFS(),
@@ -299,10 +310,14 @@ func TestPocketBaseRegisterSiteAcquireTimeoutExpiryAndCancel(t *testing.T) {
 			PublicFS: pbBurstSiteFS(),
 			Origin:   "https://example.test",
 			Renderer: pbssr.Config{
-				MaxConcurrent:  1,
-				AcquireTimeout: 40 * time.Millisecond,
-				RenderTimeout:  5 * time.Second,
-				AllowFetch:     allowFixtureRoutes("GET /api/hold"),
+				Runtime: runtime.Config{
+					MaxConcurrent:  1,
+					AcquireTimeout: 40 * time.Millisecond,
+					RenderTimeout:  5 * time.Second,
+				},
+				Fetch: fetch.Config{
+					AllowFetch: allowFixtureRoutes("GET /api/hold"),
+				},
 			},
 		})
 		mux := buildTestMux(t, app)
@@ -359,10 +374,14 @@ func TestPocketBaseRegisterSiteAcquireTimeoutExpiryAndCancel(t *testing.T) {
 			PublicFS: pbBurstSiteFS(),
 			Origin:   "https://example.test",
 			Renderer: pbssr.Config{
-				MaxConcurrent:  1,
-				AcquireTimeout: 5 * time.Second,
-				RenderTimeout:  10 * time.Second,
-				AllowFetch:     allowFixtureRoutes("GET /api/hold"),
+				Runtime: runtime.Config{
+					MaxConcurrent:  1,
+					AcquireTimeout: 5 * time.Second,
+					RenderTimeout:  10 * time.Second,
+				},
+				Fetch: fetch.Config{
+					AllowFetch: allowFixtureRoutes("GET /api/hold"),
+				},
 			},
 			Handler: pbadapter.HandlerOptions{
 				Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
@@ -431,7 +450,11 @@ func TestPocketBaseHandlerAndSiteErrorStatusAndRetryAfter(t *testing.T) {
 	}
 	defer app.Cleanup()
 
-	renderer := pbssr.New(pbssr.Config{BundleBytes: []byte(pbBurstBundle)})
+	renderer := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(pbBurstBundle)).WithDevReload(),
+		},
+	})
 	defer renderer.Close()
 
 	cases := []struct {
@@ -481,8 +504,16 @@ func TestPocketBaseRegisterSiteEffectiveConfigAcquireTimeout(t *testing.T) {
 		want time.Duration
 	}{
 		{"default 2s", pbssr.Config{}, 2 * time.Second},
-		{"custom positive", pbssr.Config{AcquireTimeout: 300 * time.Millisecond}, 300 * time.Millisecond},
-		{"explicit immediate-fail flat", pbssr.Config{AcquireTimeout: -1}, -1},
+		{"custom positive", pbssr.Config{
+			Runtime: runtime.Config{
+				AcquireTimeout: 300 * time.Millisecond,
+			},
+		}, 300 * time.Millisecond},
+		{"explicit immediate-fail flat", pbssr.Config{
+			Runtime: runtime.Config{
+				AcquireTimeout: -1,
+			},
+		}, -1},
 		{"explicit immediate-fail nested", pbssr.Config{Runtime: runtime.Config{AcquireTimeout: -1}}, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

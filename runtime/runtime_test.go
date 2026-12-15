@@ -20,7 +20,7 @@ import (
 func newTestRuntime(t *testing.T, js string, opts ...func(*runtime.Config)) *runtime.Runtime {
 	t.Helper()
 	cfg := runtime.Config{
-		BundleBytes: []byte(js),
+		Bundle: runtime.BundleBytes("", []byte(js)).WithDevReload(),
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -482,14 +482,15 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 	})
 
 	t.Run("ErrBundleNotFound on disk and BundleFS", func(t *testing.T) {
-		rDisk := runtime.New(runtime.Config{BundlePath: filepath.Join(t.TempDir(), "missing.cjs")})
+		rDisk := runtime.New(runtime.Config{
+			Bundle: runtime.BundleFile(filepath.Join(t.TempDir(), "missing.cjs")).WithDevReload(),
+		})
 		if _, err := rDisk.Call(ctx, "x"); !errors.Is(err, runtime.ErrBundleNotFound) {
 			t.Fatalf("expected ErrBundleNotFound on disk, got %v", err)
 		}
 
 		rFS := runtime.New(runtime.Config{
-			BundleFS:   fstest.MapFS{},
-			BundlePath: "missing.cjs",
+			Bundle: runtime.BundleFS(fstest.MapFS{}, "missing.cjs").WithDevReload(),
 		})
 		if _, err := rFS.Call(ctx, "x"); !errors.Is(err, runtime.ErrBundleNotFound) {
 			t.Fatalf("expected ErrBundleNotFound on BundleFS, got %v", err)
@@ -503,7 +504,9 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		r := runtime.New(runtime.Config{BundlePath: bundlePath})
+		r := runtime.New(runtime.Config{
+			Bundle: runtime.BundleFile(bundlePath).WithDevReload(),
+		})
 		t.Cleanup(func() { _ = r.Close() })
 
 		v1, err := runtime.Call[int](r, ctx, "ver")
@@ -652,28 +655,28 @@ func TestCoreWebAPIsAndNoFetchByDefault(t *testing.T) {
 	}
 
 	var res struct {
-		NoFetch      map[string]string `json:"noFetch"`
-		Decoded      string            `json:"decoded"`
+		NoFetch      map[string]string           `json:"noFetch"`
+		Decoded      string                      `json:"decoded"`
 		IntoRes      struct{ Read, Written int } `json:"intoRes"`
-		URLHref      string            `json:"urlHref"`
-		IntlDate     string            `json:"intlDate"`
-		IntlNum      string            `json:"intlNum"`
-		IntlPlural   string            `json:"intlPlural"`
-		IntlList     string            `json:"intlList"`
-		IntlCol      int               `json:"intlCol"`
-		IntlLoc      string            `json:"intlLoc"`
-		UUIDLen      int               `json:"uuidLen"`
-		RandLen      int               `json:"randLen"`
-		DigestLen    int               `json:"digestLen"`
-		Verified     bool              `json:"verified"`
-		StreamChunks []any             `json:"streamChunks"`
-		BlobText     string            `json:"blobText"`
-		FileName     string            `json:"fileName"`
-		OrigLen      int               `json:"origLen"`
-		ClonedMapVal string            `json:"clonedMapVal"`
-		LSVal        string            `json:"lsVal"`
-		SSVal        string            `json:"ssVal"`
-		TimerRes     string            `json:"timerRes"`
+		URLHref      string                      `json:"urlHref"`
+		IntlDate     string                      `json:"intlDate"`
+		IntlNum      string                      `json:"intlNum"`
+		IntlPlural   string                      `json:"intlPlural"`
+		IntlList     string                      `json:"intlList"`
+		IntlCol      int                         `json:"intlCol"`
+		IntlLoc      string                      `json:"intlLoc"`
+		UUIDLen      int                         `json:"uuidLen"`
+		RandLen      int                         `json:"randLen"`
+		DigestLen    int                         `json:"digestLen"`
+		Verified     bool                        `json:"verified"`
+		StreamChunks []any                       `json:"streamChunks"`
+		BlobText     string                      `json:"blobText"`
+		FileName     string                      `json:"fileName"`
+		OrigLen      int                         `json:"origLen"`
+		ClonedMapVal string                      `json:"clonedMapVal"`
+		LSVal        string                      `json:"lsVal"`
+		SSVal        string                      `json:"ssVal"`
+		TimerRes     string                      `json:"timerRes"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		t.Fatalf("unmarshal inspect result: %v", err)

@@ -2,6 +2,7 @@ package pbssr
 
 import (
 	"errors"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +38,11 @@ const responseHeaderBundle = `globalThis.__PB_SSR__ = {fetch(req) {
 }};`
 
 func TestHTTPResponseHeaderOwnership(t *testing.T) {
-	renderer := New(Config{BundleBytes: []byte(responseHeaderBundle)})
+	renderer := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(responseHeaderBundle)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = renderer.Close() })
 	for _, stream := range []bool{false, true} {
 		name := "buffered"
@@ -107,7 +112,11 @@ func TestHTTPResponseHeaderOwnership(t *testing.T) {
 }
 
 func TestServeFetchStreamFramingOnWire(t *testing.T) {
-	renderer := New(Config{BundleBytes: []byte(responseHeaderBundle)})
+	renderer := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(responseHeaderBundle)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = renderer.Close() })
 	server := httptest.NewServer(Handler(renderer, HandlerOptions{Stream: true}))
 	t.Cleanup(server.Close)
@@ -145,7 +154,11 @@ func TestCopyPageHeadersCachePrecedence(t *testing.T) {
 }
 
 func TestHTTPResponseHeaderMergeWithHostTrailers(t *testing.T) {
-	renderer := New(Config{BundleBytes: []byte(responseHeaderBundle)})
+	renderer := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(responseHeaderBundle)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = renderer.Close() })
 	handler := Handler(renderer, HandlerOptions{})
 	for _, path := range []string{"/", "/wildcard"} {
@@ -203,7 +216,11 @@ func (w *pageWriteFailure) Write(p []byte) (int, error) {
 func (w *pageWriteFailure) FlushError() error { return io.ErrClosedPipe }
 
 func TestHTTPResponseFailureAfterCommit(t *testing.T) {
-	r := New(Config{BundleBytes: []byte(responseHeaderBundle)})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(responseHeaderBundle)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = r.Close() })
 	for _, stream := range []bool{false, true} {
 		name, path := "buffered-write", "/"
@@ -232,8 +249,12 @@ func TestSiteShellFailureAfterCommit(t *testing.T) {
 		PublicFS: fstest.MapFS{
 			"index.html": {Data: []byte("<html>shell</html>")},
 		},
-		Renderer: Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {fetch() { throw new Error("sample error"); }};`)},
-		OnError:  func(_ *http.Request, err error) { observed = append(observed, err) },
+		Renderer: Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {fetch() { throw new Error("sample error"); }};`)).WithDevReload(),
+			},
+		},
+		OnError: func(_ *http.Request, err error) { observed = append(observed, err) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -252,7 +273,11 @@ func TestSiteHandleProtectsCommittedHostResponse(t *testing.T) {
 		PublicFS: fstest.MapFS{
 			"index.html": {Data: []byte("<html>shell</html>")},
 		},
-		Renderer: Config{BundleBytes: []byte(responseHeaderBundle)},
+		Renderer: Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(responseHeaderBundle)).WithDevReload(),
+			},
+		},
 		OnError:  func(_ *http.Request, err error) { observed = err },
 		Fallback: func(http.ResponseWriter, *http.Request, error) { t.Error("wrote fallback after commitment") },
 	})
@@ -275,9 +300,13 @@ func TestSiteHandleProtectsCommittedHostResponse(t *testing.T) {
 }
 
 func TestHTTPResponseLengthOnCacheHit(t *testing.T) {
-	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {fetch() {
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {fetch() {
 	  return new Response("café", {headers: {"Content-Length": "800"}});
-	}};`)})
+	}};`)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = r.Close() })
 	cache := NewResponseCache(r, CacheConfig{})
 	t.Cleanup(func() { _ = cache.Close() })

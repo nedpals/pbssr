@@ -78,7 +78,7 @@ func parseCanonicalOrigin(raw string) (*url.URL, error) {
 		return nil, err
 	}
 	// JavaScript URL uses WHATWG parsing. Require it to agree with Go about
-	// the authority, including for legacy numeric IP spellings.
+	// the authority, including alternate numeric IPv4 spellings.
 	browser, err := whatwg.Parse(origin.String())
 	if err != nil || browser.Host() != origin.Host {
 		return nil, errors.New("pbssr: origin authority must agree with JavaScript URL parsing")

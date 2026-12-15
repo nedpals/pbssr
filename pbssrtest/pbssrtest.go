@@ -86,7 +86,6 @@ const defaultSiteManifestJSON = `{
   "kind": "ssr",
   "clientDir": "client",
   "entry": "server/entry-server.cjs",
-  "globalName": "__PB_SSR__",
   "global": "__PB_SSR__",
   "template": "client/index.html"
 }

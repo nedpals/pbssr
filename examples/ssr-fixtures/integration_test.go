@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -115,9 +116,14 @@ func TestReact19RenderToString(t *testing.T) {
 	ensureBuilt(t)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/articles"), Handler: newReactStringHandler(),
-		MaxConcurrent: 16,
+		Runtime: pbssrruntime.Config{
+			Bundle:        pbssrruntime.BundleFile("dist/react-string.cjs").WithDevReload(),
+			MaxConcurrent: 16,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/articles"),
+			Handler:    newReactStringHandler(),
+		},
 	})
 	defer r.Close()
 
@@ -220,9 +226,14 @@ func TestReact19RenderToReadableStream(t *testing.T) {
 	ensureBuilt(t)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-stream.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/article"), Handler: newReactStreamHandler(),
-		MaxConcurrent: 16,
+		Runtime: pbssrruntime.Config{
+			Bundle:        pbssrruntime.BundleFile("dist/react-stream.cjs").WithDevReload(),
+			MaxConcurrent: 16,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/article"),
+			Handler:    newReactStreamHandler(),
+		},
 	})
 	defer r.Close()
 
@@ -334,8 +345,13 @@ func TestPreactSSRAndPostActions(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/preact-app.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/items", "POST /api/items"), Handler: apiHandler,
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/preact-app.cjs").WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/items", "POST /api/items"),
+			Handler:    apiHandler,
+		},
 	})
 	defer r.Close()
 
@@ -417,7 +433,9 @@ func TestWebPlatformBinaryAndStreams(t *testing.T) {
 	ensureBuilt(t)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/web-platform.cjs",
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/web-platform.cjs").WithDevReload(),
+		},
 	})
 	defer r.Close()
 
@@ -479,7 +497,11 @@ func TestDocumentEncodingInGoja(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := pbssr.New(pbssr.Config{BundlePath: "dist/web-platform.cjs"})
+	r := pbssr.New(pbssr.Config{
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/web-platform.cjs").WithDevReload(),
+		},
+	})
 	defer r.Close()
 	resp, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://127.0.0.1/document-encoding", nil), pbssr.FetchOptions{})
 	if err != nil {
@@ -544,9 +566,14 @@ func BenchmarkReact19RenderToStringWarm(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/articles"), Handler: newReactStringHandler(),
-		MaxConcurrent: 16,
+		Runtime: pbssrruntime.Config{
+			Bundle:        pbssrruntime.BundleFile("dist/react-string.cjs").WithDevReload(),
+			MaxConcurrent: 16,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/articles"),
+			Handler:    newReactStringHandler(),
+		},
 	})
 	defer r.Close()
 
@@ -574,9 +601,14 @@ func BenchmarkReact19RenderToReadableStreamWarm(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-stream.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/article"), Handler: newReactStreamHandler(),
-		MaxConcurrent: 16,
+		Runtime: pbssrruntime.Config{
+			Bundle:        pbssrruntime.BundleFile("dist/react-stream.cjs").WithDevReload(),
+			MaxConcurrent: 16,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/article"),
+			Handler:    newReactStreamHandler(),
+		},
 	})
 	defer r.Close()
 
@@ -608,8 +640,13 @@ func BenchmarkPreactRenderWarm(b *testing.B) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/preact-app.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/items"), Handler: apiHandler,
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/preact-app.cjs").WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/items"),
+			Handler:    apiHandler,
+		},
 	})
 	defer r.Close()
 
@@ -713,8 +750,13 @@ func TestReact19IncrementalStreaming(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-stream.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/article"), Handler: handler,
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/react-stream.cjs").WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/article"),
+			Handler:    handler,
+		},
 	})
 	defer r.Close()
 
@@ -798,8 +840,13 @@ func TestReact19ParallelFetchIntlAndCrypto(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-prod.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/a", "GET /api/b", "GET /api/c"), Handler: handler,
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/react-prod.cjs").WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/a", "GET /api/b", "GET /api/c"),
+			Handler:    handler,
+		},
 	})
 	defer r.Close()
 
@@ -859,8 +906,13 @@ func TestReact19ResponseCacheSingleflight(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/articles"), Handler: handler,
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/react-string.cjs").WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/articles"),
+			Handler:    handler,
+		},
 	})
 	defer r.Close()
 
@@ -913,12 +965,17 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 
 	const poolSize = 4
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/articles"), Handler: newReactStringHandler(),
-		PoolSize:        poolSize,
-		MaxConcurrent:   poolSize,
-		AcquireTimeout:  5 * time.Second,
-		MaxRendersPerVM: 50,
+		Runtime: pbssrruntime.Config{
+			Bundle:          pbssrruntime.BundleFile("dist/react-string.cjs").WithDevReload(),
+			PoolSize:        poolSize,
+			MaxConcurrent:   poolSize,
+			AcquireTimeout:  5 * time.Second,
+			MaxRendersPerVM: 50,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/articles"),
+			Handler:    newReactStringHandler(),
+		},
 	})
 	defer r.Close()
 
@@ -1027,9 +1084,14 @@ func BenchmarkReact19ServeFetchStreamingWarm(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-stream.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/article"), Handler: newReactStreamHandler(),
-		MaxConcurrent: 16,
+		Runtime: pbssrruntime.Config{
+			Bundle:        pbssrruntime.BundleFile("dist/react-stream.cjs").WithDevReload(),
+			MaxConcurrent: 16,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/article"),
+			Handler:    newReactStreamHandler(),
+		},
 	})
 	defer r.Close()
 
@@ -1053,9 +1115,14 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 	ensureBuilt(b)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-string.cjs",
-		AllowFetch: allowFixtureRoutes("GET /api/articles"), Handler: newReactStringHandler(),
-		MaxConcurrent: 16,
+		Runtime: pbssrruntime.Config{
+			Bundle:        pbssrruntime.BundleFile("dist/react-string.cjs").WithDevReload(),
+			MaxConcurrent: 16,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/articles"),
+			Handler:    newReactStringHandler(),
+		},
 	})
 	defer r.Close()
 
@@ -1086,10 +1153,19 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 func TestVueSSRInPooledVM(t *testing.T) {
 	ensureBuilt(t)
 	var count atomic.Int64
-	renderer := pbssr.New(pbssr.Config{BundlePath: "dist/vue-app.cjs", PoolSize: 1, AllowFetch: allowFixtureRoutes("GET /api/message"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"message": fmt.Sprintf("<message %d>", count.Add(1))})
-	})})
+	renderer := pbssr.New(pbssr.Config{
+		Runtime: pbssrruntime.Config{
+			Bundle:   pbssrruntime.BundleFile("dist/vue-app.cjs").WithDevReload(),
+			PoolSize: 1,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/message"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": fmt.Sprintf("<message %d>", count.Add(1))})
+			}),
+		},
+	})
 	defer renderer.Close()
 	for i := 1; i <= 2; i++ {
 		response, err := renderer.Fetch(httptest.NewRequest("GET", fmt.Sprintf("/vue/%d", i), nil), pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
@@ -1110,7 +1186,9 @@ func TestReactDocumentAssetsAndRenderModes(t *testing.T) {
 	ensureBuilt(t)
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: "dist/react-document-modes.cjs",
+		Runtime: pbssrruntime.Config{
+			Bundle: pbssrruntime.BundleFile("dist/react-document-modes.cjs").WithDevReload(),
+		},
 	})
 	defer r.Close()
 

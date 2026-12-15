@@ -2,6 +2,8 @@ package pbssr_test
 
 import (
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -63,8 +65,10 @@ globalThis.__PB_SSR__ = {
 `)
 
 	r := pbssr.New(pbssr.Config{
-		BundleBytes: bundle,
-		PoolSize:    1,
+		Runtime: runtime.Config{
+			Bundle:   runtime.BundleBytes("", bundle).WithDevReload(),
+			PoolSize: 1,
+		},
 	})
 	defer r.Close()
 
@@ -111,7 +115,8 @@ globalThis.__PB_SSR__ = {
 func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
 	var renders atomic.Int32
 	r := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
   fetch(req) {
     const u = new URL(req.url);
     const mode = u.searchParams.get("mode") || "public";
@@ -124,7 +129,8 @@ func TestSecurityResponseCachePrivacyAndAuthBypass(t *testing.T) {
     if (mode === "vary-lang") headers["vary"] = "Accept-Language";
     return new Response("render:" + mode + ":" + (req.headers.get("x-user") || "anon"), { status: 200, headers });
   },
-};`),
+};`)).WithDevReload(),
+		},
 	})
 	defer r.Close()
 
@@ -212,13 +218,18 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		Handler: mux, AllowFetch: allowFixtureRoutes("GET /api/data"),
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
   async fetch() {
     const res = await fetch("/api/data");
     return new Response(await res.text(), { status: 200, headers: { "content-type": "text/html" } });
   },
-};`),
+};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			Handler:    mux,
+			AllowFetch: allowFixtureRoutes("GET /api/data"),
+		},
 	})
 	defer r.Close()
 
@@ -264,66 +275,36 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 }
 
 func TestSecurityPrivateServerArtifactsReturn404(t *testing.T) {
-	writeBuild := func(t *testing.T, split bool) string {
-		t.Helper()
-		dir := t.TempDir()
-		clientSub := "."
-		manifestJSON := ""
-		if split {
-			clientSub = "client"
-			manifestJSON = `{"version":1,"entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"client/index.html","clientDir":"client"}`
-		} else {
-			manifestJSON = `{"version":1,"entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"index.html"}`
+	dir := t.TempDir()
+	manifestJSON := `{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","clientDir":"client"}`
+	for _, sub := range []string{"server", ".vite", "client"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		for _, sub := range []string{"server", ".vite", clientSub} {
-			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		files := map[string]string{
-			filepath.Join(clientSub, "index.html"): "<!doctype html><html><body><!--ssr--></body></html>",
-			"server/entry-server.cjs":              `globalThis.__PB_SSR__ = { fetch: () => new Response("ok", { headers: { "content-type": "text/html" } }) };`,
-			"server/entry-server.cjs.map":          `{"version":3}`,
-			pbssr.BuildManifestPath:                manifestJSON,
-			".vite/manifest.json":                  `{"index.html":{"file":"assets/app.js"}}`,
-		}
-		for rel, content := range files {
-			if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return dir
 	}
-
-	privatePaths := []string{
-		"/server/entry-server.cjs",
-		"/server/entry-server.cjs.map",
-		"/server/pbssr-manifest.json",
-		"/.vite/manifest.json",
+	files := map[string]string{
+		"client/index.html":           "<!doctype html><html><body><!--ssr--></body></html>",
+		"server/entry-server.cjs":     `globalThis.__PB_SSR__ = { fetch: () => new Response("ok", { headers: { "content-type": "text/html" } }) };`,
+		"server/entry-server.cjs.map": `{"version":3}`,
+		pbssr.BuildManifestPath:       manifestJSON,
+		".vite/manifest.json":         `{"index.html":{"file":"assets/app.js"}}`,
 	}
-
-	for _, split := range []bool{false, true} {
-		name := "legacy_flat"
-		if split {
-			name = "split_client_dir"
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			site, err := pbssr.NewSite(pbssr.SiteConfig{
-				PublicDir: writeBuild(t, split),
-			})
-			if err != nil {
-				t.Fatalf("NewSite failed: %v", err)
-			}
-			defer site.Close()
-
-			for _, p := range privatePaths {
-				w := httptest.NewRecorder()
-				site.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
-				if w.Code != http.StatusNotFound {
-					t.Fatalf("%s GET %s status = %d, want 404", name, p, w.Code)
-				}
-			}
-		})
+	}
+	site, err := pbssr.NewSite(pbssr.SiteConfig{PublicDir: dir})
+	if err != nil {
+		t.Fatalf("NewSite failed: %v", err)
+	}
+	defer site.Close()
+	for _, p := range []string{"/server/entry-server.cjs", "/server/entry-server.cjs.map", "/server/pbssr-manifest.json", "/.vite/manifest.json"} {
+		w := httptest.NewRecorder()
+		site.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", p, w.Code)
+		}
 	}
 }
 
@@ -331,15 +312,20 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 	t.Run("handler", func(t *testing.T) {
 		mux := http.NewServeMux()
 		r := pbssr.New(pbssr.Config{
-			Handler: mux, AllowFetch: allowFixtureRoutes("GET /loop"),
-			BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
   async fetch(req) {
     if (new URL(req.url).pathname === "/loop") {
       return fetch("/loop");
     }
     return new Response("ok", { headers: { "content-type": "text/html" } });
   },
-};`),
+};`)).WithDevReload(),
+			},
+			Fetch: fetch.Config{
+				Handler:    mux,
+				AllowFetch: allowFixtureRoutes("GET /loop"),
+			},
 		})
 		defer r.Close()
 		mux.Handle("/", pbssr.Handler(r, pbssr.HandlerOptions{}))
@@ -356,7 +342,14 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><html><body><!--ssr--></body></html>"), 0o600); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<!doctype html><html><body><!--ssr--></body></html>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		bundle := `globalThis.__PB_SSR__ = {
@@ -376,7 +369,12 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 		mux := http.NewServeMux()
 		site, err := pbssr.NewSite(pbssr.SiteConfig{
 			PublicDir: dir,
-			Renderer:  pbssr.Config{Handler: mux, AllowFetch: allowFixtureRoutes("GET /ssr-target")},
+			Renderer: pbssr.Config{
+				Fetch: fetch.Config{
+					Handler:    mux,
+					AllowFetch: allowFixtureRoutes("GET /ssr-target"),
+				},
+			},
 		})
 		if err != nil {
 			t.Fatalf("NewSite failed: %v", err)
@@ -408,17 +406,21 @@ func TestSecuritySubrequestUsesConfiguredOrigin(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	r := pbssr.New(pbssr.Config{
-		Handler: mux,
-		AllowFetch: func(r *http.Request) bool {
-			return r.URL.Host == "app.example" && r.Method == http.MethodGet && r.URL.Path == "/api/items"
-		},
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
 			async fetch(req) {
 				const local = await fetch('/api/items');
 				const forwarded = await fetch('https://forwarded.example/api/items').then(() => false, e => e instanceof TypeError);
 				return new Response(new URL(req.url).origin + '|' + local.status + '|' + forwarded);
 			}
-		};`),
+		};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			Handler: mux,
+			AllowFetch: func(r *http.Request) bool {
+				return r.URL.Host == "app.example" && r.Method == http.MethodGet && r.URL.Path == "/api/items"
+			},
+		},
 	})
 	defer r.Close()
 
@@ -480,10 +482,8 @@ func TestSecurityCredentialForwardingPolicy(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		Handler: mux, AllowFetch: allowFixtureRoutes("GET /api/whoami"),
-		AllowOutboundFetch: func(*http.Request) bool { return true },
-		Transport:          transport,
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
   async fetch(req) {
     const incomingCookie = req.headers.get("cookie") || "";
     const incomingAuth = req.headers.get("authorization") || "";
@@ -508,7 +508,14 @@ func TestSecurityCredentialForwardingPolicy(t *testing.T) {
       headers: { "content-type": "application/json" },
     });
   },
-};`),
+};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			Handler:            mux,
+			AllowFetch:         allowFixtureRoutes("GET /api/whoami"),
+			AllowOutboundFetch: func(*http.Request) bool { return true },
+			Transport:          transport,
+		},
 	})
 	defer r.Close()
 
@@ -556,13 +563,17 @@ func TestSecurityOutboundFetchAndSSRFProtection(t *testing.T) {
 
 	// 1. DisableOutboundFetch=true blocks outbound even when AllowOutboundFetch returns true.
 	rDisabled := pbssr.New(pbssr.Config{
-		BundleBytes:          bundle,
-		DisableOutboundFetch: true,
-		AllowOutboundFetch:   func(*http.Request) bool { return true },
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			t.Fatal("transport should not be called when DisableOutboundFetch is true")
-			return nil, nil
-		}),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", bundle).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			DisableOutboundFetch: true,
+			AllowOutboundFetch:   func(*http.Request) bool { return true },
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				t.Fatal("transport should not be called when DisableOutboundFetch is true")
+				return nil, nil
+			}),
+		},
 	})
 	defer rDisabled.Close()
 
@@ -577,12 +588,16 @@ func TestSecurityOutboundFetchAndSSRFProtection(t *testing.T) {
 
 	// 2. AllowOutboundFetch returning false blocks outbound.
 	rDenied := pbssr.New(pbssr.Config{
-		BundleBytes:        bundle,
-		AllowOutboundFetch: func(*http.Request) bool { return false },
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			t.Fatal("transport should not be called when AllowOutboundFetch returns false")
-			return nil, nil
-		}),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", bundle).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowOutboundFetch: func(*http.Request) bool { return false },
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				t.Fatal("transport should not be called when AllowOutboundFetch returns false")
+				return nil, nil
+			}),
+		},
 	})
 	defer rDenied.Close()
 
@@ -602,8 +617,12 @@ func TestSecurityOutboundFetchAndSSRFProtection(t *testing.T) {
 	defer localSrv.Close()
 
 	rSSRF := pbssr.New(pbssr.Config{
-		BundleBytes:        bundle,
-		AllowOutboundFetch: func(*http.Request) bool { return true },
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", bundle).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowOutboundFetch: func(*http.Request) bool { return true },
+		},
 	})
 	defer rSSRF.Close()
 
@@ -628,8 +647,15 @@ func TestSecurityProgressiveEnhancementAndPWAShellSafety(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	shellHTML := `<!doctype html><html><body><div id="app"><!--ssr--></div></body></html>`
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(shellHTML), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte(shellHTML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
+	if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bundle := `globalThis.__PB_SSR__ = {

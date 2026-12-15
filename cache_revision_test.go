@@ -22,7 +22,7 @@ import (
 
 func writeCacheBundle(t *testing.T, path, version string) {
 	t.Helper()
-	// Different sizes make the legacy renderer's metadata check deterministic.
+	// Different sizes make the rendered bytes easy to distinguish.
 	src := fmt.Sprintf(`globalThis.__PB_SSR__ = {fetch(){ return new Response(%q) }}`, version)
 	if version == "broken" {
 		src = `throw Error("bad candidate")`
@@ -46,7 +46,11 @@ func checkCachePage(t *testing.T, c *ResponseCache, status CacheStatus, body str
 func TestCacheRevisionLookup(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bundle.js")
 	writeCacheBundle(t, path, "one")
-	r := New(Config{BundlePath: path})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleFile(path).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	c := NewResponseCache(r, CacheConfig{TTL: time.Hour, KeyFunc: func(*http.Request, FetchOptions) (string, bool) { return "constant", true }})
 	defer c.Close()
@@ -99,7 +103,11 @@ func TestCacheRevisionFixedHit(t *testing.T) {
 	dir := t.TempDir()
 	writeCacheBundle(t, filepath.Join(dir, "entry"), "fixed")
 	files := &countingBundleFS{FS: os.DirFS(dir)}
-	r := New(Config{BundleFS: files, BundlePath: "entry", FixedBundle: true})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleFS(files, "entry"),
+		},
+	})
 	defer r.Close()
 	c := NewResponseCache(r, CacheConfig{})
 	defer c.Close()
@@ -125,12 +133,17 @@ func TestCacheRevisionRetiresWork(t *testing.T) {
 						<-release
 					}
 				}
-				r := New(Config{BundlePath: path, OnInitVM: func(vm *goja.Runtime) error {
-					if phase == "render" {
-						return vm.Set("pause", block)
-					}
-					return nil
-				}})
+				r := New(Config{
+					Runtime: runtime.Config{
+						Bundle: runtime.BundleFile(path).WithDevReload(),
+						OnInitVM: func(vm *goja.Runtime) error {
+							if phase == "render" {
+								return vm.Set("pause", block)
+							}
+							return nil
+						},
+					},
+				})
 				defer r.Close()
 				if phase == "render" {
 					if err := os.WriteFile(path, []byte(`globalThis.__PB_SSR__={fetch(){pause();return new Response("old")}}`), 0600); err != nil {
@@ -218,7 +231,11 @@ func TestCacheRevisionChangesDuringLookup(t *testing.T) {
 		t.Run(fmt.Sprintf("publish=%t", publish), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "entry")
 			writeCacheBundle(t, path, "old")
-			r := New(Config{BundlePath: path})
+			r := New(Config{
+				Runtime: runtime.Config{
+					Bundle: runtime.BundleFile(path).WithDevReload(),
+				},
+			})
 			defer r.Close()
 			var change atomic.Bool
 			var clock atomic.Int64

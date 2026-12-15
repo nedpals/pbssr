@@ -317,7 +317,6 @@ export { format };
       kind: 'ssr',
       clientDir: 'client',
       entry: 'server/entry-server.cjs',
-      globalName: '__PB_SSR__',
       global: '__PB_SSR__',
       template: 'client/index.html',
     });
@@ -401,7 +400,6 @@ export default defineEmails({
       version: 2,
       kind: 'email',
       entry: 'server/entry-email.cjs',
-      globalName: '__PB_EMAIL__',
       global: '__PB_EMAIL__',
       requires: ['web.url', 'web.encoding'],
     }, { template: false });

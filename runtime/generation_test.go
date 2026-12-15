@@ -38,7 +38,7 @@ func publishRuntimeGeneration(t *testing.T, root, id string) {
 		t.Fatal(err)
 	}
 	// The published compatibility bundle references its generation source map,
-	// so even direct legacy BundleFile readers keep entry and map paired.
+	// so even direct BundleFile readers keep entry and map paired.
 	stable := strings.Replace(
 		string(bundle),
 		"//# sourceMappingURL=entry-server.cjs.map",

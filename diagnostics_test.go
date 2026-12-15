@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,9 +18,10 @@ import (
 func TestActionableDiagnostics(t *testing.T) {
 	t.Run("missing global", func(t *testing.T) {
 		r := New(Config{
-			BundleBytes: []byte(`const x = 1;`),
-			GlobalName:  "__MY_SSR__",
-			FixedBundle: true,
+			Runtime: runtime.Config{
+				Bundle:     runtime.BundleBytes("", []byte(`const x = 1;`)),
+				GlobalName: "__MY_SSR__",
+			},
 		})
 		defer r.Close()
 
@@ -36,8 +38,9 @@ func TestActionableDiagnostics(t *testing.T) {
 
 	t.Run("compile error ES2020 hint", func(t *testing.T) {
 		r := New(Config{
-			BundleBytes: []byte(`const x = await Promise.resolve(1);`),
-			FixedBundle: true,
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`const x = await Promise.resolve(1);`)),
+			},
 		})
 		defer r.Close()
 
@@ -54,8 +57,9 @@ func TestActionableDiagnostics(t *testing.T) {
 		for _, global := range []string{"window", "document", "HTMLElement", "Element", "MutationObserver"} {
 			t.Run(global, func(t *testing.T) {
 				r := New(Config{
-					BundleBytes: []byte("const _x = " + global + "; globalThis.__PB_SSR__ = { fetch() { return new Response('ok'); } };"),
-					FixedBundle: true,
+					Runtime: runtime.Config{
+						Bundle: runtime.BundleBytes("", []byte("const _x = "+global+"; globalThis.__PB_SSR__ = { fetch() { return new Response('ok'); } };")),
+					},
 				})
 				defer r.Close()
 
@@ -74,8 +78,9 @@ func TestActionableDiagnostics(t *testing.T) {
 
 	t.Run("missing fetch function", func(t *testing.T) {
 		r := New(Config{
-			BundleBytes: []byte(`globalThis.__PB_SSR__ = { default: {} };`),
-			FixedBundle: true,
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { default: {} };`)),
+			},
 		})
 		defer r.Close()
 
@@ -103,8 +108,9 @@ func TestActionableDiagnostics(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := New(Config{
-					BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch() { return ` + tc.expr + `; } };`),
-					FixedBundle: true,
+					Runtime: runtime.Config{
+						Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch() { return `+tc.expr+`; } };`)),
+					},
 				})
 				defer r.Close()
 
@@ -122,7 +128,11 @@ func TestActionableDiagnostics(t *testing.T) {
 
 func TestSentinelErrorsPreserved(t *testing.T) {
 	t.Run("ErrBundleNotFound", func(t *testing.T) {
-		r := New(Config{BundlePath: "/nonexistent/pbssr-bundle-missing.cjs"})
+		r := New(Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleFile("/nonexistent/pbssr-bundle-missing.cjs").WithDevReload(),
+			},
+		})
 		defer r.Close()
 		_, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://example.test/", nil), FetchOptions{})
 		if !errors.Is(err, ErrBundleNotFound) {
@@ -132,8 +142,9 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 
 	t.Run("ErrClosed", func(t *testing.T) {
 		r := New(Config{
-			BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response('ok'); } };`),
-			FixedBundle: true,
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response('ok'); } };`)),
+			},
 		})
 		if err := r.Close(); err != nil {
 			t.Fatal(err)
@@ -150,16 +161,19 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 		defer close(release)
 
 		r := New(Config{
-			BundleBytes:   []byte(`globalThis.__PB_SSR__ = { async fetch() { await fetch('/hold'); return new Response('ok'); } };`),
-			FixedBundle:   true,
-			MaxConcurrent: 1,
-			PoolSize:      1,
-			AllowFetch:    allowFixtureRoutes("GET /hold"),
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				close(started)
-				<-release
-				w.WriteHeader(http.StatusOK)
-			}),
+			Runtime: runtime.Config{
+				Bundle:        runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { async fetch() { await fetch('/hold'); return new Response('ok'); } };`)),
+				MaxConcurrent: 1,
+				PoolSize:      1,
+			},
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes("GET /hold"),
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					close(started)
+					<-release
+					w.WriteHeader(http.StatusOK)
+				}),
+			},
 		})
 		defer r.Close()
 
@@ -178,8 +192,9 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 
 	t.Run("ErrRequestBodyTooLarge", func(t *testing.T) {
 		r := New(Config{
-			BundleBytes:         []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response('ok'); } };`),
-			FixedBundle:         true,
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response('ok'); } };`)),
+			},
 			MaxRequestBodyBytes: 4,
 		})
 		defer r.Close()
@@ -192,8 +207,9 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 
 	t.Run("ErrResponseBodyTooLarge", func(t *testing.T) {
 		r := New(Config{
-			BundleBytes:          []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response('1234567890'); } };`),
-			FixedBundle:          true,
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response('1234567890'); } };`)),
+			},
 			MaxResponseBodyBytes: 4,
 		})
 		defer r.Close()
@@ -205,9 +221,10 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 
 	t.Run("DeadlineExceeded", func(t *testing.T) {
 		r := New(Config{
-			BundleBytes:   []byte(`globalThis.__PB_SSR__ = { fetch() { while(true) {} } };`),
-			FixedBundle:   true,
-			RenderTimeout: 30 * time.Millisecond,
+			Runtime: runtime.Config{
+				Bundle:        runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch() { while(true) {} } };`)),
+				RenderTimeout: 30 * time.Millisecond,
+			},
 		})
 		defer r.Close()
 		_, err := r.Fetch(httptest.NewRequest(http.MethodGet, "http://example.test/", nil), FetchOptions{})
@@ -218,14 +235,18 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 }
 
 func TestPrivateJSErrorsStayOutOfHTTPResponses(t *testing.T) {
-	cfg := Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+	cfg := Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
 		default(req, ctx) {
 			const err = new Error(ctx.secret);
 			err.stack = "private-stack";
 			if (req.url.includes("reject")) return Promise.reject(err);
 			throw err;
 		}
-	};`)}
+	};`)).WithDevReload(),
+		},
+	}
 	options := func(*http.Request) (FetchOptions, error) {
 		return FetchOptions{Context: map[string]string{"secret": "private-argument"}}, nil
 	}

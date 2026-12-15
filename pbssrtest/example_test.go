@@ -100,7 +100,9 @@ globalThis.__PB_SSR__ = {
 		Handler:  apiMux,
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 		Renderer: pbssr.Config{
-			AllowFetch: allowFetch,
+			Fetch: fetch.Config{
+				AllowFetch: allowFetch,
+			},
 		},
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
 			return pbssr.FetchOptions{
@@ -220,7 +222,9 @@ globalThis.__PB_SSR__ = {
 		Handler:  apiMux,
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 		Renderer: pbssr.Config{
-			AllowFetch: allowFetch,
+			Fetch: fetch.Config{
+				AllowFetch: allowFetch,
+			},
 		},
 		Options: func(r *http.Request) (pbssr.FetchOptions, error) {
 			if strings.HasPrefix(r.URL.Path, "/invite/") {
@@ -291,7 +295,7 @@ func TestExamplePrebuiltDiskDirectory(t *testing.T) {
 		"client/index.html":          minimalIndexHTML,
 		"client/assets/app.css":      "body { color: #111; }",
 		"server/entry-server.cjs":    minimalSSRBundle,
-		"server/pbssr-manifest.json": `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"client/index.html"}`,
+		"server/pbssr-manifest.json": `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`,
 	}
 	for rel, content := range files {
 		full := filepath.Join(distDir, filepath.FromSlash(rel))

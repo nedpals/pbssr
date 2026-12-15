@@ -196,7 +196,7 @@ func CapabilitiesForConfig(cfg EffectiveConfig) CapabilityReport {
 	windowCap := Capability{
 		ID:     "web.window",
 		Status: CapabilityUnsupported,
-		Notes:  "globalThis.window is not exposed; set Runtime.ExposeWindow only for legacy bundles",
+		Notes:  "globalThis.window is not exposed; set Runtime.ExposeWindow for browser-assumed bundles",
 	}
 	if cfg.Runtime.ExposeWindow {
 		windowCap.Status = CapabilityPartial

@@ -20,12 +20,12 @@ import (
 func newTestRuntime(t *testing.T, js string, cfg fetch.Config, rtCfg ...runtime.Config) *runtime.Runtime {
 	t.Helper()
 	rc := runtime.Config{
-		BundleBytes: []byte(js),
-		Modules:     []runtime.Module{fetch.New(cfg)},
+		Modules: []runtime.Module{fetch.New(cfg)},
+		Bundle:  runtime.BundleBytes("", []byte(js)).WithDevReload(),
 	}
 	if len(rtCfg) > 0 {
 		rc = rtCfg[0]
-		rc.BundleBytes = []byte(js)
+		rc.Bundle = runtime.BundleBytes("", []byte(js))
 		rc.Modules = append([]runtime.Module{fetch.New(cfg)}, rc.Modules...)
 	}
 	rt := runtime.New(rc)
@@ -611,14 +611,13 @@ func TestHelpersAndOutsideRunGuard(t *testing.T) {
 
 	// ExtractHeadersInto & Enable
 	rt := runtime.New(runtime.Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { ping() { return "pong"; } };`),
 		Modules: []runtime.Module{
 			runtime.ModuleFunc(func(v *runtime.VM) error {
 				return fetch.Enable(v, fetch.Config{})
 			}),
 		},
 		OnInitVM: func(vm *goja.Runtime) error {
-			// Verify fetch() outside Run rejects with "no active request context".
+
 			res, err := vm.RunString(`
 				(() => {
 					let msg = '';
@@ -632,6 +631,7 @@ func TestHelpersAndOutsideRunGuard(t *testing.T) {
 			_ = vm.Set("__getInitErr", res)
 			return nil
 		},
+		Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { ping() { return "pong"; } };`)).WithDevReload(),
 	})
 	defer func() { _ = rt.Close() }()
 

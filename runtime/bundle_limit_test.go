@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,10 +31,7 @@ func TestBundleSizeLimit(t *testing.T) {
 	}{
 		{"file", runtime.Config{Bundle: runtime.BundleFile(path)}},
 		{"FS", runtime.Config{Bundle: runtime.BundleFS(files, "entry")}},
-		{"bytes", runtime.Config{Bundle: runtime.BundleBytes("", data), BundleBytes: []byte(bundleV2)}},
-		{"legacy file", runtime.Config{BundlePath: path}},
-		{"legacy FS", runtime.Config{BundleFS: files, BundlePath: "entry"}},
-		{"legacy bytes", runtime.Config{BundleBytes: data, BundleFS: fstest.MapFS{}}},
+		{"bytes", runtime.Config{Bundle: runtime.BundleBytes("", data)}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := runtime.New(tt.cfg)
@@ -45,27 +41,6 @@ func TestBundleSizeLimit(t *testing.T) {
 				t.Fatalf("oversized entry: revision=%d err=%v stats=%+v", rev, err, r.Stats())
 			}
 		})
-	}
-}
-
-type hugeBundleInfo struct{ fs.FileInfo }
-
-func (hugeBundleInfo) Size() int64 { return math.MaxInt64 }
-
-type hugeBundleFS struct{ fstest.MapFS }
-
-func (f hugeBundleFS) Stat(name string) (fs.FileInfo, error) {
-	info, err := f.MapFS.Stat(name)
-	return hugeBundleInfo{info}, err
-}
-
-func TestBundleLegacySizeOverflow(t *testing.T) {
-	// Open would return a valid, small entry. Reject on metadata alone.
-	files := hugeBundleFS{fstest.MapFS{"entry": {Data: []byte(bundleV1)}}}
-	r := runtime.New(runtime.Config{BundleFS: files, BundlePath: "entry"})
-	defer r.Close()
-	if err := r.Validate(t.Context()); !errors.Is(err, runtime.ErrBundleTooLarge) {
-		t.Fatalf("MaxInt64 entry size: %v", err)
 	}
 }
 
@@ -173,29 +148,31 @@ func TestBundleMapLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeBundle(t, path, string(source))
-	// Legacy FS and byte sources also resolve external maps on disk.
+	// BundleFile resolves external maps on disk; BundleBytes ignores them.
 	t.Chdir(filepath.Dir(path))
 	for _, tt := range []struct {
 		data  []byte
-		frame string
+		file  string
+		bytes string
 	}{
-		{m, "original.ts:"},
-		{data, "entry.cjs:"},
+		{m, "original.ts:", "entry.cjs:"},
+		{data, "entry.cjs:", "entry.cjs:"},
 	} {
 		if err := os.WriteFile(path+".map", tt.data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		for name, cfg := range map[string]runtime.Config{
-			"file":         {Bundle: runtime.BundleFile(path)},
-			"legacy file":  {BundlePath: path},
-			"legacy bytes": {BundleBytes: source, BundleName: path},
-			"legacy FS":    {BundleFS: fstest.MapFS{"entry.cjs": {Data: source}}, BundlePath: "entry.cjs"},
+		for name, tc := range map[string]struct {
+			cfg   runtime.Config
+			frame string
+		}{
+			"file":  {runtime.Config{Bundle: runtime.BundleFile(path)}, tt.file},
+			"bytes": {runtime.Config{Bundle: runtime.BundleBytes(path, []byte(source))}, tt.bytes},
 		} {
-			r := runtime.New(cfg)
+			r := runtime.New(tc.cfg)
 			stack, err := runtime.Call[string](r, t.Context(), "stack")
 			r.Close()
-			if err != nil || !strings.Contains(stack, tt.frame) {
-				t.Fatalf("%s: stack=%q err=%v want %q", name, stack, err, tt.frame)
+			if err != nil || !strings.Contains(stack, tc.frame) {
+				t.Fatalf("%s: stack=%q err=%v want %q", name, stack, err, tc.frame)
 			}
 		}
 	}

@@ -173,7 +173,9 @@ func TestIsolationObserverDecisions(t *testing.T) {
 			var logBuf syncBuf
 			obs := pbssr.CombineObservers(capture.observe, pbssr.NewSlogObserver(slog.New(slog.NewJSONHandler(&logBuf, nil))))
 			r := pbssr.New(pbssr.Config{
-				BundleBytes:           bundle,
+				Runtime: pbruntime.Config{
+					Bundle: pbruntime.BundleBytes("", bundle).WithDevReload(),
+				},
 				TrustedProxy:          proxy,
 				MaxRequestHeaderBytes: 256,
 				MaxRequestBodyBytes:   8,
@@ -244,13 +246,15 @@ func TestCacheObserverDecisions(t *testing.T) {
 		Runtime: pbruntime.Config{
 			Bundle: pbruntime.BundleFile(bundlePath).WithDevReload(),
 		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			startOnce.Do(func() { close(started) })
-			<-release
-			w.WriteHeader(http.StatusOK)
-		}),
-		AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/hold" },
-		Observer:   obs,
+		Fetch: fetch.Config{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				startOnce.Do(func() { close(started) })
+				<-release
+				w.WriteHeader(http.StatusOK)
+			}),
+			AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/hold" },
+		},
+		Observer: obs,
 	})
 	defer r.Close()
 
@@ -465,7 +469,9 @@ func TestFallbackObserverDecisions(t *testing.T) {
 
 		var cap decisionCapture
 		r := pbssr.New(pbssr.Config{
-			BundleBytes:           bundle,
+			Runtime: pbruntime.Config{
+				Bundle: pbruntime.BundleBytes("", bundle).WithDevReload(),
+			},
 			TrustedProxy:          proxy,
 			MaxRequestHeaderBytes: 200,
 			Observer:              cap.observe,
@@ -526,8 +532,12 @@ func TestFallbackObserverDecisions(t *testing.T) {
 		var cap decisionCapture
 		fb5xx := true
 		siteShell, err := pbssr.NewSite(pbssr.SiteConfig{
-			PublicFS:        fstest.MapFS{"index.html": {Data: []byte("<html>SHELL</html>")}},
-			Renderer:        pbssr.Config{BundleBytes: bundle},
+			PublicFS: fstest.MapFS{"index.html": {Data: []byte("<html>SHELL</html>")}},
+			Renderer: pbssr.Config{
+				Runtime: pbruntime.Config{
+					Bundle: pbruntime.BundleBytes("", bundle).WithDevReload(),
+				},
+			},
 			FallbackToShell: true,
 			FallbackOn5xx:   &fb5xx,
 			Observer:        cap.observe,
@@ -548,7 +558,11 @@ func TestFallbackObserverDecisions(t *testing.T) {
 
 		siteNoShell, err := pbssr.NewSite(pbssr.SiteConfig{
 			PublicFS: fstest.MapFS{"index.html": {Data: []byte("<html>SHELL</html>")}},
-			Renderer: pbssr.Config{BundleBytes: bundle},
+			Renderer: pbssr.Config{
+				Runtime: pbruntime.Config{
+					Bundle: pbruntime.BundleBytes("", bundle).WithDevReload(),
+				},
+			},
 			Options: func(r *http.Request) (pbssr.FetchOptions, error) {
 				if r.URL.Path == "/optfail" {
 					return pbssr.FetchOptions{}, errors.New("options rejected")
@@ -573,8 +587,12 @@ func TestFallbackObserverDecisions(t *testing.T) {
 		}
 
 		siteStream, err := pbssr.NewSite(pbssr.SiteConfig{
-			PublicFS:        fstest.MapFS{"index.html": {Data: []byte("<html>SHELL</html>")}},
-			Renderer:        pbssr.Config{BundleBytes: bundle},
+			PublicFS: fstest.MapFS{"index.html": {Data: []byte("<html>SHELL</html>")}},
+			Renderer: pbssr.Config{
+				Runtime: pbruntime.Config{
+					Bundle: pbruntime.BundleBytes("", bundle).WithDevReload(),
+				},
+			},
 			Stream:          true,
 			FallbackToShell: true,
 			Observer:        cap.observe,
@@ -600,7 +618,14 @@ func TestEndToEndRedactionAllDomains(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(secretDir, "server"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secretDir, "index.html"), []byte("<html>SENTINEL_SHELL_HTML</html>"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(secretDir, "client"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, "client", "index.html"), []byte("<html>SENTINEL_SHELL_HTML</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
+	if err := os.WriteFile(filepath.Join(secretDir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ssrBundle := `globalThis.__PB_SSR__ = {
@@ -646,10 +671,12 @@ func TestEndToEndRedactionAllDomains(t *testing.T) {
 			_, _ = w.Write([]byte("SENTINEL_FETCH_RESP_BODY"))
 		}),
 		Renderer: pbssr.Config{
-			AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/item" },
-			Transport: fakeTransport(func(*http.Request) (*http.Response, error) {
-				return nil, errors.New("SENTINEL_TRANSPORT_ERR")
-			}),
+			Fetch: fetch.Config{
+				AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/item" },
+				Transport: fakeTransport(func(*http.Request) (*http.Response, error) {
+					return nil, errors.New("SENTINEL_TRANSPORT_ERR")
+				}),
+			},
 		},
 		Options: func(r *http.Request) (pbssr.FetchOptions, error) {
 			if strings.Contains(r.URL.Path, "public") {
@@ -837,12 +864,14 @@ func TestObserverReentrantAndRace(t *testing.T) {
 			MaxConcurrent:   4,
 			MaxRendersPerVM: 3,
 		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, "pong")
-		}),
-		AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/ping" },
-		Observer:   reentrantObs,
+		Fetch: fetch.Config{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "pong")
+			}),
+			AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/ping" },
+		},
+		Observer: reentrantObs,
 	})
 	respCache := pbssr.NewResponseCache(renderer, pbssr.CacheConfig{
 		TTL:                  50 * time.Millisecond,
@@ -902,19 +931,23 @@ func TestObserverConfigComposition(t *testing.T) {
 	// Nested Runtime.Observer and Fetch.Observer override flat Config.Observer without
 	// dropping flat Fetch grants (Handler / AllowFetch).
 	r := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+		Runtime: pbruntime.Config{
+			Observer: runtimeCap.observe,
+			Bundle: pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
 			async fetch() {
 				const res = await fetch("/api/ping");
 				return new Response(await res.text());
 			}
-		};`),
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.WriteString(w, "pong")
-		}),
-		AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/ping" },
-		Observer:   rootCap.observe,
-		Runtime:    pbruntime.Config{Observer: runtimeCap.observe},
-		Fetch:      fetch.Config{Observer: fetchCap.observe},
+		};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			Observer: fetchCap.observe,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, "pong")
+			}),
+			AllowFetch: func(r *http.Request) bool { return r.URL.Path == "/api/ping" },
+		},
+		Observer: rootCap.observe,
 	})
 	defer r.Close()
 

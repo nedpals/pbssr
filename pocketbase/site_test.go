@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -26,15 +28,16 @@ func writeSite(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range map[string]string{
-		"index.html":    "<html><body><div id=\"root\"></div></body></html>",
-		"assets/app.js": "console.log('client');",
-		"sw.js":         "// worker",
+		"client/index.html":    "<html><body><div id=\"root\"></div></body></html>",
+		"client/assets/app.js": "console.log('client');",
+		"client/sw.js":         "// worker",
 		"server/entry-server.cjs": `globalThis.__PB_SSR__={async fetch(request,context){
    if(request.method==='POST'){const form=await request.formData();return new Response(null,{status:303,headers:{location:'/?saved='+form.get('name')}});}
    if(new URL(request.url).pathname==='/loop')return fetch('/loop');
    const data=await(await fetch('/api/collections/posts/records')).json();
    return new Response(context.template.replace('<div id="root"></div>','<div id="root">posts='+data.totalItems+'</div>'),{headers:{'content-type':'text/html'}});
   }};`,
+		pbssr.BuildManifestPath: `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`,
 	} {
 		filename := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
@@ -62,7 +65,11 @@ func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
 		return e.Next()
 	})
 	dir := writeSite(t)
-	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")}, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}, Handler: pbadapter.HandlerOptions{
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop"),
+		},
+	}, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}, Handler: pbadapter.HandlerOptions{
 		Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
 			return pbssr.FetchOptions{Visibility: pbssr.Public}, nil
 		},
@@ -163,7 +170,11 @@ func TestSiteDevelopmentReloadsTemplateAndBundleWithoutCaching(t *testing.T) {
 	defer app.Cleanup()
 	seedPostsCollection(t, app)
 	dir := writeSite(t)
-	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")}, Cache: &pbssr.CacheConfig{}})
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, Renderer: pbssr.Config{
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop"),
+		},
+	}, Cache: &pbssr.CacheConfig{}})
 	mux := buildTestMux(t, app)
 	fetch := func() string {
 		w := httptest.NewRecorder()
@@ -176,7 +187,7 @@ func TestSiteDevelopmentReloadsTemplateAndBundleWithoutCaching(t *testing.T) {
 	if body := fetch(); !strings.Contains(body, "posts=2") {
 		t.Fatal(body)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(`<html><body><h1>Updated template</h1><div id="root"></div></body></html>`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte(`<html><body><h1>Updated template</h1><div id="root"></div></body></html>`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if body := fetch(); !strings.Contains(body, "Updated template") {
@@ -200,14 +211,18 @@ func TestSiteProtectsCustomBundleAndPartialBuild(t *testing.T) {
 			defer app.Cleanup()
 			dir := writeSite(t)
 			if partial {
-				if err := os.Remove(filepath.Join(dir, "index.html")); err != nil {
+				if err := os.Remove(filepath.Join(dir, "client", "index.html")); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if err := os.WriteFile(filepath.Join(dir, "custom.cjs"), []byte("private server code"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, AllowMissingBuild: partial, Renderer: pbssr.Config{BundlePath: filepath.Join(dir, "custom.cjs")}})
+			pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir, AllowMissingBuild: partial, Renderer: pbssr.Config{
+				Runtime: runtime.Config{
+					Bundle: runtime.BundleFile(filepath.Join(dir, "custom.cjs")).WithDevReload(),
+				},
+			}})
 			mux := buildTestMux(t, app)
 			for _, path := range []string{"/custom.cjs", "/custom.cjs.map", "/server/entry-server.cjs"} {
 				w := httptest.NewRecorder()
@@ -217,56 +232,6 @@ func TestSiteProtectsCustomBundleAndPartialBuild(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestSiteLegacyStaticContainmentAtMount(t *testing.T) {
-	app, err := tests.NewTestApp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Cleanup()
-	dir := writeSite(t)
-	if err := os.Symlink("../server/entry-server.cjs", filepath.Join(dir, "assets", "alias.js")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("assets", filepath.Join(dir, "alias-dir")); err != nil {
-		t.Fatal(err)
-	}
-	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
-		MountPath: "/console", PublicDir: dir,
-		Page: func(re *core.RequestEvent, _ *pbadapter.Site) error {
-			return re.String(http.StatusOK, "frontend page")
-		},
-	})
-	mux := buildTestMux(t, app)
-	get := func(path string) *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set("Accept", "text/html")
-		mux.ServeHTTP(w, req)
-		return w
-	}
-	if w := get("/console/assets/app.js"); w.Code != http.StatusOK || w.Body.String() != "console.log('client');" ||
-		!strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
-		t.Fatalf("public asset: %d %q, headers %v", w.Code, w.Body.String(), w.Header())
-	}
-	if w := get("/console/index.html"); w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" {
-		t.Fatalf("public index: %d %q, headers %v", w.Code, w.Body.String(), w.Header())
-	}
-	if w := get("/console/articles"); w.Code != http.StatusOK || w.Body.String() != "frontend page" {
-		t.Fatalf("frontend page: %d %q", w.Code, w.Body.String())
-	}
-	if err := os.Remove(filepath.Join(dir, "index.html")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("server/entry-server.cjs", filepath.Join(dir, "index.html")); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"/console/index.html", "/console/assets/alias.js", "/console/alias-dir/app.js", "/console/server/entry-server.cjs"} {
-		if w := get(path); w.Code != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404", path, w.Code)
-		}
 	}
 }
 
@@ -286,7 +251,7 @@ func TestSiteUsesBuildDescriptorWithoutDuplicatingBuildPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "compiled", "app.cjs"), []byte(`globalThis.CustomApp=(request,ctx)=>new Response(ctx.template,{headers:{'content-type':'text/html'}});`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := pbssr.BuildManifest{Version: 1, Entry: "compiled/app.cjs", GlobalName: "CustomApp", Template: "page.html"}
+	manifest := pbssr.BuildManifest{Version: 2, Kind: pbssr.ManifestKindSSR, Entry: "compiled/app.cjs", Global: "CustomApp", Template: "page.html", ClientDir: "client"}
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +285,7 @@ func TestSiteCanEmbedAnEntireFrontendBuild(t *testing.T) {
 		"index.html":            {Data: []byte("<main>embedded frontend</main>")},
 		"assets/app.js":         {Data: []byte("console.log('embedded')")},
 		"compiled/app.cjs":      {Data: []byte(`globalThis.Embedded=(req,ctx)=>new Response(ctx.template,{headers:{'content-type':'text/html'}});`)},
-		pbssr.BuildManifestPath: {Data: []byte(`{"version":1,"entry":"compiled/app.cjs","template":"index.html","globalName":"Embedded","base":"/"}`)},
+		pbssr.BuildManifestPath: {Data: []byte(`{"version":2,"kind":"ssr","entry":"compiled/app.cjs","template":"index.html","global":"Embedded","base":"/"}`)},
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
 	mux := buildTestMux(t, app)
@@ -345,7 +310,7 @@ func TestSiteServesFrontendBuiltFallbackSeparatelyFromTemplate(t *testing.T) {
 	files := fstest.MapFS{
 		"index.html":                 {Data: []byte(`<html><head><title>Frontend fallback</title></head><body><div id="root"></div></body></html>`)},
 		"server/template.html":       {Data: []byte(`<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>`)},
-		"server/pbssr-manifest.json": {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"server/template.html"}`)},
+		"server/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files, Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 		template, err := site.Template()
@@ -433,7 +398,9 @@ globalThis.__PB_SSR__ = {
 		FallbackToShell: true,
 		Handler:         pbadapter.HandlerOptions{FallbackOn5xx: true},
 		Renderer: pbssr.Config{
-			PoolSize: 1,
+			Runtime: runtime.Config{
+				PoolSize: 1,
+			},
 		},
 		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 			siteRef = site
@@ -640,7 +607,11 @@ func TestSiteAllowMethods(t *testing.T) {
 		defer app.Cleanup()
 
 		pbadapter.RegisterSite(app, pbadapter.SiteConfig{
-			PublicDir: writeSite(t), Renderer: pbssr.Config{AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop")},
+			PublicDir: writeSite(t), Renderer: pbssr.Config{
+				Fetch: fetch.Config{
+					AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop"),
+				},
+			},
 			AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
 		})
 		mux := buildTestMux(t, app)
@@ -748,7 +719,7 @@ globalThis.__PB_SSR__ = {
 	}
 }
 
-func TestSitePublicFSInDevModeUsesFixedBundle(t *testing.T) {
+func TestSitePublicFSInDevModeKeepsFirstBundle(t *testing.T) {
 	app, err := tests.NewTestAppWithConfig(core.BaseAppConfig{IsDev: true})
 	if err != nil {
 		t.Fatal(err)
@@ -790,7 +761,7 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 		"client/assets/app.js":    {Data: []byte("console.log('split-pb')")},
 		"server/secret.txt":       {Data: []byte("secret")},
 		"server/entry-server.cjs": {Data: []byte(`globalThis.__SPLIT_PB__={fetch(req,ctx){return new Response(ctx.template.replace('<!--ssr-->','SSR:'+new URL(req.url).pathname),{headers:{'content-type':'text/html'}})}};`)},
-		pbssr.BuildManifestPath:   {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
+		pbssr.BuildManifestPath:   {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
 	}
 
 	var readySite *pbadapter.Site
@@ -800,7 +771,11 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 		PublicFS: files,
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 		Warmup:   2,
-		Renderer: pbssr.Config{PoolSize: 2},
+		Renderer: pbssr.Config{
+			Runtime: runtime.Config{
+				PoolSize: 2,
+			},
+		},
 		OnReady: func(s *pbadapter.Site) {
 			readySite = s
 			readyIdle = s.Renderer().Stats().IdleVMs
@@ -932,8 +907,10 @@ func TestSiteStreamingAndPrecedence(t *testing.T) {
 		PublicFS: files,
 		Origin:   "https://site-origin.example",
 		Renderer: pbssr.Config{
-			AllowFetch: allowFixtureRoutes("GET /api/custom"),
-			Handler:    customHandler,
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes("GET /api/custom"),
+				Handler:    customHandler,
+			},
 		},
 		Handler: pbadapter.HandlerOptions{
 			Origin: "https://handler-origin.example",

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,9 +118,13 @@ globalThis.__PB_SSR__ = {
 	var renderer *pbssr.Renderer
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		renderer = pbssr.New(pbssr.Config{
-			AllowFetch:  allowFixtureRoutes("GET /api/collections/posts/records", "GET /ssr"),
-			BundleBytes: []byte(bundle),
-			Handler:     pbadapter.NewRouterHandler(app, e),
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+			},
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /ssr"),
+				Handler:    pbadapter.NewRouterHandler(app, e),
+			},
 		})
 		e.Router.GET("/ssr", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Origin: "https://example.com",
@@ -136,14 +142,18 @@ globalThis.__PB_SSR__ = {
 
 	// Missing bundle fallback route.
 	missingRenderer := pbssr.New(pbssr.Config{
-		BundlePath: filepath.Join(t.TempDir(), "does-not-exist.cjs"),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleFile(filepath.Join(t.TempDir(), "does-not-exist.cjs")).WithDevReload(),
+		},
 	})
 	defer missingRenderer.Close()
 
 	// Busy renderer fallback route.
 	busyRenderer := pbssr.New(pbssr.Config{
-		BundleBytes:   []byte(bundle),
-		MaxConcurrent: 1,
+		Runtime: runtime.Config{
+			Bundle:        runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+			MaxConcurrent: 1,
+		},
 	})
 	defer busyRenderer.Close()
 
@@ -221,21 +231,25 @@ globalThis.__PB_SSR__ = {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	blockingRenderer := pbssr.New(pbssr.Config{
-		AllowFetch: allowFixtureRoutes("GET /block"),
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     await fetch("/block");
     return new Response("ok");
   }
 };
-`),
-		MaxConcurrent: 1,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			close(entered)
-			<-release
-			w.WriteHeader(http.StatusOK)
-		}),
+`)).WithDevReload(),
+			MaxConcurrent: 1,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /block"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-release
+				w.WriteHeader(http.StatusOK)
+			}),
+		},
 	})
 	defer blockingRenderer.Close()
 
@@ -319,10 +333,14 @@ globalThis.__PB_SSR__ = {
 	var renderer *pbssr.Renderer
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		renderer = pbssr.New(pbssr.Config{
-			AllowFetch:  allowFixtureRoutes("GET /api/health"),
-			BundleBytes: []byte(bundle),
-			Handler:     pbadapter.NewRouterHandler(app, e),
-			OnInitVM:    pbadapter.BindJSVM(app),
+			Runtime: runtime.Config{
+				Bundle:   runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+				OnInitVM: pbadapter.BindJSVM(app),
+			},
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes("GET /api/health"),
+				Handler:    pbadapter.NewRouterHandler(app, e),
+			},
 		})
 		e.Router.GET("/direct", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Origin: "https://example.com",
@@ -417,15 +435,19 @@ globalThis.__PB_SSR__ = {
 	})
 
 	renderer = pbssr.New(pbssr.Config{
-		AllowFetch:  allowFixtureRoutes("GET /api/collections/posts/records"),
-		BundleBytes: []byte(ssrBundle),
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if routerHandler == nil {
-				http.Error(w, "handler not ready", http.StatusInternalServerError)
-				return
-			}
-			routerHandler.ServeHTTP(w, r)
-		}),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(ssrBundle)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if routerHandler == nil {
+					http.Error(w, "handler not ready", http.StatusInternalServerError)
+					return
+				}
+				routerHandler.ServeHTTP(w, r)
+			}),
+		},
 	})
 	defer renderer.Close()
 
@@ -654,16 +676,22 @@ globalThis.__PB_SSR__ = {
 
 	var renderer *pbssr.Renderer
 	missingRenderer := pbssr.New(pbssr.Config{
-		BundlePath: filepath.Join(t.TempDir(), "missing.cjs"),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleFile(filepath.Join(t.TempDir(), "missing.cjs")).WithDevReload(),
+		},
 	})
 	defer missingRenderer.Close()
 
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		renderer = pbssr.New(pbssr.Config{
-			AllowFetch:    allowFixtureRoutes("GET /api/slow"),
-			BundleBytes:   []byte(bundle),
-			RenderTimeout: 2 * time.Second,
-			Handler:       pbadapter.NewRouterHandler(app, e),
+			Runtime: runtime.Config{
+				Bundle:        runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+				RenderTimeout: 2 * time.Second,
+			},
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes("GET /api/slow"),
+				Handler:    pbadapter.NewRouterHandler(app, e),
+			},
 		})
 		e.Router.GET("/api/slow", func(re *core.RequestEvent) error {
 			close(slowEntered)
@@ -759,7 +787,9 @@ globalThis.__PB_SSR__ = {
 `
 
 	renderer := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(bundle),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+		},
 	})
 	defer renderer.Close()
 
@@ -855,8 +885,10 @@ globalThis.__PB_SSR__ = {
 `
 
 	renderer := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(bundle),
-		PoolSize:    1,
+		Runtime: runtime.Config{
+			Bundle:   runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+			PoolSize: 1,
+		},
 	})
 	defer renderer.Close()
 

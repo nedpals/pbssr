@@ -3,6 +3,8 @@ package pbssr
 import (
 	"bytes"
 	"errors"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -19,22 +21,20 @@ import (
 
 func writeSiteFiles(t *testing.T, dir string, withManifest bool) {
 	t.Helper()
-	for _, sub := range []string{"server", "assets", "sub"} {
+	for _, sub := range []string{"server", "client/assets", "client/sub"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><html><body>SHELL<!--ssr--></body></html>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "assets", "app.js"), []byte("console.log('hi')"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "sw.js"), []byte("// sw"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.webmanifest"), []byte(`{"name":"app"}`), 0o600); err != nil {
-		t.Fatal(err)
+	for name, content := range map[string]string{
+		"client/index.html":           "<!doctype html><html><body>SHELL<!--ssr--></body></html>",
+		"client/assets/app.js":        "console.log('hi')",
+		"client/sw.js":                "// sw",
+		"client/manifest.webmanifest": `{"name":"app"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	entryRel := "server/entry-server.cjs"
@@ -42,10 +42,10 @@ func writeSiteFiles(t *testing.T, dir string, withManifest bool) {
 	if withManifest {
 		entryRel = "server/custom.cjs"
 		globalName = "__CUSTOM_SSR__"
-		manifest := `{"version":1,"entry":"` + entryRel + `","globalName":"` + globalName + `","template":"index.html"}`
-		if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	}
+	manifest := `{"version":2,"kind":"ssr","entry":"` + entryRel + `","global":"` + globalName + `","template":"client/index.html","clientDir":"client"}`
+	if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	bundle := `globalThis.` + globalName + ` = {
   fetch(request, ctx) {
@@ -108,8 +108,13 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 		}
 	}
 	subProbe := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { async fetch() { const r = await globalThis.fetch('/'); return new Response(String(r.status), { status: 200 }); } };`),
-		Handler:     site, AllowFetch: allowFixtureRoutes("GET /"),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { async fetch() { const r = await globalThis.fetch('/'); return new Response(String(r.status), { status: 200 }); } };`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			Handler:    site,
+			AllowFetch: allowFixtureRoutes("GET /"),
+		},
 	})
 	defer subProbe.Close()
 	subRes, err := subProbe.Fetch(httptest.NewRequest(http.MethodGet, "/probe", nil), FetchOptions{})
@@ -181,7 +186,7 @@ func TestSitePublicFSNeverSetsBuildDirAndPreservesHeaders(t *testing.T) {
 	site, err := NewSite(SiteConfig{
 		PublicDir:    "/should/not/be/used",
 		PublicFS:     fsys,
-		Dev:          true, // Cache disabled in Dev, FixedBundle still true because PublicFS != nil.
+		Dev:          true, // Cache is disabled in Dev mode.
 		AllowMethods: []string{http.MethodGet, http.MethodPost},
 	})
 	if err != nil {
@@ -246,7 +251,7 @@ func TestSiteDevReloadsTemplateAndAllowMissingBuild(t *testing.T) {
 	if err != nil || !strings.Contains(tpl1, "SHELL") {
 		t.Fatalf("Template 1 = %q, %v", tpl1, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>UPDATED<!--ssr--></html>"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<html>UPDATED<!--ssr--></html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tpl2, err := siteDev.Template()
@@ -271,7 +276,7 @@ func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "server", "secret.txt"), []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"version":1,"entry":"server/app.cjs","globalName":"__SPLIT_SSR__","template":"client/index.html","clientDir":"client"}`
+	manifest := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"__SPLIT_SSR__","template":"client/index.html","clientDir":"client"}`
 	if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -292,9 +297,13 @@ func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
 	}
 
 	site, err := NewSite(SiteConfig{
-		PublicDir:       dir,
-		Warmup:          2,
-		Renderer:        Config{PoolSize: 2},
+		PublicDir: dir,
+		Warmup:    2,
+		Renderer: Config{
+			Runtime: runtime.Config{
+				PoolSize: 2,
+			},
+		},
 		FallbackToShell: true,
 		FallbackOn5xx:   new(true),
 	})
@@ -385,7 +394,11 @@ func TestSiteHandlerPrecedence(t *testing.T) {
 		PublicFS: files,
 		Origin:   "https://example.test",
 		Handler:  siteHandler,
-		Renderer: Config{AllowFetch: allowFixtureRoutes("GET /api/ping")},
+		Renderer: Config{
+			Fetch: fetch.Config{
+				AllowFetch: allowFixtureRoutes("GET /api/ping"),
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +416,12 @@ func TestSiteHandlerPrecedence(t *testing.T) {
 		PublicFS: files,
 		Origin:   "https://example.test",
 		Handler:  siteHandler,
-		Renderer: Config{Handler: rendererHandler, AllowFetch: allowFixtureRoutes("GET /api/ping")},
+		Renderer: Config{
+			Fetch: fetch.Config{
+				Handler:    rendererHandler,
+				AllowFetch: allowFixtureRoutes("GET /api/ping"),
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -507,10 +525,17 @@ func TestSiteStreamingAndFallback(t *testing.T) {
 
 func TestSiteDevErrorVisibility(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(`<html>SHELL</html>`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte(`<html>SHELL</html>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
+	if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bundle := `globalThis.__PB_SSR__ = {
@@ -533,24 +558,26 @@ func TestSiteDevErrorVisibility(t *testing.T) {
 		Dev:           true,
 		FallbackOn5xx: new(true),
 		Renderer: Config{
-			Logger: func(level string, args ...any) {
-				mu.Lock()
-				logged = append(logged, level+":"+strings.TrimSpace(strings.Join(func() []string {
-					s := make([]string, len(args))
-					for i, a := range args {
-						s[i] = strings.TrimSpace(strings.ReplaceAll(func() string {
-							if err, ok := a.(error); ok {
-								return err.Error()
-							}
-							if str, ok := a.(string); ok {
-								return str
-							}
-							return ""
-						}(), "\n", " "))
-					}
-					return s
-				}(), " ")))
-				mu.Unlock()
+			Runtime: runtime.Config{
+				Logger: func(level string, args ...any) {
+					mu.Lock()
+					logged = append(logged, level+":"+strings.TrimSpace(strings.Join(func() []string {
+						s := make([]string, len(args))
+						for i, a := range args {
+							s[i] = strings.TrimSpace(strings.ReplaceAll(func() string {
+								if err, ok := a.(error); ok {
+									return err.Error()
+								}
+								if str, ok := a.(string); ok {
+									return str
+								}
+								return ""
+							}(), "\n", " "))
+						}
+						return s
+					}(), " ")))
+					mu.Unlock()
+				},
 			},
 		},
 	})
@@ -599,10 +626,12 @@ func TestSiteDevErrorVisibility(t *testing.T) {
 		PublicDir: dir,
 		Dev:       false,
 		Renderer: Config{
-			Logger: func(level string, args ...any) {
-				if level == "error" {
-					prodLogged++
-				}
+			Runtime: runtime.Config{
+				Logger: func(level string, args ...any) {
+					if level == "error" {
+						prodLogged++
+					}
+				},
 			},
 		},
 	})
@@ -620,10 +649,17 @@ func TestSiteDevErrorVisibility(t *testing.T) {
 
 func TestSiteDevFallbackHeader(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>SHELL</html>"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<html>SHELL</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
+	if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bundle := `globalThis.__PB_SSR__ = {
@@ -703,10 +739,14 @@ func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
 	register := func(mount, name string) *Site {
 		t.Helper()
 		site, err := NewSite(SiteConfig{
-			MountPath:    mount,
-			Origin:       "https://example.test",
-			Handler:      mux,
-			Renderer:     Config{AllowFetch: allowFixtureRoutes("GET /api/ping", "GET /console/login")},
+			MountPath: mount,
+			Origin:    "https://example.test",
+			Handler:   mux,
+			Renderer: Config{
+				Fetch: fetch.Config{
+					AllowFetch: allowFixtureRoutes("GET /api/ping", "GET /console/login"),
+				},
+			},
 			AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
 			PublicFS: fstest.MapFS{
 				"index.html":    {Data: []byte("<html>" + name + "-shell</html>")},
@@ -786,7 +826,7 @@ func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
 }
 
 func TestSiteValidateAssets(t *testing.T) {
-	const manifest = `{"version":1,"entry":"server/app.js","globalName":"App","template":"server/page.html","clientDir":"public"}`
+	const manifest = `{"version":2,"kind":"ssr","entry":"server/app.js","global":"App","template":"server/page.html","clientDir":"public"}`
 	const bundle = `var App = {fetch(req, ctx) { return new Response(ctx.template) }}`
 	for _, tc := range []struct {
 		name, want string
@@ -868,7 +908,7 @@ func TestSiteValidateAssets(t *testing.T) {
 func TestSiteValidateDevTemplate(t *testing.T) {
 	dir := t.TempDir()
 	writeSiteFiles(t, dir, true)
-	template := filepath.Join(dir, "index.html")
+	template := filepath.Join(dir, "client", "index.html")
 	if err := os.Remove(template); err != nil {
 		t.Fatal(err)
 	}

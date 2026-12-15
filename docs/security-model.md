@@ -193,13 +193,13 @@ and [fallback configuration](../DOCS.md#page-fallback).
 
 Keep source immutable by default. Validate its size, the manifest, entry point, templates and mount. Keep public and private roots separate and prevent symlinks from taking file reads outside the allowed root. Never let a request select code to run.
 
-Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization, global resolution and adapter entry checks before atomic publication. Both explicit [startup validation](../DOCS.md#startup-validation) and implicit publication (`Run`, `Warmup`, `CheckedRevision` and reload) enforce the owning layer's callable contract for [HTTP](../renderer_validate_test.go), [cache](../cache_revision_test.go) and [email](../email/email_test.go) before swapping revisions, preserving standby pools and cache entries on rejection while standalone `runtime.New` keeps global-only checks and legacy render-only email remains supported for `Render`. Site also checks its page template, configured client directory, manifest capability requirements and active built-in fallback shell. Manifest syntax, v1/v2 `kind`/`global`/`requires` reconciliation and path/map overlap checks run during Site construction (including disk `<entry>.map` symlink checks in [client root tests](../client_root_test.go)). These checks establish the entry shape, declared capabilities and asset availability. Application tests must still exercise real requests and output encoding. Document deployment in [architecture](../ARCHITECTURE.md).
+Cover disk, embedded and in-memory bundles in [site tests](../site_test.go). Check that file reads stay within the allowed directories and confirm that clients can't download private bundles or source maps. The [runtime revision tests](../runtime/revision_test.go) cover VM initialization, global resolution and adapter entry checks before atomic publication. Both explicit [startup validation](../DOCS.md#startup-validation) and implicit publication (`Run`, `Warmup`, `CheckedRevision` and reload) enforce the owning layer's callable contract for [HTTP](../renderer_validate_test.go), [cache](../cache_revision_test.go) and [email](../email/email_test.go) before swapping revisions, preserving standby pools and cache entries on rejection while standalone `runtime.New` keeps global-only checks. Site also checks its page template, configured client directory, manifest capability requirements, and active built-in fallback shell. Manifest syntax, `kind`/`global`/`requires` validation, and path/map overlap checks run during Site construction (including disk `<entry>.map` symlink checks in [client root tests](../client_root_test.go)). These checks establish the entry shape, declared capabilities and asset availability. Application tests must still exercise real requests and output encoding. Document deployment in [architecture](../ARCHITECTURE.md).
 
 The [manifest and mount fuzz targets](../site_path_properties_test.go) use an
 in-memory descriptor and literal site paths. They exercise file and directory
-names, split-layout overlap, legacy descriptor forms and mount prefix boundaries.
-The disk [split-root](../client_root_test.go) and [flat-root](../legacy_static_test.go)
-regressions cover filesystem identity and root lifetime separately.
+names, split-layout overlap, and mount prefix boundaries.
+The disk [split-root tests](../client_root_test.go) cover filesystem containment,
+alias rejection, and root lifetime.
 
 ### Browser output (#128, #134)
 
@@ -292,42 +292,29 @@ When a guarantee changes, update this contract, the linked tests, the results an
 
 ## Disk static asset containment
 
-For disk-backed builds with an explicit split `clientDir`, static asset access is
-rooted at the resolved client directory, which must be a strict descendant of
-the resolved build directory. When the renderer reads its bundle from disk,
-the bundle path cannot resolve inside the client root. Symlinks in that
-directory are subject to the client root boundary. Construction rejects overlaps
-with the resolved private manifest and entry directories.
-
-Flat disk builds use the build directory as their static root. The asset policy
-covers the top-level `server` and `.vite` paths, the PBSSR descriptor, the default
-and manifest bundle entries, any configured disk bundle, and conventional
-`<bundle>.map` sidecars. It checks path spelling without regard to case, and
-compares filesystem identity against the known private paths and directories.
-This covers hard links to known artifacts and files or directories reached by
-following an alias from a known private path. Site also records resolved bundle
-paths and their sidecars at construction. Recreate the Site after changing the
-manifest or retargeting private aliases.
-
-Flat asset paths must use regular files and real directories. The static view
-rejects symbolic links at any component, including public-to-public links,
-and filters directory listings through the same checks. The policy governs
-HTTP static reads and callers of `StaticFS()`. Template, shell and runtime
-bundle sources are trusted operator inputs. Caller-supplied filesystems are
-trusted as provided.
+For disk-backed builds, static asset access is rooted at the resolved `clientDir`
+from `server/pbssr-manifest.json`. The client directory must be a strict
+descendant of the resolved build directory. When the renderer reads its bundle
+from disk, the bundle path cannot resolve inside the client root. Symlinks in
+that directory are subject to the client root boundary. Construction rejects
+overlaps with the resolved private manifest and entry directories, and disk
+builds without a manifest `clientDir` are rejected.
 
 Operators must control the provenance and write access of the whole build tree.
 Keep the tree stable during lookups and keep private artifacts out of public
-locations, including copies, untracked hard links and custom-named source maps.
+locations, including copies, untracked hard links, and custom-named source maps.
 `os.Root` allows crossing filesystem mount points, including bind mounts.
 Operators control what is mounted under the static root. Close the Site to
 release its owned root. On platforms with directory-handle roots, renaming the
 build root keeps static reads tied to the original directory until Close.
 
-The [legacy static tests](../legacy_static_test.go) cover rooted reads, known
-artifact aliases, filtered directory iteration, root lifetime and absent builds.
-The [PocketBase Site tests](../pocketbase/site_test.go) exercise the same asset
-policy through the normal mounted catch-all.
+Caller-supplied filesystems are trusted as provided. When a caller's manifest
+omits `clientDir`, `Site` serves that filesystem as given.
+
+The [client root tests](../client_root_test.go) cover rooted reads, private
+aliases, outside-build roots, source map symlinks, and root lifetime. The
+[Site tests](../site_test.go) and [PocketBase Site tests](../pocketbase/site_test.go)
+exercise the same asset policy through HTTP and mounted catch-all routes.
 
 ## Residual risks
 

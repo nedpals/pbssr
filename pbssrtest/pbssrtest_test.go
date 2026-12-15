@@ -137,13 +137,15 @@ func TestCleanupRunsDeterministicallyOnFailureAndCompletion(t *testing.T) {
 		fake := newFakeTB(t)
 
 		cfg, obs := pbssrtest.WithRendererObserver(pbssr.Config{
-			PoolSize:    2,
-			BundleBytes: []byte(minimalSSRBundle),
-			Modules: []runtime.Module{
-				runtime.ModuleFunc(func(v *runtime.VM) error {
-					v.OnDispose(func() { disposed.Add(1) })
-					return nil
-				}),
+			Runtime: runtime.Config{
+				Bundle:   runtime.BundleBytes("", []byte(minimalSSRBundle)).WithDevReload(),
+				PoolSize: 2,
+				Modules: []runtime.Module{
+					runtime.ModuleFunc(func(v *runtime.VM) error {
+						v.OnDispose(func() { disposed.Add(1) })
+						return nil
+					}),
+				},
 			},
 		})
 
@@ -197,12 +199,14 @@ func TestCleanupRunsDeterministicallyOnFailureAndCompletion(t *testing.T) {
 				Origin:   "https://example.test",
 				Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 				Renderer: pbssr.Config{
-					PoolSize: 1,
-					Modules: []runtime.Module{
-						runtime.ModuleFunc(func(v *runtime.VM) error {
-							v.OnDispose(func() { disposed.Add(1) })
-							return nil
-						}),
+					Runtime: runtime.Config{
+						PoolSize: 1,
+						Modules: []runtime.Module{
+							runtime.ModuleFunc(func(v *runtime.VM) error {
+								v.OnDispose(func() { disposed.Add(1) })
+								return nil
+							}),
+						},
 					},
 				},
 			})
@@ -226,7 +230,11 @@ func TestCleanupRunsDeterministicallyOnFailureAndCompletion(t *testing.T) {
 	})
 
 	t.Run("NewCache cleanup closes cache deterministically", func(t *testing.T) {
-		r := pbssrtest.NewRenderer(t, pbssr.Config{BundleBytes: []byte(minimalSSRBundle)})
+		r := pbssrtest.NewRenderer(t, pbssr.Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(minimalSSRBundle)).WithDevReload(),
+			},
+		})
 		var cache *pbssr.ResponseCache
 		t.Run("inner", func(t *testing.T) {
 			cache = pbssrtest.NewCache(t, r, pbssr.CacheConfig{TTL: time.Minute})
@@ -239,7 +247,9 @@ func TestCleanupRunsDeterministicallyOnFailureAndCompletion(t *testing.T) {
 	t.Run("NewRenderer and NewSite fail fast on invalid bundle and AllowMissingBuild skips eager validation", func(t *testing.T) {
 		msg := expectFatal(t, func(fake *fakeTB) {
 			pbssrtest.NewRenderer(fake, pbssr.Config{
-				BundleBytes: []byte(`globalThis.__PB_SSR__ = {};`),
+				Runtime: runtime.Config{
+					Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {};`)).WithDevReload(),
+				},
 			})
 		})
 		if !strings.Contains(msg, "Validate") {
@@ -270,7 +280,8 @@ func TestProductionSecurityDefaultsPreserved(t *testing.T) {
 	t.Parallel()
 
 	r := pbssrtest.NewRenderer(t, pbssr.Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = {
 				async fetch() {
 					let fetchDenied = false;
@@ -287,7 +298,8 @@ func TestProductionSecurityDefaultsPreserved(t *testing.T) {
 					});
 				},
 			};
-		`),
+		`)).WithDevReload(),
+		},
 	})
 
 	eff := r.EffectiveConfig()
@@ -417,7 +429,8 @@ func TestRunRendererScenarios(t *testing.T) {
 	t.Run("public pure SSR route runs all scenarios", func(t *testing.T) {
 		t.Parallel()
 		cfg := pbssr.Config{
-			BundleBytes: []byte(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`
 				globalThis.__PB_SSR__ = {
 					async fetch(req) {
 						const path = new URL(req.url).pathname;
@@ -426,7 +439,8 @@ func TestRunRendererScenarios(t *testing.T) {
 						});
 					},
 				};
-			`),
+			`)).WithDevReload(),
+			},
 		}
 		pbssrtest.RunRendererScenarios(t, cfg, pbssrtest.PublicScenarios(), func(ctx context.Context, r *pbssr.Renderer, opts pbssr.FetchOptions) error {
 			req := httptest.NewRequest(http.MethodGet, "/articles/hello", nil).WithContext(ctx)
@@ -446,7 +460,8 @@ func TestRunRendererScenarios(t *testing.T) {
 	t.Run("sensitive route verifies fresh VM isolation", func(t *testing.T) {
 		t.Parallel()
 		cfg := pbssr.Config{
-			BundleBytes: []byte(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`
 				let lastUser = null;
 				globalThis.__PB_SSR__ = {
 					fetch(req) {
@@ -458,7 +473,8 @@ func TestRunRendererScenarios(t *testing.T) {
 						});
 					},
 				};
-			`),
+			`)).WithDevReload(),
+			},
 		}
 
 		var seq atomic.Int32

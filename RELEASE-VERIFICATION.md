@@ -213,8 +213,7 @@ Vite 6.4 and newer supported lines.
 The PBSSR workflow retains the Linux Go race suite and Vite 5–8 matrix. Its
 native core jobs run vet and the full core Go suite on macOS with the race
 detector and on Windows with CGO disabled. The filesystem tests run on both
-platforms. The legacy root lifetime test skips on Windows because an open
-root prevents renaming the directory it holds.
+platforms. The root lifetime test skips on Windows because an open root prevents renaming the directory it holds.
 
 The PBSSR fuzz workflow runs the expanded nine-target script for three seconds
 per target on pull requests. Weekly and manual runs use 30 seconds per target

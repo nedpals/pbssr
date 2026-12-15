@@ -45,9 +45,10 @@ type SiteConfig struct {
 	// Renderer overrides bounded defaults for the underlying SSR Renderer.
 	// When AcquireTimeout is zero on both Renderer and Renderer.Runtime, Site defaults it to 2s
 	// so short concurrent bursts queue briefly; set a negative value (for example -1) to fail immediately.
-	// Runtime.Bundle retains its own reload policy. Site fixes legacy sources
-	// when PublicFS is set or Dev is false. The selected Fetch policy
-	// uses SiteConfig.Handler if it has no handler of its own.
+	// Runtime.Bundle retains its own reload policy. When no source is set,
+	// Site selects the manifest entry and fixes it for embedded or production
+	// builds. The selected Fetch policy uses SiteConfig.Handler if it has no
+	// handler of its own.
 	Renderer Config
 	// Handler handles in-process same-origin API subrequests issued via fetch() during SSR.
 	// Used when the selected Fetch policy has no handler.
@@ -116,9 +117,6 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 	if c.Observer == nil {
 		c.Observer = cfg.Observer
 	}
-	if cfg.PublicFS != nil {
-		c.BuildDir = "" // Legacy disk default does not apply to embedded Sites.
-	}
 	r := c.runtimeConfig()
 	if r.AcquireTimeout == 0 {
 		r.AcquireTimeout = defaultSiteAcquireTimeout
@@ -127,13 +125,8 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 		entry := "server/entry-server.cjs"
 		if manifest != nil {
 			entry = manifest.EffectiveEntry()
-			if cfg.Dev && cfg.PublicFS == nil && manifest.Generation != nil {
-				// Legacy/reload-oriented callers follow the stable symlink. Site Dev
-				// requests use per-generation renderers pinned from the manifest.
-				entry = manifest.Entry
-			}
 			if r.GlobalName == "" {
-				r.GlobalName = manifest.GlobalName
+				r.GlobalName = manifest.EffectiveGlobal()
 			}
 		}
 		if cfg.PublicFS != nil {
@@ -144,12 +137,6 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 				r.Bundle = r.Bundle.WithDevReload()
 			}
 		}
-	} else if r.Bundle.IsZero() {
-		// Preserve Site's legacy path and metadata reload conventions.
-		if cfg.PublicFS == nil && r.BuildDir == "" {
-			r.BuildDir = cfg.PublicDir
-		}
-		r.FixedBundle = cfg.PublicFS != nil || !cfg.Dev
 	}
 	effective := c.normalize(r)
 	if effective.Fetch.Handler == nil {
@@ -288,19 +275,11 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 
 	if cfg.PublicFS == nil && files != nil && clientDir == "" {
-		dir, err := filepath.Abs(cfg.PublicDir)
-		if err != nil {
-			return nil, fmt.Errorf("pbssr: public directory: %w", err)
+		if !cfg.AllowMissingBuild || manifest != nil {
+			return nil, errors.New("pbssr: disk builds require server/pbssr-manifest.json with clientDir")
 		}
-		staticRoot, err = os.OpenRoot(dir)
-		if err != nil {
-			if !cfg.AllowMissingBuild || !errors.Is(err, fs.ErrNotExist) {
-				return nil, fmt.Errorf("pbssr: public directory: %w", err)
-			}
-			staticFS = nil
-		} else {
-			staticFS = newLegacyStaticFS(staticRoot, manifest, diskBundle)
-		}
+		// A directory that exists before its first build has no manifest yet.
+		staticFS = nil
 	}
 
 	renderer := newRenderer(effective)
@@ -845,9 +824,6 @@ func (s *Site) SitePath(req *http.Request) (string, bool) {
 // IsPrivatePath reports whether a cleaned URL path targets private server/build artifacts or API routes.
 func (s *Site) IsPrivatePath(cleanPath string) bool {
 	relative := strings.TrimPrefix(cleanPath, "/")
-	if legacy, ok := s.staticFS.(*legacyStaticFS); ok && legacy.privatePath(relative) {
-		return true
-	}
 	first, _, _ := strings.Cut(relative, "/")
 	return strings.EqualFold(first, "server") || first == "api" || first == "_" || first == ".vite" ||
 		(s.privateBundle != "" && (relative == s.privateBundle || relative == s.privateBundle+".map"))
@@ -883,9 +859,6 @@ func (s *Site) ResolveRequest(req *http.Request) SiteRoute {
 	relative := strings.TrimPrefix(clean, "/")
 	if s.staticFS != nil && relative != "" && fs.ValidPath(relative) {
 		info, err := fs.Stat(s.staticFS, relative)
-		if errors.Is(err, errLegacyStaticDenied) {
-			return SiteRoute{Status: http.StatusNotFound}
-		}
 		if err == nil && !info.IsDir() {
 			if req.Method != http.MethodGet && req.Method != http.MethodHead {
 				route.Status = http.StatusMethodNotAllowed

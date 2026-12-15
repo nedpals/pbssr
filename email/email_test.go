@@ -141,28 +141,6 @@ func TestRenderErrors(t *testing.T) {
 	}
 }
 
-func TestLegacyBundleWithoutTemplateCode(t *testing.T) {
-	r := email.New(email.Config{BundleBytes: []byte(`
-		globalThis.__PB_EMAIL__ = {
-			async render(name) {
-				if (name === "welcome") return {html: "<p>Hello</p>"};
-				throw new Error('pbssr/email: unknown template "' + name + '" (available: welcome)');
-			}
-		};`)})
-	defer r.Close()
-	if msg, err := r.Render(t.Context(), "welcome", nil); err != nil || msg.HTML != "<p>Hello</p>" {
-		t.Fatalf("legacy render: %+v, %v", msg, err)
-	}
-	if _, err := r.Render(t.Context(), "", nil); !errors.Is(err, email.ErrTemplateNotFound) {
-		t.Fatalf("empty name: %v", err)
-	}
-	_, err := r.Render(t.Context(), "missing", nil)
-	var js *runtime.JSError
-	if errors.Is(err, email.ErrTemplateNotFound) || !errors.As(err, &js) || js.Code != "" {
-		t.Fatalf("unmarked error should pass through: %v", err)
-	}
-}
-
 func TestRenderTimeoutAndClose(t *testing.T) {
 	r := email.New(email.Config{
 		BundleBytes: []byte(sampleEmailBundle),
@@ -213,7 +191,7 @@ func TestTemplatesListAndWarmup(t *testing.T) {
 	}
 }
 
-func TestDevReloadVsFixedBundle(t *testing.T) {
+func TestDevReloadVsStableBundle(t *testing.T) {
 	v1 := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>v1</p>", text: "v1" }; }, list() { return []; } };`
 	v2 := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>v2</p>", text: "v2" }; }, list() { return []; } };`
 
@@ -477,59 +455,19 @@ func TestEmailRejectsInvalidPublication(t *testing.T) {
 	}
 }
 
-func TestEmailLegacyRenderOnlyPublication(t *testing.T) {
-	const v1 = `var Mail = { render(name) { return { html: "<p>v1:" + name + "</p>" }; } }`
-	const v2 = `var Mail = { default: { render(name) { return { html: "<p>v2:" + name + "</p>" }; } } }`
-	files := fstest.MapFS{"entry": {Data: []byte(v1)}}
+func TestEmailRenderOnlyBundleRejected(t *testing.T) {
+	const renderOnly = `var Mail = { render(name) { return { html: "<p:" + name + "</p>" }; } }`
+	files := fstest.MapFS{"entry": {Data: []byte(renderOnly)}}
 	r := email.New(email.Config{GlobalName: "Mail", Runtime: runtime.Config{
-		Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+		Bundle: runtime.BundleFS(files, "entry"),
 	}})
 	defer r.Close()
 	ctx := t.Context()
-
-	// Explicit validation, Warmup, Templates and CheckedRevision require list on cold start.
 	if err := r.Validate(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 0 {
-		t.Fatalf("cold Validate: %v rev=%d", err, r.Runtime().Revision())
+		t.Fatalf("Validate: %v rev=%d", err, r.Runtime().Revision())
 	}
-	if err := r.Warmup(ctx, 1); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 0 {
-		t.Fatalf("cold Warmup: %v rev=%d", err, r.Runtime().Revision())
-	}
-	if _, err := r.Templates(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 0 {
-		t.Fatalf("cold Templates: %v rev=%d", err, r.Runtime().Revision())
-	}
-	if rev, err := r.Runtime().CheckedRevision(ctx); err == nil || !strings.Contains(err.Error(), "list") || rev != 0 {
-		t.Fatalf("cold CheckedRevision: %d %v", rev, err)
-	}
-
-	// Render publishes a legacy render-only bundle in one VM.
-	before := r.Stats()
-	if msg, err := r.Render(ctx, "welcome", nil); err != nil || msg.HTML != "<p>v1:welcome</p>" || r.Runtime().Revision() != 1 || r.Stats().VMCreations != before.VMCreations+1 {
-		t.Fatalf("cold Render: %+v %v before=%+v after=%+v", msg, err, before, r.Stats())
-	}
-
-	// Validate and Templates still fail on the published render-only bundle without clearing revision 1.
-	if err := r.Validate(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 1 {
-		t.Fatalf("published Validate: %v rev=%d", err, r.Runtime().Revision())
-	}
-	if _, err := r.Templates(ctx); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 1 {
-		t.Fatalf("published Templates: %v rev=%d", err, r.Runtime().Revision())
-	}
-
-	// Non-callable list or broken render is rejected even on Render, preserving standby revision 1.
-	for _, bad := range []string{
-		`var Mail = { render() { return { html: "x" }; }, list: false }`,
-		`var Mail = { render: 1 }`,
-	} {
-		files["entry"].Data = []byte(bad)
-		if _, err := r.Render(ctx, "welcome", nil); err == nil || r.Runtime().Revision() != 1 {
-			t.Fatalf("bad(%s): %v rev=%d", bad, err, r.Runtime().Revision())
-		}
-	}
-
-	// Valid legacy render-only replacement publishes at revision 2.
-	files["entry"].Data = []byte(v2)
-	if msg, err := r.Render(ctx, "welcome", nil); err != nil || msg.HTML != "<p>v2:welcome</p>" || r.Runtime().Revision() != 2 {
-		t.Fatalf("reload Render: %+v %v rev=%d", msg, err, r.Runtime().Revision())
+	if _, err := r.Render(ctx, "welcome", nil); err == nil || !strings.Contains(err.Error(), "list") || r.Runtime().Revision() != 0 {
+		t.Fatalf("Render: %v rev=%d", err, r.Runtime().Revision())
 	}
 }
 

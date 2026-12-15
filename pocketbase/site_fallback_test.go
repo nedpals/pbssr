@@ -3,6 +3,7 @@ package pocketbase_test
 import (
 	"errors"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,7 +39,7 @@ func TestPocketBaseSiteFallbackPolicy(t *testing.T) {
 			t.Cleanup(app.Cleanup)
 			files := fstest.MapFS{
 				"index.html":                 {Data: []byte("shell marker")},
-				"server/pbssr-manifest.json": {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"server/template.html"}`)},
+				"server/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
 				"server/template.html":       {Data: []byte("template marker")},
 				"server/entry-server.cjs":    {Data: []byte(siteFallbackBundle)},
 			}
@@ -128,7 +129,11 @@ func TestPocketBaseHandlerOptionErrorPreservesAuthorizationStatus(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Cleanup)
-	renderer := pbssr.New(pbssr.Config{BundleBytes: []byte(siteFallbackBundle)})
+	renderer := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(siteFallbackBundle)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = renderer.Close() })
 	denied := router.NewForbiddenError("", nil)
 	handler := pbadapter.Handler(renderer, pbadapter.HandlerOptions{

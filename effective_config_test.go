@@ -50,14 +50,29 @@ func TestEffectiveConfigDefaults(t *testing.T) {
 func TestEffectiveConfigComposed(t *testing.T) {
 	r := pbssr.New(pbssr.Config{
 		Runtime: pbruntime.Config{
-			RenderTimeout: -1, MaxConcurrent: 3, MaxIdleTime: -1, MaxPendingTimers: 2,
+			RenderTimeout:        -1,
+			MaxConcurrent:        3,
+			MaxIdleTime:          -1,
+			MaxPendingTimers:     2,
 			DisableGlobalCleanup: true,
+			MaxPendingAsync:      7,
+			ExposeWindow:         true,
+			AcquireTimeout:       50 * time.Millisecond,
+			MaxRendersPerVM:      -3,
+			MaxAsyncWorkers:      8,
+			MaxTimerTicks:        10,
 		},
-		RenderTimeout: time.Second, MaxConcurrent: 5, MaxPendingAsync: 7, ExposeWindow: true,
-		AcquireTimeout: 50 * time.Millisecond, MaxRendersPerVM: -3, MaxAsyncWorkers: 8, MaxTimerTicks: 10,
-		MaxFetchCount: 2, MaxTotalFetchBytes: -3, MaxRequestBodyBytes: 15, MaxRequestHeaderBytes: -1,
-		MaxResponseBodyBytes: 17, MaxResponseHeaderBytes: 18,
-		Fetch: fetch.Config{MaxFetchCount: -1, MaxConcurrentFetches: 3, MaxRequestBodyBytes: 4, MaxFetchResponseBytes: 12},
+		Fetch: fetch.Config{
+			MaxFetchCount:         -1,
+			MaxConcurrentFetches:  3,
+			MaxRequestBodyBytes:   4,
+			MaxFetchResponseBytes: 12,
+			MaxTotalFetchBytes:    -3,
+		},
+		MaxRequestBodyBytes:    15,
+		MaxRequestHeaderBytes:  -1,
+		MaxResponseBodyBytes:   17,
+		MaxResponseHeaderBytes: 18,
 	})
 	t.Cleanup(func() { _ = r.Close() })
 	want := pbssr.EffectiveConfig{
@@ -95,42 +110,41 @@ func TestEffectiveConfigFetchCapabilities(t *testing.T) {
 	handler := http.NotFoundHandler()
 	transport := syntheticSnapshotTransport{}
 	for _, tt := range []struct {
-		name      string
-		nested    fetch.Config
-		flatBlock bool
-		want      pbssr.FetchCapabilities
+		name   string
+		nested fetch.Config
+		want   pbssr.FetchCapabilities
 	}{
-		{"flat grants", fetch.Config{}, false, pbssr.FetchCapabilities{
-			DefaultFetchHandler: true, InProcessFetchPolicy: true, OutboundFetchPolicyActive: true,
-			JSFetchCredentials: true, CustomFetchTransport: true,
-		}},
-		{"budget preserves flat grants", fetch.Config{MaxFetchCount: 1}, false, pbssr.FetchCapabilities{
-			DefaultFetchHandler: true, InProcessFetchPolicy: true, OutboundFetchPolicyActive: true,
-			JSFetchCredentials: true, CustomFetchTransport: true,
-		}},
-		{"nested handler replaces flat grants", fetch.Config{Handler: handler}, false, pbssr.FetchCapabilities{
+		{"no grants", fetch.Config{}, pbssr.FetchCapabilities{}},
+		{"budget only", fetch.Config{MaxFetchCount: 1}, pbssr.FetchCapabilities{}},
+		{"handler only", fetch.Config{Handler: handler}, pbssr.FetchCapabilities{
 			DefaultFetchHandler: true,
 		}},
-		{"policy without a default handler", fetch.Config{AllowFetch: deny}, false, pbssr.FetchCapabilities{
+		{"policy without a default handler", fetch.Config{AllowFetch: deny}, pbssr.FetchCapabilities{
 			InProcessFetchPolicy: true,
 		}},
-		{"transport without a policy", fetch.Config{Transport: transport}, false, pbssr.FetchCapabilities{
+		{"transport without a policy", fetch.Config{Transport: transport}, pbssr.FetchCapabilities{
 			CustomFetchTransport: true,
 		}},
-		{"nested block wins", fetch.Config{DisableOutboundFetch: true}, false, pbssr.FetchCapabilities{
-			DefaultFetchHandler: true, InProcessFetchPolicy: true, JSFetchCredentials: true, CustomFetchTransport: true,
+		{"all grants", fetch.Config{
+			Handler: handler, AllowFetch: deny, AllowOutboundFetch: deny,
+			AllowJSCredentials: true, Transport: transport,
+		}, pbssr.FetchCapabilities{
+			DefaultFetchHandler: true, InProcessFetchPolicy: true, OutboundFetchPolicyActive: true,
+			JSFetchCredentials: true, CustomFetchTransport: true,
 		}},
-		{"flat block wins", fetch.Config{AllowOutboundFetch: deny}, true, pbssr.FetchCapabilities{}},
-		{"outbound policy uses built-in transport", fetch.Config{AllowOutboundFetch: deny}, false, pbssr.FetchCapabilities{
+		{"outbound disabled", fetch.Config{
+			Handler: handler, AllowFetch: deny, AllowOutboundFetch: deny,
+			AllowJSCredentials: true, Transport: transport, DisableOutboundFetch: true,
+		}, pbssr.FetchCapabilities{
+			DefaultFetchHandler: true, InProcessFetchPolicy: true,
+			JSFetchCredentials: true, CustomFetchTransport: true,
+		}},
+		{"outbound policy uses built-in transport", fetch.Config{AllowOutboundFetch: deny}, pbssr.FetchCapabilities{
 			OutboundFetchPolicyActive: true,
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := pbssr.New(pbssr.Config{
-				Handler: handler, AllowFetch: deny, AllowOutboundFetch: deny,
-				AllowJSCredentials: true, Transport: transport, DisableOutboundFetch: tt.flatBlock,
-				Fetch: tt.nested,
-			})
+			r := pbssr.New(pbssr.Config{Fetch: tt.nested})
 			t.Cleanup(func() { _ = r.Close() })
 			if got := r.EffectiveConfig().Capabilities; got != tt.want {
 				t.Fatalf("capabilities = %+v, want %+v", got, tt.want)
@@ -174,14 +188,14 @@ func TestEffectiveConfigRedaction(t *testing.T) {
 			Runtime: pbruntime.Config{
 				Bundle:     pbruntime.BundleBytes(bundleName, []byte(source)),
 				GlobalName: globalName,
+				OnInitVM:   func(*goja.Runtime) error { return nil },
+				Logger:     func(string, ...any) {},
 			},
-			TrustedProxy: proxy,
 			Fetch: fetch.Config{
 				AllowFetch: func(*http.Request) bool { return false },
 				Transport:  syntheticSnapshotTransport{Credential: credential},
 			},
-			OnInitVM: func(*goja.Runtime) error { return nil },
-			Logger:   func(string, ...any) {},
+			TrustedProxy: proxy,
 		},
 	})
 	if err != nil {

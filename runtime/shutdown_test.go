@@ -184,7 +184,10 @@ func TestShutdownDuringReloadAndWarmup(t *testing.T) {
 			}
 			return nil
 		})
-		r := runtime.New(runtime.Config{BundleFS: files, BundlePath: "bundle", Modules: []runtime.Module{mod}})
+		r := runtime.New(runtime.Config{
+			Modules: []runtime.Module{mod},
+			Bundle:  runtime.BundleFS(files, "bundle").WithDevReload(),
+		})
 		if err := r.Warmup(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}

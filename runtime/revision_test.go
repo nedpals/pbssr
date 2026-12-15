@@ -166,22 +166,24 @@ func TestCandidateHooksCanReloadAndClose(t *testing.T) {
 	}
 }
 
-func TestLegacyRevisionUsesMetadata(t *testing.T) {
+func TestRevisionUsesContentDigest(t *testing.T) {
 	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
-	r := runtime.New(runtime.Config{BundleFS: files, BundlePath: "entry"})
+	r := runtime.New(runtime.Config{
+		Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+	})
 	defer r.Close()
 	assertBundleVersion(t, r, 1)
 	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2)}
-	assertBundleVersion(t, r, 1) // same size and mtime
+	assertBundleVersion(t, r, 2) // same size and mtime still reloads on changed bytes
 	files["entry"] = &fstest.MapFile{Data: []byte("throw Error('bad build')")}
 	if err := r.Warmup(t.Context(), 1); err == nil || !strings.Contains(err.Error(), "bad build") {
-		t.Fatalf("bad legacy reload: %v", err)
+		t.Fatalf("bad reload: %v", err)
 	}
 	delete(files, "entry")
 	if _, err := r.Call(t.Context(), "version"); !errors.Is(err, runtime.ErrBundleNotFound) {
 		t.Fatalf("missing bundle: %v", err)
 	}
-	if st := r.Stats(); st.IdleVMs != 1 || st.BundleReloads != 1 {
+	if st := r.Stats(); st.IdleVMs != 1 || st.BundleReloads != 2 {
 		t.Fatalf("lost old state: %+v", st)
 	}
 	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2 + " ")}

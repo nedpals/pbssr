@@ -466,9 +466,9 @@ export interface TemplateAssets {
   /** Executable inline `<script>` blocks (such as Vite dev's React Refresh preamble). */
   inlineScripts: TemplateInlineScript[];
   /** Ordered stylesheet and modulepreload links preserving template order and safe attributes. */
-  headAssets?: TemplateLinkAsset[];
+  headAssets: TemplateLinkAsset[];
   /** Ordered executable inline and external scripts preserving template order and safe attributes. */
-  bodyAssets?: TemplateScriptAsset[];
+  bodyAssets: TemplateScriptAsset[];
 }
 
 const ATTR_PAIR = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;

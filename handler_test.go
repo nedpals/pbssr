@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,11 +15,19 @@ import (
 
 func TestHandlerRoutesDocumentsActionsAndSubrequests(t *testing.T) {
 	mux := http.NewServeMux()
-	r := New(Config{AllowFetch: allowFixtureRoutes("GET /loop", "GET /api/message"), Handler: mux, BundleBytes: []byte(`globalThis.__PB_SSR__={async fetch(req,ctx){
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__={async fetch(req,ctx){
   if(new URL(req.url).pathname==='/loop') return fetch('/loop');
   if(req.method==='POST') return new Response(null,{status:303,headers:{location:'/done','set-cookie':'saved=1'}});
   return new Response(ctx.title+':'+await(await fetch('/api/message')).text(),{headers:{'content-type':'text/html','set-cookie':'rendered=1'}});
- }};`)})
+ }};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /loop", "GET /api/message"),
+			Handler:    mux,
+		},
+	})
 	defer r.Close()
 	mux.HandleFunc("/api/message", func(w http.ResponseWriter, req *http.Request) { fmt.Fprint(w, "hello") })
 	mux.Handle("/", Handler(r, HandlerOptions{Options: func(*http.Request) (FetchOptions, error) {
@@ -74,7 +84,12 @@ func TestHandlerErrorMappingAndFallback(t *testing.T) {
 }
 
 func TestHandlerStreamingNeverAppendsFallbackAfterCommit(t *testing.T) {
-	r := New(Config{RenderTimeout: time.Second, BundleBytes: []byte(`globalThis.__PB_SSR__={fetch(){return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('shell'));},pull(c){c.error(new Error('stream failed'));}}));}};`)})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle:        runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__={fetch(){return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('shell'));},pull(c){c.error(new Error('stream failed'));}}));}};`)).WithDevReload(),
+			RenderTimeout: time.Second,
+		},
+	})
 	defer r.Close()
 	observed, fallback := false, false
 	w := httptest.NewRecorder()
@@ -85,7 +100,11 @@ func TestHandlerStreamingNeverAppendsFallbackAfterCommit(t *testing.T) {
 }
 
 func TestHandlerUsesResponseCache(t *testing.T) {
-	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__={fetch(){return new Response('cached')}};`)})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__={fetch(){return new Response('cached')}};`)).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	cache := NewResponseCache(r, CacheConfig{})
 	defer cache.Close()
@@ -105,12 +124,16 @@ func TestHandlerUsesResponseCache(t *testing.T) {
 }
 
 func TestHandlerFallbackOn5xx(t *testing.T) {
-	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__={fetch(req){
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__={fetch(req){
 		const path = new URL(req.url).pathname;
 		if (path === '/boom') return new Response('upstream boom', {status: 500});
 		if (path === '/missing') return new Response('not found', {status: 404});
 		return new Response('ok', {status: 200});
-	}};`)})
+	}};`)).WithDevReload(),
+		},
+	})
 	defer r.Close()
 
 	// FallbackOn5xx: true triggers OnError + Fallback on 500, passes through 404 and 200.

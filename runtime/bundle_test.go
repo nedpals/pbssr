@@ -71,10 +71,10 @@ func TestBundleInvalidAndCorruptSourceMaps(t *testing.T) {
 	const entrySource = "var __PB_SSR__ = { boom() { throw new Error('boom'); } };\n//# sourceMappingURL=entry.cjs.map\n"
 
 	for _, tc := range []struct {
-		name      string
-		source    string
-		mapData   string
-		secret    string
+		name    string
+		source  string
+		mapData string
+		secret  string
 	}{
 		{"invalid json", entrySource, `{not-json-secret-marker`, "not-json-secret-marker"},
 		{"empty file", entrySource, ``, ""},
@@ -133,7 +133,7 @@ func TestBundleInvalidSources(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// A configured but invalid Bundle still takes precedence.
-			r := runtime.New(runtime.Config{Bundle: tt.b, BundleBytes: []byte(bundleV1)})
+			r := runtime.New(runtime.Config{Bundle: tt.b})
 			defer r.Close()
 			err := r.Warmup(t.Context(), 1)
 			if err == nil || !strings.Contains(err.Error(), tt.want) || (tt.is != nil && !errors.Is(err, tt.is)) {
@@ -149,44 +149,13 @@ func TestBundleInvalidSources(t *testing.T) {
 	}
 }
 
-func TestBundleCopiesBytesAndOverridesLegacy(t *testing.T) {
+func TestBundleCopiesBytes(t *testing.T) {
 	src := []byte(bundleV1)
 	b := runtime.BundleBytes("copied.cjs", src).WithDevReload()
 	copy(src, bundleV2)
-	r := runtime.New(runtime.Config{
-		Bundle: b, BundleBytes: src, BuildDir: "ignored", BundlePath: "ignored.cjs",
-		BundleName: "ignored.cjs", BundleFS: fstest.MapFS{},
-	})
+	r := runtime.New(runtime.Config{Bundle: b})
 	defer r.Close()
 	assertBundleVersion(t, r, 1)
-}
-
-func TestBundleLegacyPrecedence(t *testing.T) {
-	root := t.TempDir()
-	server := filepath.Join(root, "server")
-	if err := os.Mkdir(server, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeBundle(t, filepath.Join(server, "entry-server.cjs"), bundleV1)
-	explicit := filepath.Join(root, "explicit.cjs")
-	writeBundle(t, explicit, bundleV2)
-	files := fstest.MapFS{"entry.cjs": {Data: []byte(bundleV1)}}
-	for _, tt := range []struct {
-		name string
-		cfg  runtime.Config
-		want int
-	}{
-		{"build dir fallback", runtime.Config{BuildDir: root}, 1},
-		{"explicit disk path", runtime.Config{BuildDir: root, BundlePath: explicit}, 2},
-		{"legacy absolute FS path", runtime.Config{BundleFS: files, BundlePath: "/entry.cjs"}, 1},
-		{"bytes before FS", runtime.Config{BundleFS: files, BundlePath: "/entry.cjs", BundleBytes: []byte(bundleV2)}, 2},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			r := runtime.New(tt.cfg)
-			defer r.Close()
-			assertBundleVersion(t, r, tt.want)
-		})
-	}
 }
 
 func TestBundleFileAndFSReload(t *testing.T) {
@@ -212,7 +181,7 @@ func TestBundleFileAndFSReload(t *testing.T) {
 				}
 			}
 			fixed := runtime.New(runtime.Config{Bundle: b})
-			dev := runtime.New(runtime.Config{Bundle: b.WithDevReload(), FixedBundle: true})
+			dev := runtime.New(runtime.Config{Bundle: b.WithDevReload()})
 			defer fixed.Close()
 			defer dev.Close()
 			// Construction happens before the entry exists.

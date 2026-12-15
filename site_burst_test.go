@@ -99,8 +99,12 @@ func TestSiteBurstAcquireTimeoutDefaultSucceeds(t *testing.T) {
 		Origin:   "https://example.test",
 		Handler:  apiMux,
 		Renderer: pbssr.Config{
-			MaxConcurrent: 2,
-			AllowFetch:    allow,
+			Runtime: runtime.Config{
+				MaxConcurrent: 2,
+			},
+			Fetch: fetch.Config{
+				AllowFetch: allow,
+			},
 		},
 		Options: func(req *http.Request) (pbssr.FetchOptions, error) {
 			if req.URL.Path == "/burst" {
@@ -171,14 +175,20 @@ func TestSiteBurstAcquireTimeoutExplicitFailFast(t *testing.T) {
 	}{
 		{
 			name: "flat negative AcquireTimeout",
-			cfg:  pbssr.Config{MaxConcurrent: 1, AcquireTimeout: -1},
+			cfg: pbssr.Config{
+				Runtime: runtime.Config{
+					MaxConcurrent:  1,
+					AcquireTimeout: -1,
+				},
+			},
 		},
 		{
 			name: "nested Runtime negative AcquireTimeout overrides flat",
 			cfg: pbssr.Config{
-				MaxConcurrent:  1,
-				AcquireTimeout: 2 * time.Second,
-				Runtime:        runtime.Config{AcquireTimeout: -1},
+				Runtime: runtime.Config{
+					AcquireTimeout: -1,
+					MaxConcurrent:  1,
+				},
 			},
 		},
 	} {
@@ -200,7 +210,7 @@ func TestSiteBurstAcquireTimeoutExplicitFailFast(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tc.cfg.AllowFetch = allow
+			tc.cfg.Fetch.AllowFetch = allow
 
 			site, err := pbssr.NewSite(pbssr.SiteConfig{
 				PublicFS: burstSiteFS(),
@@ -278,10 +288,14 @@ func TestSiteBurstAcquireTimeoutExpiryAndCancel(t *testing.T) {
 			Origin:   "https://example.test",
 			Handler:  apiMux,
 			Renderer: pbssr.Config{
-				MaxConcurrent:  1,
-				AcquireTimeout: 40 * time.Millisecond,
-				RenderTimeout:  5 * time.Second,
-				AllowFetch:     allow,
+				Runtime: runtime.Config{
+					MaxConcurrent:  1,
+					AcquireTimeout: 40 * time.Millisecond,
+					RenderTimeout:  5 * time.Second,
+				},
+				Fetch: fetch.Config{
+					AllowFetch: allow,
+				},
 			},
 		})
 		if err != nil {
@@ -337,10 +351,14 @@ func TestSiteBurstAcquireTimeoutExpiryAndCancel(t *testing.T) {
 			Origin:   "https://example.test",
 			Handler:  apiMux,
 			Renderer: pbssr.Config{
-				MaxConcurrent:  1,
-				AcquireTimeout: 5 * time.Second,
-				RenderTimeout:  10 * time.Second,
-				AllowFetch:     allow,
+				Runtime: runtime.Config{
+					MaxConcurrent:  1,
+					AcquireTimeout: 5 * time.Second,
+					RenderTimeout:  10 * time.Second,
+				},
+				Fetch: fetch.Config{
+					AllowFetch: allow,
+				},
 			},
 			Options: func(req *http.Request) (pbssr.FetchOptions, error) {
 				if req.URL.Path == "/cancel-me" {
@@ -450,18 +468,22 @@ func TestHandlerAndSiteRetryAfterHeaders(t *testing.T) {
 					t.Fatal(err)
 				}
 				r := pbssr.New(pbssr.Config{
-					BundleBytes:    []byte(burstTestBundle),
-					MaxConcurrent:  1,
-					AcquireTimeout: -1,
-					AllowFetch:     allow,
-					Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-						close(entered)
-						select {
-						case <-release:
-							_, _ = io.WriteString(w, "1")
-						case <-req.Context().Done():
-						}
-					}),
+					Runtime: runtime.Config{
+						Bundle:         runtime.BundleBytes("", []byte(burstTestBundle)).WithDevReload(),
+						MaxConcurrent:  1,
+						AcquireTimeout: -1,
+					},
+					Fetch: fetch.Config{
+						AllowFetch: allow,
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+							close(entered)
+							select {
+							case <-release:
+								_, _ = io.WriteString(w, "1")
+							case <-req.Context().Done():
+							}
+						}),
+					},
 				})
 				t.Cleanup(func() { _ = r.Close() })
 
@@ -513,7 +535,11 @@ func TestSiteEffectiveConfigAcquireTimeout(t *testing.T) {
 		},
 		{
 			name: "custom positive flat AcquireTimeout",
-			cfg:  pbssr.Config{AcquireTimeout: 350 * time.Millisecond},
+			cfg: pbssr.Config{
+				Runtime: runtime.Config{
+					AcquireTimeout: 350 * time.Millisecond,
+				},
+			},
 			want: 350 * time.Millisecond,
 		},
 		{
@@ -523,7 +549,11 @@ func TestSiteEffectiveConfigAcquireTimeout(t *testing.T) {
 		},
 		{
 			name: "explicit immediate-fail flat sentinel",
-			cfg:  pbssr.Config{AcquireTimeout: -1},
+			cfg: pbssr.Config{
+				Runtime: runtime.Config{
+					AcquireTimeout: -1,
+				},
+			},
 			want: -1,
 		},
 		{
@@ -533,7 +563,11 @@ func TestSiteEffectiveConfigAcquireTimeout(t *testing.T) {
 		},
 		{
 			name: "nested sentinel overrides positive flat AcquireTimeout",
-			cfg:  pbssr.Config{AcquireTimeout: 500 * time.Millisecond, Runtime: runtime.Config{AcquireTimeout: -1}},
+			cfg: pbssr.Config{
+				Runtime: runtime.Config{
+					AcquireTimeout: -1,
+				},
+			},
 			want: -1,
 		},
 	} {

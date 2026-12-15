@@ -43,12 +43,12 @@ func FuzzLoadBuildManifestPaths(f *testing.F) {
 			return false
 		}
 		valid := portable(entry) && portable(template)
-		if client != "" && client != "." {
+		if client != "" {
 			first, _, _ := strings.Cut(client, "/")
 			valid = valid && portable(client) && !strings.EqualFold(first, "server") &&
 				!within(entry, client) && !within(entry+".map", client) && !within(BuildManifestPath, client)
 		}
-		input := BuildManifest{Version: 1, Entry: entry, Template: template, GlobalName: "sample", ClientDir: client}
+		input := BuildManifest{Version: 2, Kind: ManifestKindSSR, Entry: entry, Template: template, Global: "sample", ClientDir: client}
 		data, err := json.Marshal(input)
 		if err != nil {
 			t.Fatal(err)

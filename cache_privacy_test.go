@@ -3,6 +3,8 @@ package pbssr
 import (
 	"context"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -63,31 +65,35 @@ func TestResponseCacheConcurrentPrivacy(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
 			var renders, predicates atomic.Int32
 			r := New(Config{
-				BundleBytes: []byte(`globalThis.__PB_SSR__ = {async fetch(){
+				Runtime: runtime.Config{
+					Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {async fetch(){
   const sub = await fetch("/backend");
   const headers = new Headers(sub.headers);
   if(headers.has("X-Test-Cookie")) headers.set("Set-Cookie", headers.get("X-Test-Cookie"));
   return new Response(await sub.text(),{status:sub.status,headers});
- }};`),
-				AllowFetch: func(req *http.Request) bool { return req.URL.Path == "/backend" },
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					n := renders.Add(1)
-					if n == 1 {
-						close(started)
-						select {
-						case <-release:
-						case <-req.Context().Done():
-							return
+ }};`)).WithDevReload(),
+				},
+				Fetch: fetch.Config{
+					AllowFetch: func(req *http.Request) bool { return req.URL.Path == "/backend" },
+					Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						n := renders.Add(1)
+						if n == 1 {
+							close(started)
+							select {
+							case <-release:
+							case <-req.Context().Done():
+								return
+							}
+							if tc.header == "Set-Cookie" {
+								w.Header().Set("X-Test-Cookie", tc.value)
+							} else if tc.header != "" {
+								w.Header().Set(tc.header, tc.value)
+							}
+							w.WriteHeader(tc.code)
 						}
-						if tc.header == "Set-Cookie" {
-							w.Header().Set("X-Test-Cookie", tc.value)
-						} else if tc.header != "" {
-							w.Header().Set(tc.header, tc.value)
-						}
-						w.WriteHeader(tc.code)
-					}
-					fmt.Fprintf(w, "render-%d", n)
-				}),
+						fmt.Fprintf(w, "render-%d", n)
+					}),
+				},
 			})
 			defer r.Close()
 			var maxBytes int64
@@ -349,16 +355,18 @@ func TestCacheRefreshSnapshotsPublicContext(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var renders atomic.Int32
 	r := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
    fetch(req, ctx) { pause(); return new Response(ctx.label) }
-  };`),
-		OnInitVM: func(vm *goja.Runtime) error {
-			return vm.Set("pause", func() {
-				if renders.Add(1) == 2 {
-					close(started)
-					<-release
-				}
-			})
+  };`)).WithDevReload(),
+			OnInitVM: func(vm *goja.Runtime) error {
+				return vm.Set("pause", func() {
+					if renders.Add(1) == 2 {
+						close(started)
+						<-release
+					}
+				})
+			},
 		},
 	})
 	defer r.Close()

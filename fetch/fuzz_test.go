@@ -65,9 +65,9 @@ func FuzzExtractHeadersAndBody(f *testing.F) {
 	f.Add("", []byte{})
 
 	rt := runtime.New(runtime.Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {}`),
-		PoolSize:    1,
-		Modules:     []runtime.Module{New(Config{DisableOutboundFetch: true})},
+		PoolSize: 1,
+		Modules:  []runtime.Module{New(Config{DisableOutboundFetch: true})},
+		Bundle:   runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {}`)).WithDevReload(),
 	})
 	f.Cleanup(func() { _ = rt.Close() })
 	f.Fuzz(func(t *testing.T, message string, blob []byte) {

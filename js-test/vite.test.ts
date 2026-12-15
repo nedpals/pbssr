@@ -326,7 +326,6 @@ export function fetch(req: { url: string }) {
       kind: 'ssr',
       clientDir: 'client',
       entry: 'server/entry-server.cjs',
-      globalName: '__PB_SSR__',
       global: '__PB_SSR__',
       template: 'client/index.html',
     });
@@ -430,7 +429,7 @@ export function fetch(req: { url: string }) {
     expect(checked).toContain('PASS: Goja rendered HTTP 200');
   }, 120_000);
 
-  it('serves SSR HTML in Vite dev server and respects devSsr: false', async () => {
+  it('serves SSR HTML in Vite dev server and falls back to the SPA shell on errors', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(
@@ -475,25 +474,9 @@ export function fetch(req: { url: string }) {
       await server.close();
     }
 
-    const disabledServer = await createServer({
-      configFile: false,
-      root,
-      logLevel: 'silent',
-      server: { host: '127.0.0.1', port: 0 },
-      plugins: [pbssr({ devSsr: false })],
-    });
-    await disabledServer.listen();
-    try {
-      const base = disabledServer.resolvedUrls!.local[0]!.replace(/\/$/, '');
-      const res = await fetch(`${base}/hello`, { headers: { accept: 'text/html' } });
-      expect(res.headers.get('x-ssr')).toBeNull();
-      expect(await res.text()).toContain('<!--ssr-outlet-->');
-    } finally {
-      await disabledServer.close();
-    }
   }, 120_000);
 
-  it('resolves relative fetch(/api/...) with cookies and passes devContext in Vite dev SSR', async () => {
+  it('resolves relative fetch(/api/...) with cookies and passes dev.context in Vite dev SSR', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(
@@ -530,7 +513,9 @@ export function fetch(req: { url: string }) {
       plugins: [
         apiPlugin,
         pbssr({
-          devContext: (req) => ({ requestId: String(req.headers['x-req-id'] ?? 'none') }),
+          dev: {
+            context: (req) => ({ requestId: String(req.headers['x-req-id'] ?? 'none') }),
+          },
         }),
       ],
     });
@@ -824,7 +809,6 @@ export function fetch(req: { url: string }) {
       kind: 'ssr',
       clientDir: 'client',
       entry: 'server/entry-server.cjs',
-      globalName: '__PB_SSR__',
       global: '__PB_SSR__',
       template: 'client/index.html',
       requires: ['web.fetch', 'web.streams.readable'],
@@ -1284,7 +1268,7 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
       }
 
       // 4b. Fail a compatibility write after the manifest commit. The previous
-      // manifest, compatibility copies, and generation set are restored.
+      // manifest, stable copies, and generation set are restored.
       const templateRenameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
         if (String(to) === templatePath) throw new Error('injected compatibility template rename failure');
         rename(from, to);
@@ -1806,7 +1790,6 @@ describe('pbssrLibrary general-purpose build mode', () => {
       version: 2,
       kind: 'library',
       entry: 'server/entry-library.cjs',
-      globalName: '__MY_LIB__',
       global: '__MY_LIB__',
       requires: ['web.url', 'web.encoding'],
     }, { template: false });

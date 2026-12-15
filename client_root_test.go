@@ -21,7 +21,7 @@ func TestDiskClientRootContainment(t *testing.T) {
 	}
 	for name, data := range map[string]string{
 		"client/index.html": "public", "client/ok.txt": "asset", "server/app.cjs": "bundle", "server/secret.txt": "private",
-		BuildManifestPath: `{"version":1,"entry":"server/app.cjs","globalName":"app","template":"client/index.html","clientDir":"client"}`,
+		BuildManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -74,7 +74,7 @@ func TestDiskClientRootRejectsPrivateAlias(t *testing.T) {
 	if err := os.Symlink("server", filepath.Join(dir, "client")); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{"server/index.html": "shell", "server/app.cjs": "bundle", BuildManifestPath: `{"version":1,"entry":"server/app.cjs","globalName":"app","template":"client/index.html","clientDir":"client"}`} {
+	for name, data := range map[string]string{"server/index.html": "shell", "server/app.cjs": "bundle", BuildManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func splitDiskFixture(t *testing.T) string {
 	}
 	for name, data := range map[string]string{
 		"client/index.html": "shell", "client/bundle.cjs": "public bundle", "server/app.cjs": "private bundle",
-		BuildManifestPath: `{"version":1,"entry":"server/app.cjs","globalName":"app","template":"client/index.html","clientDir":"client"}`,
+		BuildManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -135,12 +135,36 @@ func TestDiskClientRootRendererBundle(t *testing.T) {
 		renderer Config
 		reject   bool
 	}{
-		{"public disk bundle", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs")}, true},
-		{"explicit alias", Config{Runtime: runtime.Config{Bundle: runtime.BundleFile(alias)}, BundleBytes: []byte("ignored")}, true},
-		{"aliased disk bundle", Config{BundlePath: alias}, true},
-		{"private disk bundle", Config{BundlePath: filepath.Join(dir, "server", "app.cjs")}, false},
-		{"trusted bytes", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs"), BundleBytes: []byte("bundle")}, false},
-		{"trusted fs", Config{BundlePath: filepath.Join(dir, "client", "bundle.cjs"), BundleFS: fstest.MapFS{}}, false},
+		{"public disk bundle", Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleFile(filepath.Join(dir, "client", "bundle.cjs")).WithDevReload(),
+			},
+		}, true},
+		{"explicit alias", Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleFile(alias),
+			},
+		}, true},
+		{"aliased disk bundle", Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleFile(alias).WithDevReload(),
+			},
+		}, true},
+		{"private disk bundle", Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleFile(filepath.Join(dir, "server", "app.cjs")).WithDevReload(),
+			},
+		}, false},
+		{"trusted bytes", Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte("bundle")).WithDevReload(),
+			},
+		}, false},
+		{"trusted fs", Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleFS(fstest.MapFS{}, filepath.Join(dir, "client", "bundle.cjs")).WithDevReload(),
+			},
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			site, err := NewSite(SiteConfig{PublicDir: dir, Renderer: tc.renderer})

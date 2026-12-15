@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -30,9 +31,13 @@ func TestSiteComposedSource(t *testing.T) {
 			PublicFS: files, Dev: !reload, Origin: "https://app.example", Warmup: 1,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "site") }),
 			Renderer: Config{
-				Runtime:    runtime.Config{Bundle: bundle, GlobalName: "app"},
-				Fetch:      fetch.Config{AllowFetch: func(r *http.Request) bool { return r.Method == "GET" && r.URL.Path == "/api" }},
-				BundlePath: "ignored", FixedBundle: true,
+				Runtime: runtime.Config{
+					Bundle:     bundle,
+					GlobalName: "app",
+				},
+				Fetch: fetch.Config{
+					AllowFetch: func(r *http.Request) bool { return r.Method == "GET" && r.URL.Path == "/api" },
+				},
 			},
 		})
 		if err != nil {
@@ -64,10 +69,29 @@ func TestSiteComposedSource(t *testing.T) {
 
 func TestSiteExplicitDiskBundlePrivate(t *testing.T) {
 	dir := t.TempDir()
-	writeLegacyFiles(t, dir, map[string]string{"index.html": "shell", "app.js": "globalThis.__PB_SSR__ = () => new Response('ok')", "app.js.map": "private"})
+	if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("shell"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server", "app.js"), []byte("globalThis.__PB_SSR__ = () => new Response('ok')"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server", "app.js.map"), []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/app.js","global":"__PB_SSR__","template":"client/index.html"}`
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(BuildManifestPath)), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	site, err := NewSite(SiteConfig{PublicDir: dir, Renderer: Config{
-		Runtime:     runtime.Config{Bundle: runtime.BundleFile(filepath.Join(dir, "app.js"))},
-		BundleBytes: []byte("ignored"),
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleFile(filepath.Join(dir, "server", "app.js")),
+		},
 	}})
 	if err != nil {
 		t.Fatal(err)

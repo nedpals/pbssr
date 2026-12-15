@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
+	pbruntime "github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -102,13 +104,17 @@ func newItems1000Renderer(payloadRaw []byte) *pbssr.Renderer {
 
 func newItems1000RendererForBundle(payloadRaw []byte, bundlePath string) *pbssr.Renderer {
 	return pbssr.New(pbssr.Config{
-		BundlePath:     bundlePath,
-		AllowFetch:     allowFixtureRoutes(items1000Route),
-		Handler:        newItems1000Handler(payloadRaw),
-		RenderTimeout:  10 * time.Second,
-		PoolSize:       4,
-		MaxConcurrent:  4,
-		AcquireTimeout: 5 * time.Second,
+		Runtime: pbruntime.Config{
+			Bundle:         pbruntime.BundleFile(bundlePath).WithDevReload(),
+			RenderTimeout:  10 * time.Second,
+			PoolSize:       4,
+			MaxConcurrent:  4,
+			AcquireTimeout: 5 * time.Second,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes(items1000Route),
+			Handler:    newItems1000Handler(payloadRaw),
+		},
 	})
 }
 

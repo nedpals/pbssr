@@ -48,7 +48,7 @@ func TestDefaultDiagnosticsRedactProductionPayloads(t *testing.T) {
 				BundleBytes: []byte(`globalThis.__PB_EMAIL__ = { render(name, props) {
 					console.error(props.token);
 					return { html: "<p>ok</p>", text: "ok" };
-				} };`),
+				}, list() { return [{ name: "example" }]; } };`),
 			}})
 			defer mailer.Close()
 			if _, err := mailer.Render(t.Context(), "example", map[string]string{"token": "synthetic-email-token"}); err != nil {

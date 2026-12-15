@@ -21,15 +21,15 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 - **`pbssr/runtime`** (`runtime.Runtime`, `runtime.VM`, `runtime.Module`): Owns [bundle loading and reloading](DOCS.md#standalone-runtime-bundle-sources), the bounded VM channel pool (`PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `Warmup`, `Close`, `Shutdown`, `Stats`), `Run`/`Call`/`CallWithOptions` execution, the single-threaded `Await` event loop (`DrainZeroTimers` + `DispatchAsync`), global cleanup (`snapshotGlobals`/`cleanGlobals`), and core Web platform APIs.
 - **`pbssr/fetch`** (`fetch.Module`, `fetch.New`, `fetch.Enable`, `fetch.WithRequest`): A bolt-on `runtime.Module` that installs `fetch()`, `Headers`, `FormData`, `Request`, `Response`, and `location` on pooled VMs, reading per-request `RequestScope` (`Location`, `SubrequestHeaders`, `Handler`) from `context.Context`.
-- **Root `pbssr`** (`Renderer`, `Site`, `ResponseCache`, `Handler`): Attaches `fetch.New(...)` (plus any custom `Config.Modules`) to an underlying `*runtime.Runtime` (exposed via `Renderer.Runtime()`), adapts HTTP `Fetch`/`ServeFetch`, and aliases `Stats` and sentinel errors (`ErrBundleNotFound`, `ErrBusy`, `ErrClosed`, `ErrRequestBodyTooLarge`, `ErrResponseBodyTooLarge`, `ErrFetchLimitExceeded`) to their canonical definitions in `pbssr/runtime` and `pbssr/fetch`.
+- **Root `pbssr`** (`Renderer`, `Site`, `ResponseCache`, `Handler`): Attaches `fetch.New(...)` (plus any custom `Runtime.Modules`) to an underlying `*runtime.Runtime` (exposed via `Renderer.Runtime()`), adapts HTTP `Fetch`/`ServeFetch`, and aliases `Stats` and sentinel errors (`ErrBundleNotFound`, `ErrBusy`, `ErrClosed`, `ErrRequestBodyTooLarge`, `ErrResponseBodyTooLarge`, `ErrFetchLimitExceeded`) to their canonical definitions in `pbssr/runtime` and `pbssr/fetch`.
 
 `Renderer` uses `runtime.Runtime`'s bounded channel pool with the following defaults (`RenderTimeout: 3s`, `MaxConcurrent: max(2, min(8, GOMAXPROCS))`, `MaxRendersPerVM: 500`, `MaxIdleTime: 5m`, `MaxFetchCount: 32`, `MaxFetchResponseBytes`/`MaxResponseBodyBytes: 8 MiB`, `AllowJSCredentials: false`). Idle VMs survive Go GC cycles, `MaxRendersPerVM` limits reuse, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` detaches idle VMs and rejects new work with `ErrClosed`.
 
-`pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `StaticFS`, and production `Warmup`). `SiteConfig.Handler` sets the in-process `fetch()` target (with `Renderer.Handler` taking precedence if both are set), and `SiteConfig.Stream` enables incremental chunked streaming via `Renderer.ServeFetch` while bypassing `ResponseCache`. When `server/pbssr-manifest.json` specifies `clientDir`, `NewSite` scopes static serving via `fs.Sub(files, clientDir)`. If you supply the filesystem, make sure it blocks reads outside that directory.
+`pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `StaticFS`, and production `Warmup`). `SiteConfig.Handler` sets the in-process `fetch()` target (with `Renderer.Fetch.Handler` taking precedence if both are set), and `SiteConfig.Stream` enables incremental chunked streaming via `Renderer.ServeFetch` while bypassing `ResponseCache`. Disk builds require `server/pbssr-manifest.json` with `clientDir`; `NewSite` opens that directory as an `os.Root`. For a caller-supplied filesystem, `NewSite` scopes static serving via `fs.Sub(files, clientDir)`, or serves the supplied filesystem as provided when `clientDir` is omitted. Make sure a supplied filesystem blocks reads outside its intended client assets.
 
 After the bundle loads, `initVM` records the enumerable keys on `globalThis`. Between renders, `reset()` tries to remove new enumerable keys unless you set `DisableGlobalCleanup`. HTTP renders and direct runtime calls use a single-use VM by default. Direct calls can opt in with `RunOptions.AllowPooledVM` or `CallOptions.AllowPooledVM`. The HTTP request privacy policy permits reuse only for public renders that explicitly set `AllowPooledVM`. Go process state remains shared. See the [security model](docs/security-model.md).
 
-`Config.OnInitVM` runs after Web API installation and before bundle execution so hosts can inject custom Go helpers or PocketBase's `jsvm` bindings.
+`Runtime.OnInitVM` runs after Web API installation and before bundle execution so hosts can inject custom Go helpers or PocketBase's `jsvm` bindings.
 
 `pbssr.ResponseCache` adds bounded LRU/TTL caching, singleflight coalescing for concurrent misses on the same key, and Stale-While-Revalidate background refreshes without external dependencies.
 
@@ -49,7 +49,7 @@ PBSSR converts initialization, run and hook panics to errors. After a cleanup pa
 
 The runtime serializes source checks and compilation. Concurrent owners can initialize separate VMs from the same candidate program. The first successful owner publishes it after resolving the configured global, before any run hook or callback. A later source observation can supersede a pending candidate, even when the source returns to the active bytes. Superseded candidates cannot publish. A superseded warmup stops quietly, while a run or validation that loses publication reports an error.
 
-[Startup validation](DOCS.md#startup-validation) and adapter-owned publication checks verify callable exports in the same initializing VM outside pool locks before that owner can publish, without creating a duplicate validation VM. `pbssr.Renderer` (including `Site` and `ResponseCache`) and `email.Renderer` construct their runtimes with `runtime.NewWithEntryCheck` so `Run`, `Call`, `Warmup`, `CheckedRevision`, reload, and explicit `Validate` all enforce the owning layer's callable contract before swapping the revision (`email.Renderer` still permits legacy render-only bundles with absent `list` on `Render`). Standalone `runtime.New` retains generic global-only publication checks, and `Runtime.ValidateEntry` keeps its additional requirements local to the validating owner. A failed entry check cannot replace the current revision, advance the cache revision, or drain the standby pool.
+[Startup validation](DOCS.md#startup-validation) and adapter-owned publication checks verify callable exports in the same initializing VM outside pool locks before that owner can publish, without creating a duplicate validation VM. `pbssr.Renderer` (including `Site` and `ResponseCache`) and `email.Renderer` construct their runtimes with `runtime.NewWithEntryCheck` so `Run`, `Call`, `Warmup`, `CheckedRevision`, reload, and explicit `Validate` all enforce the owning layer's callable contract before swapping the revision . Standalone `runtime.New` retains generic global-only publication checks, and `Runtime.ValidateEntry` keeps its additional requirements local to the validating owner. A failed entry check cannot replace the current revision, advance the cache revision, or drain the standby pool.
 
 Publication and close use the same lock as pool transfers. Initialization and disposal run outside both the load and pool locks. The publishing owner drains the detached pool after the swap. A cleanup failure is reported to that owner and leaves the new revision active. See the [revision tests](runtime/revision_test.go) and [shutdown barriers](runtime/shutdown_test.go).
 
@@ -109,7 +109,7 @@ The Fetch module lives in `pbssr/fetch`. `fetch.go` handles JS bindings and asyn
 
 ### Web platform, Go-backed `Intl`, and `crypto.subtle`
 
-All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, and `Intl.*`) preserve `instanceof`. `window` is omitted by default and available behind `Config.ExposeWindow` for legacy browser-assumed bundles. `localStorage` and `sessionStorage` use separate per-request maps cleared on reset.
+All Go-backed constructors (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, and `Intl.*`) preserve `instanceof`. `window` is omitted by default and available behind `Runtime.ExposeWindow` for browser-assumed bundles. `localStorage` and `sessionStorage` use separate per-request maps cleared on reset.
 
 `pbssr/runtime/intl.go` replaces the JS fallback with Go-backed `Intl.DateTimeFormat` (real IANA `timeZone` via `time.LoadLocation` including DST, `dateStyle`/`timeStyle`, `formatToParts`), `Intl.NumberFormat` (CLDR grouping, currencies, percent, compact notation via `golang.org/x/text/number` and `currency`), `Intl.Collator` (`golang.org/x/text/collate`), `Intl.PluralRules` (cardinal and ordinal CLDR rules via `golang.org/x/text/feature/plural`), `Intl.ListFormat`, and `Intl.Locale` (`language.Parse` and RTL text direction). `pbssr/runtime/crypto.go` adds `crypto.subtle.digest` (`SHA-1`, `SHA-256`, `SHA-384`, `SHA-512`) and `HMAC` `importKey`/`sign`/`verify` using Go's standard `crypto` packages.
 
@@ -174,17 +174,17 @@ explicit hydration/client-render modes.
 
 The build outputs public client assets to `dist/client/` and private server artifacts to
 `dist/server/`, generating a minimal versioned PBSSR host descriptor (`server/pbssr-manifest.json`:
-`version`, `clientDir`, `entry`, `globalName`, `template`, plus optional `generation` revision
+`version`, `kind`, `clientDir`, `entry`, `global`, `template`, plus optional `generation` revision
 paths) without requiring `.vite/` manifests or `server/template.html`. Each publication
 writes a complete immutable generation under `server/.pbssr-generations/<id>/` and commits
 by atomically replacing the regular manifest descriptor, which acts as the revision pointer;
-stable compatibility paths are updated afterward for older readers. Core `pbssr.Site` and
-PocketBase `RegisterSite` consume the descriptor's effective generation paths instead of
-repeating bundle/template/global names, scoping static serving to `clientDir` via `fs.Sub`
-while preserving support for legacy flat builds. In disk development mode, Site pins the
-manifest generation per request and uses a generation-bound renderer plus template. `PublicFS`
-allows a complete build to be embedded in a Go binary, while disk builds retain development
-reloads. Application-specific auth, serialization allowlists, routing, and privacy policies
+stable paths are updated afterward for direct readers. Core `pbssr.Site` and PocketBase
+`RegisterSite` consume the descriptor's effective generation paths instead of repeating
+bundle, template, and global names, and scope disk static serving to `clientDir` via an
+`os.Root`. For caller-supplied filesystems they use `fs.Sub(files, clientDir)` when
+`clientDir` is set. In disk development mode, Site pins the manifest generation per request
+and uses a generation-bound renderer plus template. `PublicFS` allows a complete build to be
+embedded in a Go binary, while disk builds retain development reloads. Application-specific auth, serialization allowlists, routing, and privacy policies
 stay explicit.
 
 This is interoperability at the Fetch/build/hydration seams, not emulation of every

@@ -22,7 +22,6 @@ func TestExtractBytesBorrowed(t *testing.T) {
 	for _, expr := range []string{
 		"new Uint8Array(buf, 1, 2)",
 		"new DataView(buf, 1, 2)",
-		"({buffer: buf, byteOffset: 1, byteLength: 2})",
 	} {
 		view, err := vm.RunString(expr)
 		if err != nil {
@@ -33,22 +32,22 @@ func TestExtractBytesBorrowed(t *testing.T) {
 			t.Errorf("%s: bytes %v, cap %d, err %v", expr, got, cap(got), err)
 		}
 	}
-	for _, fields := range []string{
-		"byteOffset: 0, byteLength: 5",
-		"byteOffset: 1",
-		"byteLength: 1",
-		"byteOffset: -1, byteLength: 1",
-		"byteOffset: 1.5, byteLength: 1",
-		"byteOffset: 0, byteLength: NaN",
-		"byteOffset: 2**62, byteLength: 2**62",
-		"get byteOffset() { throw Error('bad offset') }, byteLength: 1",
+	for _, expr := range []string{
+		"({buffer: buf, byteOffset: 1, byteLength: 2})",
+		"({buffer: buf, byteOffset: 0, byteLength: 5})",
+		"({buffer: buf, byteOffset: 1})",
+		"({buffer: buf, byteLength: 1})",
+		"({buffer: buf, byteOffset: -1, byteLength: 1})",
+		"({buffer: buf, byteOffset: 1.5, byteLength: 1})",
+		"({buffer: buf, byteOffset: 0, byteLength: NaN})",
+		"({buffer: buf, byteOffset: 2**62, byteLength: 2**62})",
 	} {
-		v, err := vm.RunString("({buffer: buf, " + fields + "})")
+		v, err := vm.RunString(expr)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := runtime.ExtractBytes(vm, v); err == nil {
-			t.Errorf("accepted invalid bounds %s", fields)
+			t.Errorf("accepted non-view descriptor %s", expr)
 		}
 	}
 

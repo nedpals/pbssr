@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"reflect"
 	goruntime "runtime"
 	"strings"
@@ -49,24 +48,8 @@ func (f ModuleFunc) InitVM(vm *VM) error { return f(vm) }
 
 // Config configures a reusable Goja Runtime pool.
 type Config struct {
-	// Bundle selects the JavaScript source. When set with a constructor, it takes
-	// precedence over BuildDir, BundlePath, BundleFS, BundleBytes, BundleName,
-	// and FixedBundle.
+	// Bundle selects the JavaScript source.
 	Bundle Bundle
-	// BuildDir defaults BundlePath to BuildDir/server/entry-server.cjs.
-	BuildDir string
-	// BundlePath is the path to the compiled SSR bundle (e.g. dist/server/entry-server.cjs).
-	// When BundleFS is set, BundlePath is read from BundleFS instead of the OS filesystem.
-	BundlePath string
-	// BundleFS optionally provides an fs.FS (such as embed.FS) from which BundlePath is read.
-	BundleFS fs.FS
-	// BundleBytes optionally supplies an in-memory SSR bundle directly, bypassing disk/FS reads.
-	BundleBytes []byte
-	// BundleName is the virtual filename used in stack traces when BundleBytes is set.
-	// Defaults to "entry-server.cjs".
-	BundleName string
-	// FixedBundle keeps the first validated bundle for the life of the runtime.
-	FixedBundle bool
 	// GlobalName is the global object name exposed by the bundle. Defaults to "__PB_SSR__".
 	GlobalName string
 	// RenderTimeout adds a deadline to each run and Validate call. Zero defaults to 3s; negative disables the extra timeout.
@@ -95,7 +78,7 @@ type Config struct {
 	// MaxTimerTicks limits zero-delay timer ticks drained while awaiting a promise.
 	// Zero defaults to 4096.
 	MaxTimerTicks int
-	// ExposeWindow aliases globalThis.window to globalThis for legacy browser-assumed bundles.
+	// ExposeWindow aliases globalThis.window to globalThis for browser-assumed bundles.
 	// False by default so universal frameworks detect SSR via `typeof window === 'undefined'`.
 	ExposeWindow bool
 	// DisableGlobalCleanup skips deleting own properties added to globalThis during a run
@@ -144,8 +127,6 @@ type CallOptions struct {
 }
 
 type bundleState struct {
-	modTime    time.Time
-	size       int64
 	digest     [sha256.Size]byte
 	program    *goja.Program
 	idle       chan *VM
@@ -183,13 +164,8 @@ type Runtime struct {
 	state   *bundleState
 }
 
-// Normalized returns a copy with runtime defaults and the selected Bundle.
-// It snapshots legacy bytes and clears legacy source fields without doing I/O.
+// Normalized returns a copy with runtime defaults applied without doing I/O.
 func (cfg Config) Normalized() Config {
-	cfg.Bundle = resolveBundle(cfg)
-	cfg.BundleBytes, cfg.BundleFS = nil, nil
-	cfg.BuildDir, cfg.BundlePath, cfg.BundleName = "", "", ""
-	cfg.FixedBundle = false
 	if cfg.GlobalName == "" {
 		cfg.GlobalName = "__PB_SSR__"
 	}
@@ -252,10 +228,6 @@ func NewWithEntryCheck(cfg Config, check func(*goja.Object, string) error) *Runt
 		r.slots = make(chan struct{}, cfg.MaxConcurrent)
 	}
 	return r
-}
-
-func (s *bundleState) matches(info fs.FileInfo) bool {
-	return s != nil && s.modTime.Equal(info.ModTime()) && s.size == info.Size()
 }
 
 func (r *Runtime) closed() bool {
@@ -341,29 +313,15 @@ func (r *Runtime) loadState() (bundleLoad, string, error) {
 	pending := r.pending
 	r.pending = nil
 	st := &bundleState{}
-	if b.legacy && b.kind != bundleBytes {
-		info, err := b.stat()
-		if err != nil {
-			ioErr := bundleIOError("stat", err)
-			return bundleLoad{}, bundleLoadRejectReason(ioErr), ioErr
-		}
-		if info.Size() > maxBundleBytes {
-			return bundleLoad{}, "bundle_too_large", ErrBundleTooLarge
-		}
-		if old.matches(info) {
-			return bundleLoad{state: old}, "", nil
-		}
-		st.modTime, st.size = info.ModTime(), info.Size()
-	}
 	src, err := b.read()
 	if err != nil {
 		return bundleLoad{}, bundleLoadRejectReason(err), err
 	}
 	st.digest = sha256.Sum256(src)
-	if b.devReload && !b.legacy && old != nil && old.digest == st.digest {
+	if b.devReload && old != nil && old.digest == st.digest {
 		return bundleLoad{state: old}, "", nil
 	}
-	if pending != nil && pending.digest == st.digest && pending.modTime.Equal(st.modTime) && pending.size == st.size {
+	if pending != nil && pending.digest == st.digest {
 		st = pending
 	} else {
 		st.program, err = b.compile(src)
@@ -1106,7 +1064,7 @@ func (r *Runtime) CallBytes(ctx context.Context, method string, args ...any) ([]
 func (r *Runtime) CallBytesWithOptions(ctx context.Context, opts CallOptions, method string, args ...any) ([]byte, error) {
 	var out []byte
 	err := r.call(ctx, opts, method, args, func(vm *goja.Runtime, val goja.Value) error {
-		raw, err := borrowBytes(vm, val, false)
+		raw, err := borrowBytes(vm, val)
 		if err != nil {
 			return fmt.Errorf("pbssr: decode %q result: %w", method, err)
 		}

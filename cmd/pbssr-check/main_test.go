@@ -53,7 +53,7 @@ func TestCheckDirManifestAndTemplate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "app.html"), []byte("<html><!--app--></html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"version":1,"entry":"server/app.cjs","globalName":"__APP__","template":"app.html"}`
+	manifest := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"__APP__","template":"app.html"}`
 	if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestCheckDirManifestAndTemplate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	// -dir loads manifest entry, globalName, and template.
+	// -dir loads manifest entry, global, and template.
 	var out bytes.Buffer
 	if err := check(ctx, checkOptions{dir: dir, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out}); err != nil {
 		t.Fatalf("-dir check failed: %v", err)
@@ -81,7 +81,7 @@ func TestCheckDirManifestAndTemplate(t *testing.T) {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
 
-	// Standalone -bundle with sibling manifest also picks up globalName and template.
+	// Standalone -bundle with sibling manifest also picks up global and template.
 	out.Reset()
 	if err := check(ctx, checkOptions{bundle: filepath.Join(dir, "server", "app.cjs"), requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out}); err != nil {
 		t.Fatalf("standalone -bundle check failed: %v", err)
@@ -128,19 +128,19 @@ func TestCheckSplitClientServerBuildDir(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	// Without manifest: -bundle finds client/index.html under parentDir.
+	// -dir requires the build manifest.
 	var out bytes.Buffer
 	if err := check(ctx, checkOptions{
-		bundle:     filepath.Join(dir, "server", "entry-server.cjs"),
+		dir:        dir,
 		requestURL: "http://127.0.0.1/",
 		wantStatus: 200,
 		output:     &out,
-	}); err != nil {
-		t.Fatalf("-bundle split without manifest failed: %v", err)
+	}); err == nil || !strings.HasPrefix(err.Error(), "manifest:") {
+		t.Fatalf("-dir without manifest = %v, want manifest: error", err)
 	}
 
 	// With manifest specifying clientDir and template: -dir loads client/index.html.
-	manifest := `{"version":1,"entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"client/index.html","clientDir":"client"}`
+	manifest := `{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","clientDir":"client"}`
 	if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestCheckStagesAndManifestValidation(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":1}`), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":2,"kind":"ssr"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
@@ -287,7 +287,7 @@ func TestCheckStagesAndManifestValidation(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		manifest := `{"version":1,"entry":"server/app.cjs","globalName":"__PB_SSR__","template":"index.html","clientDir":"missing-client"}`
+		manifest := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"__PB_SSR__","template":"index.html","clientDir":"missing-client"}`
 		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -414,7 +414,7 @@ func TestCheckCompileOnly(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":1}`), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":2,"kind":"ssr"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
@@ -579,7 +579,7 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		manifest := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","globalName":"__MY_LIB__","global":"__MY_LIB__","requires":["web.url","web.encoding"]}`
+		manifest := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","global":"__MY_LIB__","global":"__MY_LIB__","requires":["web.url","web.encoding"]}`
 		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}

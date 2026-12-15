@@ -2,6 +2,7 @@ package pocketbase_test
 
 import (
 	"errors"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -39,7 +40,11 @@ const headerBundle = `globalThis.__PB_SSR__ = {fetch(req) {
 }};`
 
 func TestPocketBaseResponseHeaderOwnership(t *testing.T) {
-	renderer := pbssr.New(pbssr.Config{BundleBytes: []byte(headerBundle)})
+	renderer := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(headerBundle)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = renderer.Close() })
 
 	for _, stream := range []bool{false, true} {
@@ -80,7 +85,11 @@ func TestPocketBaseResponseHeaderOwnership(t *testing.T) {
 			pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 				MountPath: "/site", Handler: opts,
 				PublicFS: fstest.MapFS{"index.html": {Data: []byte("<html>shell</html>")}},
-				Renderer: pbssr.Config{BundleBytes: []byte(headerBundle)},
+				Renderer: pbssr.Config{
+					Runtime: runtime.Config{
+						Bundle: runtime.BundleBytes("", []byte(headerBundle)).WithDevReload(),
+					},
+				},
 				Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 					if strings.HasSuffix(re.Request.URL.Path, "/committed") {
 						if err := re.String(http.StatusAccepted, "host response"); err != nil {
@@ -183,13 +192,18 @@ func TestPocketBaseSSRHTTPLimits(t *testing.T) {
 	}
 	t.Cleanup(app.Cleanup)
 	renderer := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = {fetch(req) {
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {fetch(req) {
 			const path = new URL(req.url).pathname;
 			if (path.endsWith("/headers")) return new Response(null, {headers: {"X": "1234567890123456"}});
 			const body = new ReadableStream({start(c) { c.enqueue("AB"); c.enqueue("éé"); c.close(); }});
 			return new Response(body, {status: 201});
-		}};`),
-		MaxRequestHeaderBytes: 20, MaxResponseHeaderBytes: 20, MaxRequestBodyBytes: 4, MaxResponseBodyBytes: 4,
+		}};`)).WithDevReload(),
+		},
+		MaxRequestHeaderBytes:  20,
+		MaxResponseHeaderBytes: 20,
+		MaxRequestBodyBytes:    4,
+		MaxResponseBodyBytes:   4,
 	})
 	t.Cleanup(func() { _ = renderer.Close() })
 	var observed error

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -106,7 +107,7 @@ func TestPocketBaseObserverFallbackAndRedaction(t *testing.T) {
 
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
-			"index.html":            {Data: []byte("<html>PB_SHELL</html>")},
+			"index.html":              {Data: []byte("<html>PB_SHELL</html>")},
 			"server/entry-server.cjs": {Data: bundle},
 		},
 		FallbackToShell: true,
@@ -192,7 +193,12 @@ func TestPocketBaseObserverFallbackAndRedaction(t *testing.T) {
 	}
 
 	// 7. Handler directly: stream post-commit -> skipped/headers_committed, and no_fallback
-	renderer := pbssr.New(pbssr.Config{BundleBytes: bundle, Observer: obs})
+	renderer := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", bundle).WithDevReload(),
+		},
+		Observer: obs,
+	})
 	defer renderer.Close()
 
 	streamHandler := pbadapter.Handler(renderer, pbadapter.HandlerOptions{Stream: true})

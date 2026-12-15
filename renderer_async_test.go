@@ -1,6 +1,8 @@
 package pbssr
 
 import (
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,7 +16,8 @@ func TestFetchAsyncAdmission(t *testing.T) {
 	for _, limit := range []string{"pending async task", "async worker"} {
 		t.Run(limit, func(t *testing.T) {
 			cfg := Config{
-				BundleBytes: []byte(`
+				Runtime: runtime.Config{
+					Bundle: runtime.BundleBytes("", []byte(`
 					globalThis.__PB_SSR__ = {
 						async fetch() {
 							globalThis.fetch("/first");
@@ -22,19 +25,22 @@ func TestFetchAsyncAdmission(t *testing.T) {
 							return new Response(message);
 						}
 					};
-				`),
-				AllowFetch: allowFirstAsyncRequest,
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if req.URL.Path != "/first" {
-						t.Errorf("unexpected request %s", req.URL.Path)
-					}
-					<-req.Context().Done()
-				}),
+				`)).WithDevReload(),
+				},
+				Fetch: fetch.Config{
+					AllowFetch: allowFirstAsyncRequest,
+					Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						if req.URL.Path != "/first" {
+							t.Errorf("unexpected request %s", req.URL.Path)
+						}
+						<-req.Context().Done()
+					}),
+				},
 			}
 			if limit == "async worker" {
-				cfg.MaxAsyncWorkers = 1
+				cfg.Runtime.MaxAsyncWorkers = 1
 			} else {
-				cfg.MaxPendingAsync = 1
+				cfg.Runtime.MaxPendingAsync = 1
 			}
 			r := New(cfg)
 			status, body, err := fetchText(r, "/", FetchOptions{})
@@ -50,7 +56,8 @@ func TestFetchAsyncAdmission(t *testing.T) {
 
 func TestFetchExpiredAbortListener(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			let listener, expired = false;
 			globalThis.__PB_SSR__ = {
 				async fetch() {
@@ -64,11 +71,14 @@ func TestFetchExpiredAbortListener(t *testing.T) {
 					return new Response(String(expired));
 				}
 			};
-		`),
-		AllowFetch: allowFirstAsyncRequest,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			<-req.Context().Done()
-		}),
+		`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFirstAsyncRequest,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				<-req.Context().Done()
+			}),
+		},
 	})
 	defer r.Close()
 	for range 2 {

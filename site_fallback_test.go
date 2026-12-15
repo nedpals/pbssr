@@ -2,6 +2,7 @@ package pbssr
 
 import (
 	"errors"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,8 +37,12 @@ func TestSiteStreamFailureCommitBoundary(t *testing.T) {
 		Stream:          true,
 		FallbackToShell: true,
 		PublicFS:        fstest.MapFS{"index.html": {Data: []byte("shell marker")}},
-		Renderer:        Config{BundleBytes: []byte(fallbackTestBundle)},
-		OnError:         func(_ *http.Request, err error) { observed = append(observed, err) },
+		Renderer: Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(fallbackTestBundle)).WithDevReload(),
+			},
+		},
+		OnError: func(_ *http.Request, err error) { observed = append(observed, err) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +74,11 @@ func TestSiteStreamFailureCommitBoundary(t *testing.T) {
 func TestSiteDefaultPreservesSSRResponses(t *testing.T) {
 	site, err := NewSite(SiteConfig{
 		PublicFS: fstest.MapFS{"index.html": {Data: []byte("shell marker")}},
-		Renderer: Config{BundleBytes: []byte(fallbackTestBundle)},
+		Renderer: Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(fallbackTestBundle)).WithDevReload(),
+			},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,8 +123,12 @@ func TestSiteExplicitFallbackPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := SiteConfig{
-				PublicFS:        fstest.MapFS{"index.html": {Data: []byte("shell marker")}},
-				Renderer:        Config{BundleBytes: []byte(fallbackTestBundle)},
+				PublicFS: fstest.MapFS{"index.html": {Data: []byte("shell marker")}},
+				Renderer: Config{
+					Runtime: runtime.Config{
+						Bundle: runtime.BundleBytes("", []byte(fallbackTestBundle)).WithDevReload(),
+					},
+				},
 				AllowMethods:    []string{"GET", "HEAD", "POST"},
 				FallbackToShell: tc.shell, FallbackOn5xx: &tc.statuses,
 			}
@@ -157,10 +170,14 @@ func TestSiteStatusFallbackWithoutShellPreservesResponse(t *testing.T) {
 	site, err := NewSite(SiteConfig{
 		Dev: true,
 		PublicFS: fstest.MapFS{
-			"server/pbssr-manifest.json": {Data: []byte(`{"version":1,"entry":"server/entry-server.cjs","globalName":"__PB_SSR__","template":"server/template.html"}`)},
+			"server/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
 			"server/template.html":       {Data: []byte("template marker")},
 		},
-		Renderer:        Config{BundleBytes: []byte(fallbackTestBundle)},
+		Renderer: Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(fallbackTestBundle)).WithDevReload(),
+			},
+		},
 		FallbackToShell: true, FallbackOn5xx: new(true),
 	})
 	if err != nil {

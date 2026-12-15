@@ -2,6 +2,8 @@ package ssrfixtures_test
 
 import (
 	"encoding/json"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -82,9 +84,14 @@ func TestTanStackRouterInGoja(t *testing.T) {
 	})
 
 	r := pbssr.New(pbssr.Config{
-		BundlePath: bundlePath,
-		AllowFetch: allowFixtureRoutes("GET /api/hello"), Handler: apiHandler,
-		MaxConcurrent: 4,
+		Runtime: runtime.Config{
+			Bundle:        runtime.BundleFile(bundlePath).WithDevReload(),
+			MaxConcurrent: 4,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/hello"),
+			Handler:    apiHandler,
+		},
 	})
 	defer r.Close()
 

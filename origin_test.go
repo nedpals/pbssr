@@ -2,6 +2,7 @@ package pbssr_test
 
 import (
 	"errors"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -23,9 +24,13 @@ const originBundle = `globalThis.__PB_SSR__ = {
 func TestSiteFetchUsesConfiguredOrigin(t *testing.T) {
 	site, err := pbssr.NewSite(pbssr.SiteConfig{
 		PublicFS: fstest.MapFS{"index.html": {Data: []byte("<html>shell</html>")}},
-		Renderer: pbssr.Config{BundleBytes: []byte(originBundle)},
-		Origin:   "https://SITE.example:443/",
-		Cache:    &pbssr.CacheConfig{},
+		Renderer: pbssr.Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(originBundle)).WithDevReload(),
+			},
+		},
+		Origin: "https://SITE.example:443/",
+		Cache:  &pbssr.CacheConfig{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -67,9 +72,18 @@ func proxyRequest(peer, host string) *http.Request {
 
 func TestTrustedProxyOrigin(t *testing.T) {
 	const peer = "192.0.2.10:12345"
-	r := pbssr.New(pbssr.Config{BundleBytes: []byte(originBundle), TrustedProxy: testProxyPolicy(t)})
+	r := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(originBundle)).WithDevReload(),
+		},
+		TrustedProxy: testProxyPolicy(t),
+	})
 	t.Cleanup(func() { _ = r.Close() })
-	direct := pbssr.New(pbssr.Config{BundleBytes: []byte(originBundle)})
+	direct := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(originBundle)).WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = direct.Close() })
 
 	for _, tc := range []struct {
@@ -140,7 +154,12 @@ func TestTrustedProxyOrigin(t *testing.T) {
 
 func TestCacheUsesResolvedProxyOrigin(t *testing.T) {
 	const peer = "192.0.2.10:12345"
-	r := pbssr.New(pbssr.Config{BundleBytes: []byte(originBundle), TrustedProxy: testProxyPolicy(t)})
+	r := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(originBundle)).WithDevReload(),
+		},
+		TrustedProxy: testProxyPolicy(t),
+	})
 	t.Cleanup(func() { _ = r.Close() })
 	var seen []string
 	cache := pbssr.NewResponseCache(r, pbssr.CacheConfig{
@@ -188,8 +207,13 @@ func TestCacheUsesResolvedProxyOrigin(t *testing.T) {
 
 func TestSiteRejectsInvalidProxyOriginBeforeFallback(t *testing.T) {
 	site, err := pbssr.NewSite(pbssr.SiteConfig{
-		PublicFS:        fstest.MapFS{"index.html": {Data: []byte("<html>shell</html>")}},
-		Renderer:        pbssr.Config{BundleBytes: []byte(originBundle), TrustedProxy: testProxyPolicy(t)},
+		PublicFS: fstest.MapFS{"index.html": {Data: []byte("<html>shell</html>")}},
+		Renderer: pbssr.Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(originBundle)).WithDevReload(),
+			},
+			TrustedProxy: testProxyPolicy(t),
+		},
 		FallbackToShell: true,
 	})
 	if err != nil {

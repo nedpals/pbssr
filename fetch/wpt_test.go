@@ -237,8 +237,6 @@ func TestFetchWebAPIContracts(t *testing.T) {
 		t.Run(suite.name, func(t *testing.T) {
 			bundle := strings.Join([]string{harness, fetchWPTStart, suite.source, fetchWPTFinish}, "\n")
 			rt := runtime.New(runtime.Config{
-				BundleBytes:   []byte(bundle),
-				BundleName:    suite.name + ".js",
 				RenderTimeout: -1,
 				Modules: []runtime.Module{
 					fetch.New(fetch.Config{
@@ -247,6 +245,7 @@ func TestFetchWebAPIContracts(t *testing.T) {
 						DisableOutboundFetch: true,
 					}),
 				},
+				Bundle: runtime.BundleBytes(suite.name+".js", []byte(bundle)).WithDevReload(),
 			})
 			t.Cleanup(func() { _ = rt.Close() })
 

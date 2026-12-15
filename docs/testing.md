@@ -58,7 +58,6 @@ const testManifest = `{
   "kind": "ssr",
   "clientDir": "client",
   "entry": "server/entry-server.cjs",
-  "globalName": "__PB_SSR__",
   "global": "__PB_SSR__",
   "template": "client/index.html"
 }`
@@ -611,12 +610,12 @@ Fixture keys for `pbssr-check` are exact request URIs or paths. A string `body` 
 
 Useful flags:
 
-- `-dir` reads `server/pbssr-manifest.json` and uses the manifest's effective generation entry, template, global, and capability requirements. Without `-dir`, the default bundle is `dist/server/entry-server.cjs`. The CLI accepts SSR and `"kind": "library"` manifests; email manifests (`"kind": "email"`) are rejected with a `manifest:` error.
+- `-dir` reads `server/pbssr-manifest.json` and uses the manifest's effective generation entry, template, global, and capability requirements. Without `-dir`, pass `-bundle` and optionally `-template`; the default bundle path is `dist/server/entry-server.cjs`. The CLI accepts SSR and `"kind": "library"` manifests; email manifests (`"kind": "email"`) are rejected with a `manifest:` error.
 - `-url` sets one or more GET URLs. Repeat the flag or comma-separate values; the default is `http://127.0.0.1/`. Library manifests reject `-url`.
 - `-fixture` loads a JSON fixture map for permitted in-process `GET` and `HEAD` subrequests. The CLI disables outbound Fetch when a fixture handler is set.
 - `-status` sets the expected status code (default `200`); `-timeout` sets the maximum render duration (default `3s`).
 - `-compile-only` validates the manifest and initializes the bundle and manifest capabilities without rendering a URL.
-- `-bundle` and `-template` override the resolved paths for legacy or custom layouts.
+- `-bundle` and `-template` override the resolved paths for custom layouts.
 
 `pbssr-check` prints `PASS: Goja rendered HTTP 200 (...)` on success, or a stage-labeled error (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) and exits non-zero. It forwards console warnings and errors, reports partially supported manifest capabilities as `[capability.partial]`, and maps JS stack frames through the private source map when available. It does not run a browser, start Vite dev, test real mail delivery, or replace application Go tests. Use [frameworks browser fixtures](../examples/ssr-fixtures/document_browser_test.go) or Playwright for hydration checks.
 
@@ -653,7 +652,7 @@ Useful test groups when reviewing a change:
 - Cache sharing, coalescing, invalidation, revision changes, and stale responses: `cache_test.go`, `cache_revision_test.go`, `cache_state_test.go`.
 - Fetch authorization, canonical targets, outbound address checks, and credentials: `fetch/authorization_test.go`, `fetch/outbound_test.go`, `fetch/routes_test.go`, `fetch/budget_test.go`.
 - VM ownership, shutdown, retirement, async context, timers, and cancellation: `runtime/shutdown_test.go`, `runtime/retirement_test.go`, `runtime/async_test.go`, `runtime/asynccontext_test.go`, `runtime/timers_test.go`.
-- Response headers, static containment, fallback, and redaction: `response_headers_test.go`, `client_root_test.go`, `legacy_static_test.go`, `effective_config_test.go`, `pocketbase/redaction_test.go`.
+- Response headers, static containment, fallback, and redaction: `response_headers_test.go`, `client_root_test.go`, `effective_config_test.go`, `pocketbase/redaction_test.go`.
 
 Write deterministic tests for new policy behavior. Use `pbssrtest.WithSiteObserver` / `WithRendererObserver` to assert isolation and cache decisions, `fetchtest.NewBarrier` to hold concurrent requests and cancellation without sleeps, and `runtimetest.Gate` / `RunConcurrent` for extension workers. Assert that denied routes never reach a fixture handler, that default diagnostics redact credentials and query values, and that private renders return `Cache-Control: private, no-store`.
 

@@ -39,15 +39,15 @@ func TestBuildManifestGenerationContract(t *testing.T) {
 		t.Fatalf("unexpected effective generation paths: %+v", manifest)
 	}
 
-	// A legacy manifest keeps using its stable paths and reports no generation.
-	legacy, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: {Data: []byte(
-		`{"version":1,"entry":"server/app.cjs","globalName":"app","template":"client/index.html"}`,
+	// A manifest without an immutable generation keeps using its stable paths.
+	stable, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: {Data: []byte(
+		`{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`,
 	)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legacy.GenerationID() != "" || legacy.EffectiveEntry() != "server/app.cjs" || legacy.EffectiveTemplate() != "client/index.html" {
-		t.Fatalf("unexpected legacy effective paths: %+v", legacy)
+	if stable.GenerationID() != "" || stable.EffectiveEntry() != "server/app.cjs" || stable.EffectiveTemplate() != "client/index.html" {
+		t.Fatalf("unexpected stable effective paths: %+v", stable)
 	}
 
 	base := func(mutate func(map[string]any)) []byte {
@@ -119,13 +119,12 @@ func writeSiteGeneration(t *testing.T, root, id string) {
 		t.Fatal(err)
 	}
 	manifest := map[string]any{
-		"version":    2,
-		"kind":       "ssr",
-		"clientDir":  "client",
-		"entry":      "server/entry-server.cjs",
-		"globalName": "__PB_SSR__",
-		"global":     "__PB_SSR__",
-		"template":   "client/index.html",
+		"version":   2,
+		"kind":      "ssr",
+		"clientDir": "client",
+		"entry":     "server/entry-server.cjs",
+		"global":    "__PB_SSR__",
+		"template":  "client/index.html",
 		"generation": map[string]any{
 			"id":       id,
 			"dir":      "server/.pbssr-generations/" + id,

@@ -44,6 +44,8 @@ export const emptyAssets = (): TemplateAssets => ({
   stylesheets: [],
   modulePreloads: [],
   inlineScripts: [],
+  headAssets: [],
+  bodyAssets: [],
 });
 
 const notesQuery = queryOptions({

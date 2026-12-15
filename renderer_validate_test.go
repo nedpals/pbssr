@@ -27,12 +27,17 @@ func TestRendererValidateEntries(t *testing.T) {
 			var App = ` + shape
 			files := fstest.MapFS{"entry": {Data: []byte(src)}}
 			inits, disposals := 0, 0
-			r := New(Config{BundleFS: files, BundlePath: "entry", FixedBundle: true, GlobalName: "App",
-				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
-					inits++
-					v.OnDispose(func() { disposals++ })
-					return nil
-				})}})
+			r := New(Config{
+				Runtime: runtime.Config{
+					Bundle:     runtime.BundleFS(files, "entry"),
+					GlobalName: "App",
+					Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
+						inits++
+						v.OnDispose(func() { disposals++ })
+						return nil
+					})},
+				},
+			})
 			defer r.Close()
 			if inits != 0 || r.Runtime().Revision() != 0 {
 				t.Fatal("eager initialization")
@@ -61,7 +66,11 @@ func TestRendererValidateFailures(t *testing.T) {
 		{"var __PB_SSR__ = {}", "fetch"},
 		{"var __PB_SSR__ = { default: {fetch: 42} }", "fetch"},
 	} {
-		r := New(Config{BundleBytes: []byte(tc.src)})
+		r := New(Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(tc.src)).WithDevReload(),
+			},
+		})
 		if err := r.Validate(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) || r.Runtime().Revision() != 0 {
 			t.Errorf("Validate(%s) = %v, stats=%+v", tc.src, err, r.Stats())
 		}
@@ -69,7 +78,12 @@ func TestRendererValidateFailures(t *testing.T) {
 	}
 
 	failure := errors.New("setup failed")
-	r := New(Config{BundleBytes: []byte("var __PB_SSR__ = () => {}"), OnInitVM: func(*goja.Runtime) error { return failure }})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle:   runtime.BundleBytes("", []byte("var __PB_SSR__ = () => {}")).WithDevReload(),
+			OnInitVM: func(*goja.Runtime) error { return failure },
+		},
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := r.Validate(ctx); !errors.Is(err, context.Canceled) {
@@ -220,7 +234,7 @@ func TestRendererImplicitPublicationShapes(t *testing.T) {
 func TestSiteRejectsInvalidPublication(t *testing.T) {
 	t.Run("NewSite warmup rejects invalid entry", func(t *testing.T) {
 		files := fstest.MapFS{
-			"index.html":             {Data: []byte("<html></html>")},
+			"index.html":              {Data: []byte("<html></html>")},
 			"server/entry-server.cjs": {Data: []byte(`var __PB_SSR__ = { fetch: false }`)},
 		}
 		site, err := NewSite(SiteConfig{PublicFS: files, Warmup: 1})
@@ -231,11 +245,18 @@ func TestSiteRejectsInvalidPublication(t *testing.T) {
 
 	t.Run("dev Site reload preserves standby revision", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html></html>"), 0o600); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<html></html>"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		bundlePath := filepath.Join(dir, "server", "entry-server.cjs")
 		if err := os.MkdirAll(filepath.Dir(bundlePath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
+		if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		const good = `var __PB_SSR__ = { fetch() { return new Response("<h1>v1</h1>", { headers: { "content-type": "text/html" } }); } }`
@@ -282,7 +303,7 @@ func TestSiteRejectsInvalidPublication(t *testing.T) {
 	t.Run("cached Site preserves cache entry on rejected reload", func(t *testing.T) {
 		const good = `var __PB_SSR__ = { fetch() { return new Response("<h1>cached</h1>", { headers: { "content-type": "text/html" } }); } }`
 		files := fstest.MapFS{
-			"index.html":             {Data: []byte("<html></html>")},
+			"index.html":              {Data: []byte("<html></html>")},
 			"server/entry-server.cjs": {Data: []byte(good)},
 		}
 		site, err := NewSite(SiteConfig{

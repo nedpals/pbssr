@@ -1,6 +1,7 @@
 package ssrfixtures_test
 
 import (
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +17,11 @@ func TestDocumentBrowser(t *testing.T) {
 	}
 	ensureBuilt(t)
 
-	renderer := pbssr.New(pbssr.Config{BundlePath: "dist/web-platform.cjs"})
+	renderer := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleFile("dist/web-platform.cjs").WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { renderer.Close() })
 	reportError := func(req *http.Request, err error) {
 		t.Errorf("render %s: %v", req.URL, err)

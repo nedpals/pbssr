@@ -281,9 +281,8 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
         StaleWhileRevalidate: 2 * time.Minute,
     },
     Renderer: pbssr.Config{
-        AllowFetch:    allowItemsAPI,
-        PoolSize:      4,
-        MaxConcurrent: 4,
+        Runtime: runtime.Config{PoolSize: 4, MaxConcurrent: 4},
+        Fetch:   fetch.Config{AllowFetch: allowItemsAPI},
     },
     // Explicit classification for this public, stateless page. Credential
     // headers, Cache-Control: no-cache, and other mandatory checks still

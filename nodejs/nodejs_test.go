@@ -2,6 +2,8 @@ package nodejs_test
 
 import (
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,8 +47,8 @@ func fetchBodyWithOptions(t *testing.T, r *pbssr.Renderer, target string, opts p
 func TestBufferInteropAndPoolReuse(t *testing.T) {
 	var gotBody string
 	r := pbssr.New(pbssr.Config{
-		PoolSize: 2,
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = {
 				async fetch(request) {
 					globalThis.__strayGlobal = 'should-be-cleaned';
@@ -100,17 +102,21 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 					});
 				}
 			};
-		`),
-		OnInitVM: nodejs.Init(nodejs.Options{}),
-		AllowFetch: func(req *http.Request) bool {
-			return req.Method == http.MethodPost && req.URL.Path == "/echo"
+		`)).WithDevReload(),
+			PoolSize: 2,
+			OnInitVM: nodejs.Init(nodejs.Options{}),
 		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			b, _ := io.ReadAll(req.Body)
-			gotBody = string(b)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(b)
-		}),
+		Fetch: fetch.Config{
+			AllowFetch: func(req *http.Request) bool {
+				return req.Method == http.MethodPost && req.URL.Path == "/echo"
+			},
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				b, _ := io.ReadAll(req.Body)
+				gotBody = string(b)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(b)
+			}),
+		},
 	})
 	defer r.Close()
 
@@ -133,7 +139,8 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 
 func TestDisableBuffer(t *testing.T) {
 	r := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = {
 				fetch() {
 					const hasGlobal = typeof globalThis.Buffer !== 'undefined';
@@ -141,8 +148,9 @@ func TestDisableBuffer(t *testing.T) {
 					return new Response(String(hasGlobal) + ':' + ModBuf.from('ok').toString('hex'), { status: 200 });
 				}
 			};
-		`),
-		OnInitVM: nodejs.Init(nodejs.Options{DisableBuffer: true}),
+		`)).WithDevReload(),
+			OnInitVM: nodejs.Init(nodejs.Options{DisableBuffer: true}),
+		},
 	})
 	defer r.Close()
 
@@ -154,7 +162,8 @@ func TestDisableBuffer(t *testing.T) {
 func TestUtilAndURLModules(t *testing.T) {
 	t.Run("default preserves pbssr URL.canParse and URL.parse while exposing node:url and node:util", func(t *testing.T) {
 		r := pbssr.New(pbssr.Config{
-			BundleBytes: []byte(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`
 				globalThis.__PB_SSR__ = {
 					fetch() {
 						const util = require('node:util');
@@ -166,8 +175,9 @@ func TestUtilAndURLModules(t *testing.T) {
 						return new Response([formatted, ascii, String(canParse), parsed.href].join('|'), { status: 200 });
 					}
 				};
-			`),
-			OnInitVM: nodejs.Init(nodejs.Options{}),
+			`)).WithDevReload(),
+				OnInitVM: nodejs.Init(nodejs.Options{}),
+			},
 		})
 		defer r.Close()
 
@@ -180,7 +190,8 @@ func TestUtilAndURLModules(t *testing.T) {
 	t.Run("EnableGlobalURL works with fetch URLSearchParams body Content-Type", func(t *testing.T) {
 		var gotCT, gotBody string
 		r := pbssr.New(pbssr.Config{
-			BundleBytes: []byte(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`
 				globalThis.__PB_SSR__ = {
 					async fetch() {
 						const u = new URL('/submit?k=1', 'https://example.com');
@@ -189,18 +200,21 @@ func TestUtilAndURLModules(t *testing.T) {
 						return new Response(await res.text(), { status: res.status });
 					}
 				};
-			`),
-			OnInitVM: nodejs.Init(nodejs.Options{EnableGlobalURL: true}),
-			AllowFetch: func(req *http.Request) bool {
-				return req.Method == http.MethodPost && req.URL.Path == "/submit"
+			`)).WithDevReload(),
+				OnInitVM: nodejs.Init(nodejs.Options{EnableGlobalURL: true}),
 			},
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				gotCT = req.Header.Get("Content-Type")
-				b, _ := io.ReadAll(req.Body)
-				gotBody = string(b)
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte("submitted"))
-			}),
+			Fetch: fetch.Config{
+				AllowFetch: func(req *http.Request) bool {
+					return req.Method == http.MethodPost && req.URL.Path == "/submit"
+				},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					gotCT = req.Header.Get("Content-Type")
+					b, _ := io.ReadAll(req.Body)
+					gotBody = string(b)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("submitted"))
+				}),
+			},
 		})
 		defer r.Close()
 
@@ -220,7 +234,8 @@ func TestProcessEnvSandboxedEvenWhenNodeProcessImported(t *testing.T) {
 	t.Setenv("PBSSR_TEST_HOST_SECRET", "do-not-leak")
 
 	r := pbssr.New(pbssr.Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = {
 				fetch() {
 					const p1 = require('process');
@@ -238,12 +253,13 @@ func TestProcessEnvSandboxedEvenWhenNodeProcessImported(t *testing.T) {
 					].join('|'), { status: 200 });
 				}
 			};
-		`),
-		OnInitVM: nodejs.Init(nodejs.Options{
-			Env: map[string]string{
-				"PUBLIC_APP_NAME": "RouteTwelve",
-			},
-		}),
+		`)).WithDevReload(),
+			OnInitVM: nodejs.Init(nodejs.Options{
+				Env: map[string]string{
+					"PUBLIC_APP_NAME": "RouteTwelve",
+				},
+			}),
+		},
 	})
 	defer r.Close()
 
@@ -261,7 +277,8 @@ func TestRequireFilesystemSandboxingAndFS(t *testing.T) {
 		}
 
 		r := pbssr.New(pbssr.Config{
-			BundleBytes: []byte(fmt.Sprintf(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(fmt.Sprintf(`
 				globalThis.__PB_SSR__ = {
 					fetch() {
 						try {
@@ -272,8 +289,9 @@ func TestRequireFilesystemSandboxingAndFS(t *testing.T) {
 						}
 					}
 				};
-			`, secretPath)),
-			OnInitVM: nodejs.Init(nodejs.Options{}),
+			`, secretPath))).WithDevReload(),
+				OnInitVM: nodejs.Init(nodejs.Options{}),
+			},
 		})
 		defer r.Close()
 
@@ -305,9 +323,10 @@ func TestRequireFilesystemSandboxingAndFS(t *testing.T) {
 		}
 
 		r := pbssr.New(pbssr.Config{
-			BundleFS:   fsys,
-			BundlePath: "server/entry-server.cjs",
-			OnInitVM:   nodejs.Init(nodejs.Options{FS: fsys}),
+			Runtime: runtime.Config{
+				Bundle:   runtime.BundleFS(fsys, "server/entry-server.cjs").WithDevReload(),
+				OnInitVM: nodejs.Init(nodejs.Options{FS: fsys}),
+			},
 		})
 		defer r.Close()
 
@@ -328,8 +347,8 @@ func TestConsoleModes(t *testing.T) {
 		}
 
 		r := pbssr.New(pbssr.Config{
-			Logger: logger,
-			BundleBytes: []byte(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`
 				globalThis.__PB_SSR__ = {
 					fetch() {
 						const c = require('node:console');
@@ -338,8 +357,10 @@ func TestConsoleModes(t *testing.T) {
 						return new Response('ok', { status: 200 });
 					}
 				};
-			`),
-			OnInitVM: nodejs.Init(nodejs.Options{}),
+			`)).WithDevReload(),
+				Logger:   logger,
+				OnInitVM: nodejs.Init(nodejs.Options{}),
+			},
 		})
 		defer r.Close()
 
@@ -359,7 +380,8 @@ func TestConsoleModes(t *testing.T) {
 		}
 
 		r := pbssr.New(pbssr.Config{
-			BundleBytes: []byte(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`
 				globalThis.__PB_SSR__ = {
 					fetch() {
 						console.log('user=%s count=%d', 'ada', 3);
@@ -369,11 +391,12 @@ func TestConsoleModes(t *testing.T) {
 						return new Response('ok', { status: 200 });
 					}
 				};
-			`),
-			OnInitVM: nodejs.Init(nodejs.Options{
-				EnableConsole: true,
-				Logger:        logger,
-			}),
+			`)).WithDevReload(),
+				OnInitVM: nodejs.Init(nodejs.Options{
+					EnableConsole: true,
+					Logger:        logger,
+				}),
+			},
 		})
 		defer r.Close()
 
@@ -397,10 +420,8 @@ func TestConsoleModes(t *testing.T) {
 
 func TestNativeModulesChainAndConcurrency(t *testing.T) {
 	r := pbssr.New(pbssr.Config{
-		PoolSize:       4,
-		MaxConcurrent:  4,
-		AcquireTimeout: 5 * time.Second,
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = {
 				fetch(request) {
 					const mod = require('custom-hash');
@@ -409,22 +430,26 @@ func TestNativeModulesChainAndConcurrency(t *testing.T) {
 					return new Response(util.format('%s:%s', globalThis.__extra, tag), { status: 200 });
 				}
 			};
-		`),
-		OnInitVM: nodejs.Chain(
-			nodejs.Init(nodejs.Options{
-				NativeModules: map[string]require.ModuleLoader{
-					"custom-hash": func(vm *goja.Runtime, module *goja.Object) {
-						exports := module.Get("exports").(*goja.Object)
-						_ = exports.Set("tag", func(s string) string {
-							return "tag:" + s
-						})
+		`)).WithDevReload(),
+			PoolSize:       4,
+			MaxConcurrent:  4,
+			AcquireTimeout: 5 * time.Second,
+			OnInitVM: nodejs.Chain(
+				nodejs.Init(nodejs.Options{
+					NativeModules: map[string]require.ModuleLoader{
+						"custom-hash": func(vm *goja.Runtime, module *goja.Object) {
+							exports := module.Get("exports").(*goja.Object)
+							_ = exports.Set("tag", func(s string) string {
+								return "tag:" + s
+							})
+						},
 					},
+				}),
+				func(vm *goja.Runtime) error {
+					return vm.Set("__extra", "chained")
 				},
-			}),
-			func(vm *goja.Runtime) error {
-				return vm.Set("__extra", "chained")
-			},
-		),
+			),
+		},
 	})
 	defer r.Close()
 

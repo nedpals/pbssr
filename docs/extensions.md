@@ -28,11 +28,11 @@ rt := runtime.New(runtime.Config{
 defer rt.Close()
 ```
 
-- `runtime.New` defensively copies `Config.Modules` at construction; mutating the
+- `runtime.New` defensively copies `Runtime.Modules` at construction; mutating the
   caller's slice afterward cannot alter initialization.
 - `nodejs.New(Options)` returns a `runtime.Module` backed by its own per-runtime
   `require.Registry`.
-- `Config.OnInitVM` and `nodejs.Init(Options)` remain available as low-level raw
+- `Runtime.OnInitVM` and `nodejs.Init(Options)` remain available as low-level raw
   `*goja.Runtime` escape hatches. Prefer `runtime.Module` and `nodejs.New` whenever
   an extension needs VM lifecycle hooks, `TryDispatchAsync`, or clean composition.
 
@@ -61,13 +61,13 @@ Goja runtimes are strictly single-threaded. PBSSR enforces exclusive ownership p
 During VM creation, `pbssr/runtime` executes in deterministic order:
 
 1. Core Web Platform APIs (`URL`, `TextEncoder`, `Intl`, `crypto`, streams, timers).
-2. `Config.Modules` in slice order (`mod.InitVM(v)` — `nil` entries are skipped).
-3. `Config.OnInitVM(v.Goja())` (if set).
+2. `Runtime.Modules` in slice order (`mod.InitVM(v)`, skipping `nil` entries).
+3. `Runtime.OnInitVM(v.Goja())` (if set).
 4. Bundle execution (`RunProgram`).
 5. `snapshotGlobals()` — all enumerable properties on `globalThis` installed by
    modules, `OnInitVM`, and bundle initialization become the baseline preserved across
    pooled VM reuse.
-6. Entry global lookup (`Config.GlobalName`) and any adapter entry check.
+6. Entry global lookup (`Runtime.GlobalName`) and any adapter entry check.
 
 Register per-VM hooks inside `InitVM(v *runtime.VM)`:
 
@@ -121,8 +121,8 @@ Key guarantees and author obligations:
 - **Non-blocking admission:** `TryDispatchAsync` never waits. It returns `(nil, err)`
   without spawning a goroutine when called outside an active run (`runtime.ErrNoActiveRun`),
   when the run context is already canceled (`ctx.Err()`), when per-run unsettled tasks
-  reach `Config.MaxPendingAsync` (default `32`, `runtime.ErrPendingAsyncLimit`), or
-  when runtime-wide active workers reach `Config.MaxAsyncWorkers` (default `256`,
+  reach `Runtime.MaxPendingAsync` (default `32`, `runtime.ErrPendingAsyncLimit`), or
+  when runtime-wide active workers reach `Runtime.MaxAsyncWorkers` (default `256`,
   `runtime.ErrAsyncWorkerLimit`). Rejecting the JS Promise on refusal lets JS callers
   handle backpressure cleanly.
 - **Cooperative cancellation:** The worker receives a child context derived from

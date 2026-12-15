@@ -1,7 +1,6 @@
 package pbssr
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -33,37 +32,30 @@ type BuildGeneration struct {
 // BuildManifest connects the Vite output to a Go host. It is a PBSSR descriptor,
 // separate from Vite's client asset manifest and SSR preload manifest.
 //
-// Version 1 manifests use globalName with an implicit "ssr" kind. Version 2
-// evolves the same file with optional kind, global (reconciled with globalName),
-// and explicit runtime capability requirements (requires).
-//
-// Generation is optional and additive. Entry, Template, and ClientDir remain the
-// stable compatibility locations; Generation carries the immutable revision paths
-// that generation-aware readers pin and read.
+// Version 2 manifests declare the build kind, global, entry, and optional
+// runtime capability requirements (requires). Generation is optional and
+// additive: Entry, Template, and ClientDir remain the stable locations, while
+// Generation carries the immutable revision paths that generation-aware
+// readers pin and read.
 type BuildManifest struct {
 	Version    int              `json:"version"`
-	Kind       ManifestKind     `json:"kind,omitempty"`
+	Kind       ManifestKind     `json:"kind"`
 	Entry      string           `json:"entry"`
-	GlobalName string           `json:"globalName,omitempty"`
-	Global     string           `json:"global,omitempty"`
+	Global     string           `json:"global"`
 	Template   string           `json:"template,omitempty"`
 	ClientDir  string           `json:"clientDir,omitempty"`
 	Requires   []string         `json:"requires,omitempty"`
 	Generation *BuildGeneration `json:"generation,omitempty"`
 }
 
-// EffectiveKind returns the manifest target kind, defaulting omitted kinds to "ssr".
+// EffectiveKind returns the manifest target kind.
 func (m BuildManifest) EffectiveKind() ManifestKind {
-	if m.Kind == "" {
-		return ManifestKindSSR
-	}
 	return m.Kind
 }
 
-// EffectiveGlobal returns the configured JavaScript global name across v1
-// (globalName) and v2 (global) fields.
+// EffectiveGlobal returns the configured JavaScript global name.
 func (m BuildManifest) EffectiveGlobal() string {
-	return cmp.Or(m.GlobalName, m.Global)
+	return m.Global
 }
 
 // EffectiveEntry returns the immutable generation entry path when present,
@@ -93,7 +85,7 @@ func (m BuildManifest) EffectiveTemplate() string {
 	return m.Template
 }
 
-// GenerationID returns the immutable generation identifier, or "" for legacy manifests.
+// GenerationID returns the immutable generation identifier, or "" when the manifest has no generation.
 func (m BuildManifest) GenerationID() string {
 	if m.Generation == nil {
 		return ""
@@ -102,7 +94,7 @@ func (m BuildManifest) GenerationID() string {
 }
 
 // LoadBuildManifest reads and validates the versioned descriptor in a build FS.
-// A missing descriptor retains fs.ErrNotExist so hosts can support older builds.
+// A missing descriptor returns fs.ErrNotExist unchanged so callers can detect an unbuilt directory.
 func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 	data, err := fs.ReadFile(files, BuildManifestPath)
 	if err != nil {
@@ -112,26 +104,20 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, fmt.Errorf("pbssr: decode build manifest %q: %w", BuildManifestPath, err)
 	}
-	if manifest.Version != 1 && manifest.Version != 2 {
-		return nil, fmt.Errorf("pbssr: unsupported build manifest %q version %d (expected 1 or 2)", BuildManifestPath, manifest.Version)
+	if manifest.Version != 2 {
+		return nil, fmt.Errorf("pbssr: unsupported build manifest %q version %d (expected 2)", BuildManifestPath, manifest.Version)
 	}
 	switch manifest.Kind {
-	case "", ManifestKindSSR, ManifestKindEmail, ManifestKindLibrary:
+	case ManifestKindSSR, ManifestKindEmail, ManifestKindLibrary:
 	default:
 		return nil, fmt.Errorf("pbssr: invalid build manifest %q kind %q (expected %q, %q, or %q)", BuildManifestPath, manifest.Kind, ManifestKindSSR, ManifestKindEmail, ManifestKindLibrary)
-	}
-	if manifest.GlobalName != "" && manifest.Global != "" && manifest.GlobalName != manifest.Global {
-		return nil, fmt.Errorf("pbssr: build manifest %q has conflicting globalName %q and global %q", BuildManifestPath, manifest.GlobalName, manifest.Global)
-	}
-	if manifest.GlobalName == "" && manifest.Global != "" {
-		manifest.GlobalName = manifest.Global
 	}
 	for _, path := range []string{manifest.Entry, manifest.Template} {
 		if path != "" && (!validManifestPath(path) || path == ".") {
 			return nil, fmt.Errorf("pbssr: invalid build manifest %q path %q", BuildManifestPath, path)
 		}
 	}
-	if manifest.ClientDir != "" && manifest.ClientDir != "." && !validManifestPath(manifest.ClientDir) {
+	if manifest.ClientDir != "" && (manifest.ClientDir == "." || !validManifestPath(manifest.ClientDir)) {
 		return nil, fmt.Errorf("pbssr: invalid build manifest %q path %q", BuildManifestPath, manifest.ClientDir)
 	}
 	if manifest.Generation != nil {
@@ -146,8 +132,8 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 	if manifest.EffectiveKind() == ManifestKindSSR && manifest.EffectiveTemplate() == "" {
 		missing = append(missing, "template")
 	}
-	if manifest.GlobalName == "" {
-		missing = append(missing, "globalName")
+	if manifest.Global == "" {
+		missing = append(missing, "global")
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("pbssr: incomplete build manifest %q: missing %s", BuildManifestPath, strings.Join(missing, ", "))
@@ -157,7 +143,7 @@ func LoadBuildManifest(files fs.FS) (*BuildManifest, error) {
 			return nil, fmt.Errorf("pbssr: invalid build manifest %q capability ID %q", BuildManifestPath, req)
 		}
 	}
-	if manifest.ClientDir != "" && manifest.ClientDir != "." {
+	if manifest.ClientDir != "" {
 		first, _, _ := strings.Cut(manifest.ClientDir, "/")
 		if strings.EqualFold(first, "server") {
 			return nil, fmt.Errorf("pbssr: build manifest %q clientDir %q overlaps private server directory", BuildManifestPath, manifest.ClientDir)

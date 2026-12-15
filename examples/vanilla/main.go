@@ -75,14 +75,14 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 	}
 	if dev {
 		siteCfg.PublicDir = "web"
-		siteCfg.Renderer.Runtime.Bundle = runtime.BundleFile(filepath.Join("web", "entry-server.js")).WithDevReload()
+		siteCfg.Renderer.Runtime.Bundle = runtime.BundleFile(filepath.Join("web", "server", "entry-server.js")).WithDevReload()
 	} else {
 		sub, err := fs.Sub(web, "web")
 		if err != nil {
 			return nil, nil, err
 		}
 		siteCfg.PublicFS = sub
-		siteCfg.Renderer.Runtime.Bundle = runtime.BundleFS(sub, "entry-server.js")
+		siteCfg.Renderer.Runtime.Bundle = runtime.BundleFS(sub, "server/entry-server.js")
 	}
 
 	site, err := pbssr.NewSite(siteCfg)

@@ -144,7 +144,7 @@ func TestAsyncLateCompletion(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				files := fstest.MapFS{"bundle": {Data: []byte(lifecycleBundle)}}
 				r := newTestRuntime(t, lifecycleBundle, func(c *runtime.Config) {
-					c.BundleBytes, c.BundleFS, c.BundlePath = nil, files, "bundle"
+					c.Bundle = runtime.BundleFS(files, "bundle").WithDevReload()
 					c.MaxAsyncWorkers, c.MaxPendingAsync = 1, 1
 				})
 				var first *runtime.VM

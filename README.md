@@ -83,9 +83,9 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 	Origin:    "https://example.com",
 	Warmup:    2,
 	Handler:   apiMux,
-	Renderer: pbssr.Config{AllowFetch: func(r *http.Request) bool {
+	Renderer: pbssr.Config{Fetch: fetch.Config{AllowFetch: func(r *http.Request) bool {
 		return r.Method == http.MethodGet && r.URL.Path == "/api/posts"
-	}},
+	}}},
 })
 if err != nil {
 	log.Fatal(err)
@@ -128,7 +128,7 @@ func main() {
 ```
 
 `RegisterSite` serves assets from `dist/client/` and loads the server bundle
-from `dist/server/`. To use the React example above with PocketBase, grant its specific API route via `SiteConfig.Renderer.AllowFetch` and register the API handler. By default it uses PocketBase's Application URL for SSR,
+from `dist/server/`. To use the React example above with PocketBase, grant its specific API route via `SiteConfig.Renderer.Fetch.AllowFetch` and register the API handler. By default it uses PocketBase's Application URL for SSR,
 logs JavaScript warnings and errors through PocketBase, and renders authenticated
 requests in a fresh VM. In development it reloads builds from disk. Render
 failures return a PocketBase error by default. Set `FallbackToShell: true` to

@@ -2,6 +2,7 @@ package pbssr
 
 import (
 	"context"
+	"github.com/nedpals/playground/pbssr/fetch"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,8 @@ import (
 
 func BenchmarkRenderWarmPool(b *testing.B) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch(request) {
     const url = new URL(request.url).pathname;
@@ -22,8 +24,9 @@ globalThis.__PB_SSR__ = {
       headers: { 'content-type': 'text/html; charset=utf-8' }
     });
   }
-};`),
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -54,7 +57,8 @@ func BenchmarkFetchDocumentWarmPool(b *testing.B) {
 	})
 
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch(request) {
     const resp = await globalThis.fetch('/api/item');
@@ -64,9 +68,13 @@ globalThis.__PB_SSR__ = {
       headers: { 'content-type': 'text/html; charset=utf-8' }
     });
   }
-};`),
-		AllowFetch: allowFixtureRoutes("GET /api/item"), Handler: mux,
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/item"),
+			Handler:    mux,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -88,7 +96,8 @@ globalThis.__PB_SSR__ = {
 
 func BenchmarkFetchStreamingResponse(b *testing.B) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     const stream = new ReadableStream({
@@ -107,8 +116,9 @@ globalThis.__PB_SSR__ = {
       headers: { 'content-type': 'text/html; charset=utf-8' }
     });
   }
-};`),
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -130,12 +140,14 @@ globalThis.__PB_SSR__ = {
 
 func BenchmarkColdVMInit(b *testing.B) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   fetch(request) {
     return new Response(new URL(request.url).pathname, { status: 200 });
   }
-};`),
+};`)).WithDevReload(),
+		},
 	})
 	defer r.Close()
 
@@ -154,13 +166,15 @@ globalThis.__PB_SSR__ = {
 
 func BenchmarkRenderParallel(b *testing.B) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch(request) {
     return new Response('<p>' + new URL(request.url).pathname + '</p>', { status: 200 });
   }
-};`),
-		PoolSize: 8,
+};`)).WithDevReload(),
+			PoolSize: 8,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 8); err != nil {
@@ -198,7 +212,8 @@ func BenchmarkFetchParallelSubrequests(b *testing.B) {
 	})
 
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     const resps = await Promise.all([
@@ -209,9 +224,13 @@ globalThis.__PB_SSR__ = {
     const items = await Promise.all(resps.map(r => r.json()));
     return new Response(items.map(i => i.v).join(','), { status: 200 });
   }
-};`),
-		AllowFetch: allowFixtureRoutes("GET /api/a", "GET /api/b", "GET /api/c"), Handler: mux,
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/a", "GET /api/b", "GET /api/c"),
+			Handler:    mux,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -245,7 +264,8 @@ func (w *discardFlushWriter) Flush()                      {}
 
 func BenchmarkServeFetchStreaming(b *testing.B) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     const stream = new ReadableStream({
@@ -264,8 +284,9 @@ globalThis.__PB_SSR__ = {
       headers: { 'content-type': 'text/html; charset=utf-8' }
     });
   }
-};`),
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -303,7 +324,11 @@ func BenchmarkColdCompileAndVMInit(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		r := New(Config{BundleBytes: matchedSSRBundle})
+		r := New(Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+			},
+		})
 		req := httptest.NewRequest(http.MethodGet, "/cold-compile", nil)
 		res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
 		if err != nil {
@@ -322,7 +347,11 @@ func BenchmarkColdCompileAndVMInit(b *testing.B) {
 // BenchmarkSSRMatchedFresh measures fresh-VM SSR on matchedSSRBundle for an
 // apples-to-apples comparison against BenchmarkSSRMatchedPooled.
 func BenchmarkSSRMatchedFresh(b *testing.B) {
-	r := New(Config{BundleBytes: matchedSSRBundle})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	if err := r.Validate(context.Background()); err != nil {
 		b.Fatal(err)
@@ -347,7 +376,11 @@ func BenchmarkSSRMatchedFresh(b *testing.B) {
 // BenchmarkSSRMatchedFreshParallel measures concurrent fresh-VM SSR on
 // matchedSSRBundle under production defaults.
 func BenchmarkSSRMatchedFreshParallel(b *testing.B) {
-	r := New(Config{BundleBytes: matchedSSRBundle})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	if err := r.Validate(context.Background()); err != nil {
 		b.Fatal(err)
@@ -389,7 +422,8 @@ func BenchmarkFetchLargeUploadPooled(b *testing.B) {
 	})
 
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     const body = new Uint8Array(1048576);
@@ -399,9 +433,13 @@ globalThis.__PB_SSR__ = {
       headers: { 'content-type': 'text/plain' }
     });
   }
-};`),
-		AllowFetch: allowFixtureRoutes("POST /api/upload"), Handler: mux,
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("POST /api/upload"),
+			Handler:    mux,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -429,7 +467,8 @@ globalThis.__PB_SSR__ = {
 // default output limit.
 func BenchmarkSSRMaxResponsePooled(b *testing.B) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     return new Response('x'.repeat(8388608), {
@@ -437,8 +476,9 @@ globalThis.__PB_SSR__ = {
       headers: { 'content-type': 'text/plain' }
     });
   }
-};`),
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -464,7 +504,12 @@ globalThis.__PB_SSR__ = {
 // BenchmarkSSRMatchedPooled measures warm-pool SSR on matchedSSRBundle for an
 // apples-to-apples comparison against BenchmarkSSRMatchedFresh.
 func BenchmarkSSRMatchedPooled(b *testing.B) {
-	r := New(Config{BundleBytes: matchedSSRBundle, PoolSize: 4})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle:   runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+			PoolSize: 4,
+		},
+	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
 		b.Fatal(err)
@@ -490,7 +535,8 @@ func BenchmarkSSRMatchedPooled(b *testing.B) {
 // matched to BenchmarkServeFetchStreaming (both using warm pooled VMs).
 func BenchmarkServeFetchBuffered(b *testing.B) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     return new Response('<!doctype html><html><body><div id="app">streamed</div></body></html>', {
@@ -498,8 +544,9 @@ globalThis.__PB_SSR__ = {
       headers: { 'content-type': 'text/html; charset=utf-8' }
     });
   }
-};`),
-		PoolSize: 4,
+};`)).WithDevReload(),
+			PoolSize: 4,
+		},
 	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 4); err != nil {
@@ -542,7 +589,10 @@ type benchCallResult struct {
 
 // BenchmarkRuntimeCallPooled measures typed JSON runtime.Call on a warm pooled VM.
 func BenchmarkRuntimeCallPooled(b *testing.B) {
-	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle, PoolSize: 4})
+	rt := runtime.New(runtime.Config{
+		PoolSize: 4,
+		Bundle:   runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
+	})
 	defer rt.Close()
 	ctx := context.Background()
 	if err := rt.Warmup(ctx, 4); err != nil {
@@ -565,7 +615,9 @@ func BenchmarkRuntimeCallPooled(b *testing.B) {
 
 // BenchmarkRuntimeCallFresh measures typed JSON runtime.CallWithOptions(FreshVM: true).
 func BenchmarkRuntimeCallFresh(b *testing.B) {
-	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle})
+	rt := runtime.New(runtime.Config{
+		Bundle: runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
+	})
 	defer rt.Close()
 	ctx := context.Background()
 	if err := rt.Validate(ctx); err != nil {
@@ -588,7 +640,10 @@ func BenchmarkRuntimeCallFresh(b *testing.B) {
 
 // BenchmarkRuntimeCallBytesPooled measures binary runtime.CallBytes on a warm pooled VM.
 func BenchmarkRuntimeCallBytesPooled(b *testing.B) {
-	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle, PoolSize: 4})
+	rt := runtime.New(runtime.Config{
+		PoolSize: 4,
+		Bundle:   runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
+	})
 	defer rt.Close()
 	ctx := context.Background()
 	if err := rt.Warmup(ctx, 4); err != nil {
@@ -610,7 +665,9 @@ func BenchmarkRuntimeCallBytesPooled(b *testing.B) {
 
 // BenchmarkRuntimeCallBytesFresh measures binary runtime.CallBytesWithOptions(FreshVM: true).
 func BenchmarkRuntimeCallBytesFresh(b *testing.B) {
-	rt := runtime.New(runtime.Config{BundleBytes: nativeCallBenchBundle})
+	rt := runtime.New(runtime.Config{
+		Bundle: runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
+	})
 	defer rt.Close()
 	ctx := context.Background()
 	if err := rt.Validate(ctx); err != nil {
@@ -640,7 +697,12 @@ func measureHeapAlloc() uint64 {
 
 // BenchmarkRetainedHeapPooled records post-GC heap retention across repeated pooled renders.
 func BenchmarkRetainedHeapPooled(b *testing.B) {
-	r := New(Config{BundleBytes: matchedSSRBundle, PoolSize: 1})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle:   runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+			PoolSize: 1,
+		},
+	})
 	defer r.Close()
 	if err := r.Warmup(context.Background(), 1); err != nil {
 		b.Fatal(err)
@@ -670,7 +732,11 @@ func BenchmarkRetainedHeapPooled(b *testing.B) {
 
 // BenchmarkRetainedHeapFresh records post-GC heap retention across repeated fresh-VM renders.
 func BenchmarkRetainedHeapFresh(b *testing.B) {
-	r := New(Config{BundleBytes: matchedSSRBundle})
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	if err := r.Validate(context.Background()); err != nil {
 		b.Fatal(err)

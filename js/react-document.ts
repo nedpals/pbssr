@@ -72,35 +72,11 @@ function applySafeAttributes(
 }
 
 function resolveHeadAssets(assets: TemplateAssets): TemplateLinkAsset[] {
-  if (Array.isArray(assets.headAssets)) {
-    return assets.headAssets;
-  }
-  const list: TemplateLinkAsset[] = [];
-  for (const href of assets.stylesheets ?? []) {
-    list.push({ rel: 'stylesheet', href });
-  }
-  for (const href of assets.modulePreloads ?? []) {
-    list.push({ rel: 'modulepreload', href });
-  }
-  return list;
+  return assets.headAssets;
 }
 
 function resolveBodyAssets(assets: TemplateAssets): TemplateScriptAsset[] {
-  if (Array.isArray(assets.bodyAssets)) {
-    return assets.bodyAssets;
-  }
-  const list: TemplateScriptAsset[] = [];
-  for (const inline of assets.inlineScripts ?? []) {
-    list.push({
-      content: inline.content,
-      ...(inline.type ? { type: inline.type } : {}),
-      ...(inline.attributes ? { attributes: inline.attributes } : {}),
-    });
-  }
-  for (const src of assets.scripts ?? []) {
-    list.push({ src, type: 'module' });
-  }
-  return list;
+  return assets.bodyAssets;
 }
 
 /**

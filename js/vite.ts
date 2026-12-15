@@ -106,11 +106,13 @@ export interface PbSsrSsrOptions {
    */
   plugins?: () => PluginOption | PluginOption[];
   /**
-   * Resolve conditions for the Goja SSR bundle. Overrides top-level `conditions`.
+   * Resolve conditions for the Goja SSR bundle.
+   * @default ['worker', 'browser', 'module', 'import', 'default']
    */
   conditions?: string[];
   /**
-   * ECMAScript target for the compiled Goja SSR bundle. Overrides top-level `target`.
+   * ECMAScript target for the compiled Goja SSR bundle.
+   * @default 'es2020'
    */
   target?: string;
   /**
@@ -119,14 +121,12 @@ export interface PbSsrSsrOptions {
   define?: Record<string, string>;
   /**
    * Browser-only packages/specifiers stubbed with fail-fast modules in SSR.
-   * Merged with top-level `clientOnlyPackages`.
    */
   clientOnlyPackages?: Array<string | RegExp>;
   /**
    * Explicit stubs for unreachable client-only modules in the SSR bundle.
    * String values provide custom ESM source; `{ exports?, reason? }` generates a
    * fail-fast stub that throws `PBSSR_CLIENT_STUB_CALLED` if invoked at runtime.
-   * Merged with top-level `clientStubs`.
    */
   clientStubs?: Record<string, ClientStubEntry>;
   /**
@@ -189,26 +189,6 @@ export interface PbSsrPluginOptions {
    */
   clientStubs?: Record<string, ClientStubEntry>;
   /**
-   * Plugin names from the client build to exclude from the SSR build.
-   * @default [/^pb-ssr/, /^vite-plugin-pwa/]
-   */
-  excludePlugins?: Array<string | RegExp>;
-  /**
-   * ECMAScript target for the compiled SSR bundle (Goja-compatible by default).
-   * @default 'es2020'
-   */
-  target?: string;
-  /**
-   * Resolve conditions for the SSR bundle.
-   * @default ['worker', 'browser', 'module', 'import', 'default']
-   */
-  conditions?: string[];
-  /**
-   * Extra `define` replacements merged with client `define` and
-   * `'process.env.NODE_ENV'`.
-   */
-  define?: Record<string, string>;
-  /**
    * Whether to emit private external sourcemaps alongside the SSR bundle in `server/`.
    * Server sourcemaps are never emitted into `clientDir`. Set to `false` to opt out.
    * @default true
@@ -224,16 +204,6 @@ export interface PbSsrPluginOptions {
    * @default false
    */
   enableInTest?: boolean;
-  /**
-   * Enable fast Node SSR middleware in Vite's dev server (applies when `dev.mode` is `'node'`).
-   * @default true
-   */
-  devSsr?: boolean;
-  /**
-   * Optional per-request context factory for Vite dev SSR.
-   * Merged with `{ template }` before invoking the SSR handler.
-   */
-  devContext?: (req: IncomingMessage) => Record<string, unknown> | Promise<Record<string, unknown>>;
   /**
    * Development execution configuration (`mode: 'node' | 'native'`, output directory, build hook).
    */
@@ -423,18 +393,14 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
   const nativeModules = normalizeNativeModules('pb-ssr', options.ssr?.nativeModules);
   const nativeSpecifierSet = new Set(nativeModules.keys());
 
-  const excludePlugins = options.ssr?.excludePlugins ?? options.excludePlugins ?? DEFAULT_EXCLUDE_PLUGINS;
+  const excludePlugins = options.ssr?.excludePlugins ?? DEFAULT_EXCLUDE_PLUGINS;
   const ssrPluginsFactory = options.ssr?.plugins;
-  const target = options.ssr?.target ?? options.target ?? 'es2020';
-  const conditions = options.ssr?.conditions ?? options.conditions ?? DEFAULT_CONDITIONS;
+  const target = options.ssr?.target ?? 'es2020';
+  const conditions = options.ssr?.conditions ?? DEFAULT_CONDITIONS;
   const sourcemap = options.ssr?.sourcemap ?? options.sourcemap ?? true;
-  const mergedDefine =
-    options.define || options.ssr?.define
-      ? { ...options.define, ...options.ssr?.define }
-      : undefined;
+  const mergedDefine = options.ssr?.define;
   const enableInTest = options.enableInTest ?? false;
-  const devSsr = options.devSsr ?? true;
-  const devContextFactory = options.dev?.context ?? options.devContext;
+  const devContextFactory = options.dev?.context;
   const enforceBoundaries = options.enforceBoundaries ?? true;
 
   let resolvedConfig: ResolvedConfig | undefined;
@@ -473,7 +439,6 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
       kind: 'ssr',
       clientDir: clientDirRelative,
       entry: entryRelative,
-      globalName,
       global: globalName,
       template: path.posix.join(clientDirRelative, 'index.html'),
     };
@@ -708,7 +673,6 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
         await configureNativeDevServer(server);
         return;
       }
-      if (!devSsr) return;
       installDevFetchWrapper();
       server.middlewares.use(async (req, res, next) => {
         const url = req.url ?? '/';
@@ -1031,7 +995,6 @@ export function pbssrLibrary(options: PbSsrLibraryPluginOptions = {}): Plugin[] 
         version: 2,
         kind: 'library',
         entry: entryRelative,
-        globalName,
         global: globalName,
       };
       if (requires && requires.length > 0) {
@@ -1549,7 +1512,6 @@ export function pbssrEmail(options: PbSsrEmailPluginOptions = {}): Plugin[] {
           version: 2,
           kind: 'email',
           entry: entryRelative,
-          globalName,
           global: globalName,
         };
         if (requires && requires.length > 0) {

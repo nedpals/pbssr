@@ -8,8 +8,6 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
@@ -33,8 +31,7 @@ const (
 )
 
 // Bundle describes a trusted JavaScript source. Use BundleFile, BundleFS, or
-// BundleBytes to construct one. The zero value leaves source selection to the
-// legacy fields of Config.
+// BundleBytes to construct one.
 //
 // Each runtime loads its bundle lazily and retains its first successfully
 // validated revision by default. File and FS sources can opt into dev reload.
@@ -45,7 +42,6 @@ type Bundle struct {
 	data      []byte
 	tooLarge  bool
 	devReload bool
-	legacy    bool
 }
 
 // BundleFile uses a path on the OS filesystem. The path also serves as the
@@ -105,38 +101,6 @@ func (b Bundle) WithDevReload() Bundle {
 	return b
 }
 
-func resolveBundle(cfg Config) Bundle {
-	if cfg.Bundle.kind != bundleUnset {
-		return cfg.Bundle
-	}
-	if len(cfg.BundleBytes) > 0 {
-		b := BundleBytes(cfg.BundleName, cfg.BundleBytes)
-		b.legacy = true
-		return b
-	}
-	path := cfg.BundlePath
-	if path == "" && cfg.BuildDir != "" {
-		path = filepath.Join(cfg.BuildDir, "server", defaultBundleName)
-	}
-	if path == "" && cfg.BundleFS == nil {
-		return Bundle{}
-	}
-	b := BundleFile(path)
-	if cfg.BundleFS != nil {
-		b = BundleFS(cfg.BundleFS, strings.TrimPrefix(filepath.ToSlash(path), "/"))
-	}
-	b.legacy = true
-	b.devReload = !cfg.FixedBundle
-	return b
-}
-
-func (b Bundle) stat() (fs.FileInfo, error) {
-	if b.kind == bundleFS {
-		return fs.Stat(b.files, b.name)
-	}
-	return os.Stat(b.name)
-}
-
 func (b Bundle) read() ([]byte, error) {
 	var data []byte
 	var err error
@@ -149,12 +113,12 @@ func (b Bundle) read() ([]byte, error) {
 		}
 		data = b.data
 	case bundleFS:
-		if !b.legacy && (b.files == nil || b.name == "." || !fs.ValidPath(b.name)) {
+		if b.files == nil || b.name == "." || !fs.ValidPath(b.name) {
 			return nil, fmt.Errorf("pbssr: invalid bundle filesystem or path %q", b.name)
 		}
 		data, err = readBundleFile(b.files.Open(b.name))
 	case bundleFile:
-		if !b.legacy && b.name == "" {
+		if b.name == "" {
 			return nil, errors.New("pbssr: empty bundle file path")
 		}
 		data, err = readBundleFile(os.Open(b.name))
@@ -162,7 +126,7 @@ func (b Bundle) read() ([]byte, error) {
 	if err != nil {
 		return nil, bundleIOError("read", err)
 	}
-	if !b.legacy && len(data) == 0 {
+	if len(data) == 0 {
 		return nil, fmt.Errorf("pbssr: empty bundle %q", b.name)
 	}
 	return data, nil
@@ -210,9 +174,9 @@ func (b Bundle) readSourceMap(name string) ([]byte, error) {
 	if err != nil {
 		return nil, nil
 	}
-	// Preserve Goja's disk lookup for legacy sources and BundleFile, but
-	// replace its unbounded os.ReadFile. Goja ignores unavailable maps.
-	if b.legacy || b.kind == bundleFile {
+	// Preserve Goja's disk lookup for BundleFile, but replace its unbounded
+	// os.ReadFile. Goja ignores unavailable maps.
+	if b.kind == bundleFile {
 		if ref.Scheme == "" || ref.Scheme == "file" {
 			return readBundleFile(os.Open(ref.Path))
 		}

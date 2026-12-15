@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "kind": "ssr",
+  "clientDir": "client",
+  "entry": "server/entry-server.js",
+  "global": "__PB_SSR__",
+  "template": "client/index.html"
+}

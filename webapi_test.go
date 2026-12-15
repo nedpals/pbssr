@@ -1,6 +1,8 @@
 package pbssr
 
 import (
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,9 +26,11 @@ func runWebAPIScript(t *testing.T, exposeWindow bool, js string, logger func(str
 		t.Fatal(err)
 	}
 	r := New(Config{
-		BundlePath:   bundlePath,
-		ExposeWindow: exposeWindow,
-		Logger:       logger,
+		Runtime: runtime.Config{
+			Bundle:       runtime.BundleFile(bundlePath).WithDevReload(),
+			ExposeWindow: exposeWindow,
+			Logger:       logger,
+		},
 	})
 	defer r.Close()
 	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{})
@@ -340,7 +344,8 @@ func TestWebAPIStreamsBlobRequestAndResponse(t *testing.T) {
 func TestFetchCustomURLSearchParamsBodyContentType(t *testing.T) {
 	var gotCT, gotBody string
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = {
 				async fetch() {
 					const params = new URLSearchParams();
@@ -348,24 +353,27 @@ func TestFetchCustomURLSearchParamsBodyContentType(t *testing.T) {
 					return new Response(await res.text(), { status: res.status });
 				}
 			};
-		`),
-		OnInitVM: func(vm *goja.Runtime) error {
-			// Replace URLSearchParams without the internal _pbssrParams marker,
-			// mirroring external modules such as goja_nodejs/url.
-			_, err := vm.RunString(`
+		`)).WithDevReload(),
+			OnInitVM: func(vm *goja.Runtime) error {
+
+				_, err := vm.RunString(`
 				globalThis.URLSearchParams = class CustomURLSearchParams {
 					toString() { return 'hello=world&n=1'; }
 				};
 			`)
-			return err
+				return err
+			},
 		},
-		AllowFetch: allowFixtureRoutes("POST /submit"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			gotCT = req.Header.Get("Content-Type")
-			b, _ := io.ReadAll(req.Body)
-			gotBody = string(b)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok"))
-		}),
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("POST /submit"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				gotCT = req.Header.Get("Content-Type")
+				b, _ := io.ReadAll(req.Body)
+				gotBody = string(b)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ok"))
+			}),
+		},
 	})
 
 	res, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{})
@@ -535,8 +543,8 @@ func TestWebAPIURLParseCanParseAndRequestRedirect(t *testing.T) {
 func TestFetchRequestRedirectManualAndReadableStreamBody(t *testing.T) {
 	var gotBody string
 	r := New(Config{
-		MaxRequestBodyBytes: 16,
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = {
 				async fetch() {
 					// fetch(new Request(..., { redirect: 'manual' }))
@@ -584,19 +592,24 @@ func TestFetchRequestRedirectManualAndReadableStreamBody(t *testing.T) {
 					return new Response('ok');
 				}
 			};
-		`),
-		AllowFetch: allowFixtureRoutes("GET /redir", "POST /echo"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			switch req.URL.Path {
-			case "/redir":
-				http.Redirect(w, req, "/target", http.StatusFound)
-			case "/echo":
-				b, _ := io.ReadAll(req.Body)
-				gotBody = string(b)
-				_, _ = w.Write(b)
-			default:
-				w.WriteHeader(http.StatusOK)
-			}
-		}),
+		`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /redir", "POST /echo"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/redir":
+					http.Redirect(w, req, "/target", http.StatusFound)
+				case "/echo":
+					b, _ := io.ReadAll(req.Body)
+					gotBody = string(b)
+					_, _ = w.Write(b)
+				default:
+					w.WriteHeader(http.StatusOK)
+				}
+			}),
+		},
+		MaxRequestBodyBytes: 16,
 	})
 	defer r.Close()
 

@@ -14,7 +14,6 @@ const manifestFor = (clientDir, entry, template) => JSON.stringify({
   kind: 'ssr',
   clientDir,
   entry,
-  globalName: '__PB_SSR__',
   global: '__PB_SSR__',
   template,
 }, null, 2) + '\n';

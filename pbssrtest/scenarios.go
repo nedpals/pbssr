@@ -201,7 +201,7 @@ func runWarmScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorklo
 func runPooledScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorkloadFunc) {
 	t.Helper()
 	cfg, obs := WithRendererObserver(baseCfg)
-	cfg.PoolSize = 1
+	cfg.Runtime.PoolSize = 1
 	cfg.Runtime.PoolSize = 1
 	r := newRendererUnvalidated(t, cfg)
 	if r.EffectiveConfig().Runtime.MaxRendersPerVM == 1 {

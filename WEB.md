@@ -72,9 +72,9 @@ server files stay outside the client directory and PWA/Workbox plugins do not ne
 document helper. Fallback metadata is static: do not include request credentials, private
 data, or assumed deployment origins.
 
-In development, `pbssr/vite` includes `configureServer` SSR middleware (`devSsr: true` by
-default) that transforms `index.html`, merges an optional `devContext(req)` hook with
-`{ template }`, and executes your server entry via `ssrLoadModule`. During dev SSR,
+In development, `pbssr/vite` includes `configureServer` SSR middleware in the default
+`dev.mode: 'node'` mode. It transforms `index.html`, merges an optional `dev.context(req)`
+hook with `{ template }`, and executes your server entry via `ssrLoadModule`. During dev SSR,
 root-relative `fetch('/api/...')` calls resolve against the dev server origin (so Vite's
 `server.proxy` forwards API calls to Go/PocketBase) with same-origin cookies forwarded
 automatically.

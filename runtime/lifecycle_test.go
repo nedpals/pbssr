@@ -92,9 +92,9 @@ func TestLifecycle(t *testing.T) {
 				case "recycle":
 					c.MaxRendersPerVM = 1
 				case "bundle error":
-					c.BundleBytes = []byte("throw Error('init')")
+					c.Bundle = runtime.BundleBytes("", []byte("throw Error('init')"))
 				case "missing entry":
-					c.BundleBytes = []byte("var other = {}")
+					c.Bundle = runtime.BundleBytes("", []byte("var other = {}"))
 				case "init hook error":
 					c.OnInitVM = func(*goja.Runtime) error { return failure }
 				}

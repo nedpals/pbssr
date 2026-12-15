@@ -11,16 +11,6 @@ import (
 
 // Resolve looks up a callable and receiver in Call order without invoking it.
 func Resolve(entry *goja.Object, methods ...string) (goja.Callable, goja.Value, error) {
-	return resolve(entry, false, methods...)
-}
-
-// CheckOptional accepts an absent method but rejects a non-callable export.
-func CheckOptional(entry *goja.Object, method string) error {
-	_, _, err := resolve(entry, true, method)
-	return err
-}
-
-func resolve(entry *goja.Object, optional bool, methods ...string) (goja.Callable, goja.Value, error) {
 	if entry == nil {
 		return nil, nil, errors.New("pbssr: entry object is nil")
 	}
@@ -37,20 +27,13 @@ func resolve(entry *goja.Object, optional bool, methods ...string) (goja.Callabl
 			}
 			continue
 		}
-		present := false
 		if def != nil {
 			value := def.Get(method)
-			if value != nil {
-				present = true
-			}
 			if fn, ok := goja.AssertFunction(value); ok {
 				return fn, def, nil
 			}
 		}
 		value := entry.Get(method)
-		if optional && !present && value == nil {
-			return nil, nil, nil
-		}
 		if fn, ok := goja.AssertFunction(value); ok {
 			return fn, entry, nil
 		}

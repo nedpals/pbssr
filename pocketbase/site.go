@@ -347,8 +347,8 @@ func RegisterSite(app core.App, config SiteConfig) {
 		}
 
 		rcfg := config.Renderer
-		if rcfg.Logger == nil && rcfg.Runtime.Logger == nil && app != nil {
-			rcfg.Logger = defaultJSLogger(app, "pbssr")
+		if rcfg.Runtime.Logger == nil && app != nil {
+			rcfg.Runtime.Logger = defaultJSLogger(app, "pbssr")
 		}
 
 		origin := config.Origin

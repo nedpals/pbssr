@@ -2,6 +2,7 @@ package pbssr
 
 import (
 	"errors"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"math"
 	"net/http"
@@ -87,7 +88,12 @@ func TestSSRHTTPIncomingBodyLimit(t *testing.T) {
 		{name: "read failure", limit: 4, length: -1, input: 2, wantRead: 2, sourceErr: readErr, wantErr: readErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := New(Config{BundleBytes: []byte(ssrLimitBundle), MaxRequestBodyBytes: tc.limit})
+			r := New(Config{
+				Runtime: runtime.Config{
+					Bundle: runtime.BundleBytes("", []byte(ssrLimitBundle)).WithDevReload(),
+				},
+				MaxRequestBodyBytes: tc.limit,
+			})
 			t.Cleanup(func() { _ = r.Close() })
 			for _, stream := range []bool{false, true} {
 				body := &countedRequestBody{left: tc.input, lastErr: tc.sourceErr}
@@ -142,13 +148,17 @@ func TestSSRHTTPResponseLimits(t *testing.T) {
 			t.Run(tc.method+tc.path+map[bool]string{true: "/stream", false: "/buffer"}[stream], func(t *testing.T) {
 				pulls, cancels := 0, 0
 				r := New(Config{
-					BundleBytes: []byte(ssrLimitBundle), MaxResponseBodyBytes: 4, MaxResponseHeaderBytes: 20,
-					OnInitVM: func(vm *goja.Runtime) error {
-						if err := vm.Set("markPull", func() int { pulls++; return pulls }); err != nil {
-							return err
-						}
-						return vm.Set("markCancel", func() { cancels++ })
+					Runtime: runtime.Config{
+						Bundle: runtime.BundleBytes("", []byte(ssrLimitBundle)).WithDevReload(),
+						OnInitVM: func(vm *goja.Runtime) error {
+							if err := vm.Set("markPull", func() int { pulls++; return pulls }); err != nil {
+								return err
+							}
+							return vm.Set("markCancel", func() { cancels++ })
+						},
 					},
+					MaxResponseBodyBytes:   4,
+					MaxResponseHeaderBytes: 20,
 				})
 				t.Cleanup(func() { _ = r.Close() })
 				var observed error
@@ -191,7 +201,9 @@ func TestSSRHTTPHeaderLimitBeforeCacheAndSiteFallback(t *testing.T) {
 	site, err := NewSite(SiteConfig{
 		PublicFS: fstest.MapFS{"index.html": {Data: []byte("shell")}},
 		Renderer: Config{
-			BundleBytes:           []byte(`globalThis.__PB_SSR__ = {fetch() { return new Response("render", {headers: {"Content-Type": "text/html"}}); }};`),
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {fetch() { return new Response("render", {headers: {"Content-Type": "text/html"}}); }};`)).WithDevReload(),
+			},
 			MaxRequestHeaderBytes: 20,
 		},
 		Cache: &CacheConfig{KeyFunc: func(*http.Request, FetchOptions) (string, bool) {
@@ -244,12 +256,14 @@ func TestSSRHTTPStreamFailureCancelsWithoutFallback(t *testing.T) {
 	for _, failFlush := range []bool{false, true} {
 		pulls, cancels := 0, 0
 		r := New(Config{
-			BundleBytes: []byte(ssrLimitBundle),
-			OnInitVM: func(vm *goja.Runtime) error {
-				if err := vm.Set("markPull", func() int { pulls++; return pulls }); err != nil {
-					return err
-				}
-				return vm.Set("markCancel", func() { cancels++ })
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", []byte(ssrLimitBundle)).WithDevReload(),
+				OnInitVM: func(vm *goja.Runtime) error {
+					if err := vm.Set("markPull", func() int { pulls++; return pulls }); err != nil {
+						return err
+					}
+					return vm.Set("markCancel", func() { cancels++ })
+				},
 			},
 		})
 		t.Cleanup(func() { _ = r.Close() })

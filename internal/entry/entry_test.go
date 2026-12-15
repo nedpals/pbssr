@@ -68,28 +68,3 @@ func TestResolve(t *testing.T) {
 		})
 	}
 }
-
-func TestCheckOptional(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		expr    string
-		wantErr bool
-	}{
-		{"absent root", `{ render() {} }`, false},
-		{"absent default", `{ default: { render() {} } }`, false},
-		{"callable root", `{ render() {}, list() {} }`, false},
-		{"callable default", `{ default: { render() {}, list() {} } }`, false},
-		{"non-callable default overridden by root", `{ default: { list: false }, list() {} }`, false},
-		{"non-callable root", `{ render() {}, list: 1 }`, true},
-		{"non-callable default", `{ default: { render() {}, list: false } }`, true},
-		{"explicit undefined root", `{ render() {}, list: undefined }`, true},
-		{"explicit null default", `{ default: { render() {}, list: null } }`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := CheckOptional(evalObject(t, tc.expr), "list")
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("CheckOptional(%s) = %v, wantErr=%v", tc.expr, err, tc.wantErr)
-			}
-		})
-	}
-}

@@ -125,7 +125,9 @@ func TestSvelte5SyncSSRInGoja(t *testing.T) {
 func TestSvelte5AsyncSSRInGoja(t *testing.T) {
 	ensureBuilt(t)
 	server := newFixtureSiteWithRenderer(t, "svelte", pbssr.Config{
-		Modules: []runtime.Module{asynccontext.New()},
+		Runtime: runtime.Config{
+			Modules: []runtime.Module{asynccontext.New()},
+		},
 	})
 
 	resp, err := http.Get(server.URL + "/async?label=Goja+Async&count=4")
@@ -171,7 +173,11 @@ func TestSvelte5AsyncRequiresAsyncLocalStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	renderer := pbssr.New(pbssr.Config{BundlePath: "dist/svelte/server/entry-server.cjs"})
+	renderer := pbssr.New(pbssr.Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleFile("dist/svelte/server/entry-server.cjs").WithDevReload(),
+		},
+	})
 	t.Cleanup(func() { _ = renderer.Close() })
 	_, err = renderer.Fetch(
 		httptest.NewRequest(http.MethodGet, "http://127.0.0.1/async?label=NoStore", nil),
@@ -303,7 +309,7 @@ func TestSvelteSolidBrowser(t *testing.T) {
 	for _, tc := range cases {
 		renderer := pbssr.Config{}
 		if tc.name == "svelte" {
-			renderer.Modules = []runtime.Module{asynccontext.New()}
+			renderer.Runtime.Modules = []runtime.Module{asynccontext.New()}
 		}
 		site, err := pbssr.NewSite(pbssr.SiteConfig{
 			PublicDir: tc.dir,

@@ -2,6 +2,8 @@ package pbssr
 
 import (
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,10 +49,14 @@ func newTestCacheRenderer(t *testing.T, handler http.Handler) *Renderer {
   },
 };`
 	r := New(Config{
-		BundleBytes: []byte(js),
-		Handler:     handler,
-		AllowFetch: func(r *http.Request) bool {
-			return strings.HasPrefix(r.URL.Path, "/backend/")
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(js)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			Handler: handler,
+			AllowFetch: func(r *http.Request) bool {
+				return strings.HasPrefix(r.URL.Path, "/backend/")
+			},
 		},
 	})
 	t.Cleanup(func() { _ = r.Close() })
@@ -58,9 +64,13 @@ func newTestCacheRenderer(t *testing.T, handler http.Handler) *Renderer {
 }
 
 func TestResponseCacheBypassesRequestState(t *testing.T) {
-	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
  fetch(request, context) { return new Response(context ? context.user : 'public'); }
-};`)})
+};`)).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	cache := NewResponseCache(r, CacheConfig{})
 	defer cache.Close()
@@ -464,9 +474,13 @@ func TestResponseCacheInvalidatePrefixPurgeAndClose(t *testing.T) {
 }
 
 func TestResponseCachePartitionsAndExplicitBypass(t *testing.T) {
-	r := New(Config{BundleBytes: []byte(`globalThis.__PB_SSR__ = {
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {
  fetch(request, context) { return new Response(context.user); }
-};`)})
+};`)).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	cache := NewResponseCache(r, CacheConfig{})
 	defer cache.Close()

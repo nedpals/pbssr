@@ -1,6 +1,7 @@
 package pbssr
 
 import (
+	"github.com/nedpals/playground/pbssr/runtime"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,9 +15,8 @@ func TestRendererFetchBudgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := New(Config{
-		MaxConcurrentFetches: 1,
-		MaxTotalFetchBytes:   2,
-		BundleBytes: []byte(`
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(`
 			globalThis.__PB_SSR__ = { async fetch() {
 				const controller = new AbortController();
 				const upload = globalThis.fetch("/first", {
@@ -27,9 +27,14 @@ func TestRendererFetchBudgets(t *testing.T) {
 				await upload;
 				const total = await globalThis.fetch("/first").catch(e=>e.message);
 				return new Response(concurrent+"|"+total);
-			}};`),
-		AllowFetch: allow,
-		Handler:    http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.Write([]byte("abc")) }),
+			}};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			MaxConcurrentFetches: 1,
+			MaxTotalFetchBytes:   2,
+			AllowFetch:           allow,
+			Handler:              http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.Write([]byte("abc")) }),
+		},
 	})
 	defer r.Close()
 	_, body, err := fetchText(r, "/", FetchOptions{})

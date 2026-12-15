@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/nedpals/playground/pbssr/fetch"
+	pbruntime "github.com/nedpals/playground/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +55,12 @@ globalThis.__PB_SSR__ = {
 	if err := os.WriteFile(bundle, []byte(js), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r := New(Config{BuildDir: dir, RenderTimeout: 200 * time.Millisecond})
+	r := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle:        pbruntime.BundleFile(filepath.Join(dir, "server", "entry-server.cjs")).WithDevReload(),
+			RenderTimeout: 200 * time.Millisecond,
+		},
+	})
 	defer r.Close()
 	if _, _, err := fetchText(r, "/slow", FetchOptions{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("slow fetch: got %v, want deadline exceeded", err)
@@ -77,12 +84,17 @@ func TestCancelFetchReleasesRenderSlot(t *testing.T) {
 	}
 	started := make(chan struct{})
 	r := New(Config{
-		BundlePath:    bundle,
-		MaxConcurrent: 1,
-		AllowFetch:    allowFixtureRoutes("GET /api/wait"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			close(started)
-			<-req.Context().Done()
-		}),
+		Runtime: pbruntime.Config{
+			Bundle:        pbruntime.BundleFile(bundle).WithDevReload(),
+			MaxConcurrent: 1,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/wait"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				close(started)
+				<-req.Context().Done()
+			}),
+		},
 	})
 	defer r.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -135,28 +147,32 @@ func TestFetchPolicyAndBufferLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := New(Config{
-		BundlePath:            bundle,
-		MaxFetchResponseBytes: 4,
-		AllowFetch: func(req *http.Request) bool {
-			return req.URL.Path != "/denied"
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFile(bundle).WithDevReload(),
 		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.Header.Get("Cookie") != "host=yes" {
-				t.Errorf("unexpected cookie: %q", req.Header.Get("Cookie"))
-			}
-			switch req.URL.Path {
-			case "/large":
-				_, _ = io.WriteString(w, "1234")
-				if n, err := w.Write([]byte("5")); n != 0 || err == nil {
-					t.Errorf("overflow write: got %d bytes, %v", n, err)
+		Fetch: fetch.Config{
+			MaxFetchResponseBytes: 4,
+			AllowFetch: func(req *http.Request) bool {
+				return req.URL.Path != "/denied"
+			},
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Header.Get("Cookie") != "host=yes" {
+					t.Errorf("unexpected cookie: %q", req.Header.Get("Cookie"))
 				}
-			case "/ok":
-				w.Header().Set("Set-Cookie", "secret=not-for-js")
-				_, _ = io.WriteString(w, "ok")
-			default:
-				t.Errorf("unexpected subrequest: %s", req.URL.Path)
-			}
-		}),
+				switch req.URL.Path {
+				case "/large":
+					_, _ = io.WriteString(w, "1234")
+					if n, err := w.Write([]byte("5")); n != 0 || err == nil {
+						t.Errorf("overflow write: got %d bytes, %v", n, err)
+					}
+				case "/ok":
+					w.Header().Set("Set-Cookie", "secret=not-for-js")
+					_, _ = io.WriteString(w, "ok")
+				default:
+					t.Errorf("unexpected subrequest: %s", req.URL.Path)
+				}
+			}),
+		},
 	})
 	defer r.Close()
 	opts := FetchOptions{
@@ -181,13 +197,30 @@ func TestAllowJSCredentials(t *testing.T) {
 		_, _ = io.WriteString(w, req.Header.Get("Cookie")+"|"+req.Header.Get("Authorization"))
 	})
 
-	rDefault := New(Config{BundleBytes: js, AllowFetch: allowFixtureRoutes("GET /me"), Handler: h})
+	rDefault := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", js).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /me"),
+			Handler:    h,
+		},
+	})
 	defer rDefault.Close()
 	if _, _, err := fetchText(rDefault, "/", FetchOptions{}); err == nil {
 		t.Fatal("expected error when AllowJSCredentials is false (default)")
 	}
 
-	rAllowed := New(Config{BundleBytes: js, AllowFetch: allowFixtureRoutes("GET /me"), Handler: h, AllowJSCredentials: true})
+	rAllowed := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", js).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch:         allowFixtureRoutes("GET /me"),
+			Handler:            h,
+			AllowJSCredentials: true,
+		},
+	})
 	defer rAllowed.Close()
 	status, body, err := fetchText(rAllowed, "/", FetchOptions{})
 	if err != nil || status != 200 || body != "js=1|Bearer tok" {
@@ -196,7 +229,11 @@ func TestAllowJSCredentials(t *testing.T) {
 }
 
 func TestMissingBundleReturnsErrBundleNotFound(t *testing.T) {
-	r := New(Config{BundlePath: filepath.Join(t.TempDir(), "missing.cjs")})
+	r := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFile(filepath.Join(t.TempDir(), "missing.cjs")).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	if _, _, err := fetchText(r, "/", FetchOptions{}); !errors.Is(err, ErrBundleNotFound) {
 		t.Fatalf("got err = %v, want ErrBundleNotFound", err)
@@ -278,9 +315,14 @@ globalThis.__PB_SSR__ = {
 	})
 
 	r := New(Config{
-		BundlePath: bundle,
-		AllowFetch: allowFixtureRoutes("GET /api/hello", "GET /api/text"), Handler: mux,
-		MaxConcurrent: 8,
+		Runtime: pbruntime.Config{
+			Bundle:        pbruntime.BundleFile(bundle).WithDevReload(),
+			MaxConcurrent: 8,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/hello", "GET /api/text"),
+			Handler:    mux,
+		},
 	})
 	defer r.Close()
 
@@ -330,7 +372,11 @@ func TestBundleHotReload(t *testing.T) {
 	t0 := time.Now().Add(-10 * time.Second).Truncate(time.Second)
 	writeBundle("v1", t0)
 
-	r := New(Config{BundlePath: bundle})
+	r := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFile(bundle).WithDevReload(),
+		},
+	})
 	defer r.Close()
 	_, body1, err := fetchText(r, "/", FetchOptions{})
 	if err != nil {
@@ -339,7 +385,11 @@ func TestBundleHotReload(t *testing.T) {
 	if body1 != "v1" {
 		t.Fatalf("got %q, want v1", body1)
 	}
-	fixed := New(Config{BundlePath: bundle, FixedBundle: true})
+	fixed := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFile(bundle),
+		},
+	})
 	defer fixed.Close()
 	if _, body, err := fetchText(fixed, "/", FetchOptions{}); err != nil || body != "v1" {
 		t.Fatalf("fixed bundle initial fetch: got %q, %v", body, err)
@@ -379,11 +429,13 @@ globalThis.__PB_SSR__ = {
 
 	var logged string
 	r := New(Config{
-		BundlePath: bundle,
-		Logger: func(level string, args ...any) {
-			if level == "info" && len(args) == 2 {
-				logged = args[0].(string)
-			}
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFile(bundle).WithDevReload(),
+			Logger: func(level string, args ...any) {
+				if level == "info" && len(args) == 2 {
+					logged = args[0].(string)
+				}
+			},
 		},
 	})
 	defer r.Close()
@@ -440,7 +492,15 @@ globalThis.__PB_SSR__ = {
 		_, _ = w.Write([]byte("boot-ok"))
 	})
 
-	r := New(Config{BundlePath: bundle, AllowFetch: allowFixtureRoutes("GET /api/boot"), Handler: mux})
+	r := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFile(bundle).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /api/boot"),
+			Handler:    mux,
+		},
+	})
 	defer r.Close()
 	status, body, err := fetchText(r, "/", FetchOptions{Origin: "https://example.com"})
 	if err != nil {
@@ -506,7 +566,15 @@ globalThis.__PB_SSR__ = {
 		_, _ = w.Write([]byte("<!doctype html><html></html>"))
 	})
 
-	r := New(Config{BundlePath: bundle, AllowFetch: allowFixtureRoutes("POST /graphql", "GET /trpc/hello", "GET /some-spa-route"), Handler: mux})
+	r := New(Config{
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFile(bundle).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("POST /graphql", "GET /trpc/hello", "GET /some-spa-route"),
+			Handler:    mux,
+		},
+	})
 	defer r.Close()
 	status, body, err := fetchText(r, "/", FetchOptions{Origin: "https://example.com"})
 	if err != nil {
@@ -519,8 +587,10 @@ globalThis.__PB_SSR__ = {
 
 func TestWarmupCloseAndStats(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: (req) => new Response(new URL(req.url).pathname, { status: 200 }) };`),
-		PoolSize:    3,
+		Runtime: pbruntime.Config{
+			Bundle:   pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch: (req) => new Response(new URL(req.url).pathname, { status: 200 }) };`)).WithDevReload(),
+			PoolSize: 3,
+		},
 	})
 
 	if err := r.Warmup(t.Context(), 2); err != nil {
@@ -570,16 +640,18 @@ func TestWarmupCloseAndStats(t *testing.T) {
 
 func TestMaxRendersPerVMRecycling(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 let count = 0;
 globalThis.__PB_SSR__ = {
   fetch() {
     count++;
     return new Response(String(count), { status: 200 });
   }
-};`),
-		PoolSize:        1,
-		MaxRendersPerVM: 2,
+};`)).WithDevReload(),
+			PoolSize:        1,
+			MaxRendersPerVM: 2,
+		},
 	})
 	defer r.Close()
 
@@ -603,8 +675,9 @@ globalThis.__PB_SSR__ = {
 
 func TestBundleBytesAndBundleFS(t *testing.T) {
 	rBytes := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('from-bytes', { status: 200 }) };`),
-		BundleName:  "virtual-ssr.cjs",
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("virtual-ssr.cjs", []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('from-bytes', { status: 200 }) };`)).WithDevReload(),
+		},
 	})
 	defer rBytes.Close()
 	_, body, err := fetchText(rBytes, "/", FetchOptions{})
@@ -618,8 +691,9 @@ func TestBundleBytesAndBundleFS(t *testing.T) {
 		},
 	}
 	rFS := New(Config{
-		BundleFS:   fsys,
-		BundlePath: "/dist/server/entry-server.cjs",
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFS(fsys, "dist/server/entry-server.cjs").WithDevReload(),
+		},
 	})
 	defer rFS.Close()
 	_, body, err = fetchText(rFS, "/", FetchOptions{})
@@ -628,8 +702,9 @@ func TestBundleBytesAndBundleFS(t *testing.T) {
 	}
 
 	rMissing := New(Config{
-		BundleFS:   fsys,
-		BundlePath: "dist/server/missing.cjs",
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleFS(fsys, "dist/server/missing.cjs").WithDevReload(),
+		},
 	})
 	defer rMissing.Close()
 	if _, _, err := fetchText(rMissing, "/", FetchOptions{}); !errors.Is(err, ErrBundleNotFound) {
@@ -639,11 +714,13 @@ func TestBundleBytesAndBundleFS(t *testing.T) {
 
 func TestOnInitVMHook(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response(globalThis.__customHost('go'), { status: 200 }) };`),
-		OnInitVM: func(vm *goja.Runtime) error {
-			return vm.Set("__customHost", func(s string) string {
-				return "hello-" + s
-			})
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response(globalThis.__customHost('go'), { status: 200 }) };`)).WithDevReload(),
+			OnInitVM: func(vm *goja.Runtime) error {
+				return vm.Set("__customHost", func(s string) string {
+					return "hello-" + s
+				})
+			},
 		},
 	})
 	defer r.Close()
@@ -654,9 +731,11 @@ func TestOnInitVMHook(t *testing.T) {
 
 	sentinel := errors.New("hook boom")
 	rFail := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('never') };`),
-		OnInitVM: func(vm *goja.Runtime) error {
-			return sentinel
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('never') };`)).WithDevReload(),
+			OnInitVM: func(vm *goja.Runtime) error {
+				return sentinel
+			},
 		},
 	})
 	defer rFail.Close()
@@ -669,21 +748,26 @@ func TestAcquireTimeout(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch(request) {
     const p = new URL(request.url).pathname;
     if (p === '/hold') await globalThis.fetch('/hold');
     return new Response(p, { status: 200 });
   }
-};`),
-		MaxConcurrent:  1,
-		AcquireTimeout: 120 * time.Millisecond,
-		AllowFetch:     allowFixtureRoutes("GET /hold"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			close(started)
-			<-release
-			_, _ = io.WriteString(w, "ok")
-		}),
+};`)).WithDevReload(),
+			MaxConcurrent:  1,
+			AcquireTimeout: 120 * time.Millisecond,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /hold"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				close(started)
+				<-release
+				_, _ = io.WriteString(w, "ok")
+			}),
+		},
 	})
 	defer r.Close()
 
@@ -715,7 +799,8 @@ globalThis.__PB_SSR__ = {
 
 func TestThenableReturnValue(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   fetch(request) {
     return {
@@ -724,7 +809,8 @@ globalThis.__PB_SSR__ = {
       }
     };
   }
-};`),
+};`)).WithDevReload(),
+		},
 	})
 	defer r.Close()
 	_, body, err := fetchText(r, "/ok", FetchOptions{})
@@ -735,7 +821,8 @@ globalThis.__PB_SSR__ = {
 
 func TestMaxFetchCount(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     const a = await (await globalThis.fetch('/ping')).text();
@@ -748,11 +835,15 @@ globalThis.__PB_SSR__ = {
     }
     return new Response(a + ':' + b + ':' + blocked, { status: 200 });
   }
-};`),
-		MaxFetchCount: 2,
-		AllowFetch:    allowFixtureRoutes("GET /ping"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			_, _ = io.WriteString(w, "pong")
-		}),
+};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			MaxFetchCount: 2,
+			AllowFetch:    allowFixtureRoutes("GET /ping"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				_, _ = io.WriteString(w, "pong")
+			}),
+		},
 	})
 	defer r.Close()
 	_, body, err := fetchText(r, "/", FetchOptions{})
@@ -818,7 +909,8 @@ func TestFetchBodiesAndRedirects(t *testing.T) {
 	})
 
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     const rBin = await globalThis.fetch('/bin', { method: 'POST', body: new Uint8Array([0x00, 0xff, 0x10, 0x20]) });
@@ -851,8 +943,12 @@ globalThis.__PB_SSR__ = {
       String(rLoop),
     ].join('|'), { status: 200 });
   }
-};`),
-		AllowFetch: allowFixtureRoutes("POST /bin", "POST /form-url", "POST /multipart", "POST /req-body", "POST /redir-start", "GET /redir-start", "GET /redir-final", "GET /redir-ssrf", "GET /redir-loop"), Handler: mux,
+};`)).WithDevReload(),
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("POST /bin", "POST /form-url", "POST /multipart", "POST /req-body", "POST /redir-start", "GET /redir-start", "GET /redir-final", "GET /redir-ssrf", "GET /redir-loop"),
+			Handler:    mux,
+		},
 	})
 	defer r.Close()
 
@@ -880,7 +976,8 @@ func TestFetchConcurrentSubrequestsRunInParallel(t *testing.T) {
 	}()
 
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     const resps = await Promise.all([
@@ -891,18 +988,22 @@ globalThis.__PB_SSR__ = {
     const texts = await Promise.all(resps.map(r => r.text()));
     return new Response(texts.join(','), { status: 200 });
   }
-};`),
-		RenderTimeout: 2 * time.Second,
-		AllowFetch:    allowFixtureRoutes("GET /slow"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			id := req.URL.Query().Get("id")
-			entered <- id
-			select {
-			case <-release:
-				_, _ = io.WriteString(w, "ok-"+id)
-			case <-req.Context().Done():
-				http.Error(w, "canceled", http.StatusRequestTimeout)
-			}
-		}),
+};`)).WithDevReload(),
+			RenderTimeout: 2 * time.Second,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /slow"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				id := req.URL.Query().Get("id")
+				entered <- id
+				select {
+				case <-release:
+					_, _ = io.WriteString(w, "ok-"+id)
+				case <-req.Context().Done():
+					http.Error(w, "canceled", http.StatusRequestTimeout)
+				}
+			}),
+		},
 	})
 	defer r.Close()
 
@@ -920,28 +1021,33 @@ func TestFetchFireAndForgetCanceledOnReturn(t *testing.T) {
 	canceled := make(chan struct{})
 
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     globalThis.fetch('/hang');
     await globalThis.fetch('/sync');
     return new Response('done', { status: 200 });
   }
-};`),
-		RenderTimeout: 2 * time.Second,
-		AllowFetch:    allowFixtureRoutes("GET /hang", "GET /sync"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.URL.Path == "/hang" {
-				close(started)
-				<-req.Context().Done()
-				close(canceled)
-				return
-			}
-			select {
-			case <-started:
-				_, _ = io.WriteString(w, "ok")
-			case <-req.Context().Done():
-			}
-		}),
+};`)).WithDevReload(),
+			RenderTimeout: 2 * time.Second,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /hang", "GET /sync"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/hang" {
+					close(started)
+					<-req.Context().Done()
+					close(canceled)
+					return
+				}
+				select {
+				case <-started:
+					_, _ = io.WriteString(w, "ok")
+				case <-req.Context().Done():
+				}
+			}),
+		},
 	})
 	defer r.Close()
 
@@ -972,8 +1078,10 @@ globalThis.__PB_SSR__ = {
 };`
 
 	rClean := New(Config{
-		BundleBytes: []byte(js),
-		PoolSize:    1,
+		Runtime: pbruntime.Config{
+			Bundle:   pbruntime.BundleBytes("", []byte(js)).WithDevReload(),
+			PoolSize: 1,
+		},
 	})
 	defer rClean.Close()
 
@@ -985,9 +1093,11 @@ globalThis.__PB_SSR__ = {
 	}
 
 	rDirty := New(Config{
-		BundleBytes:          []byte(js),
-		PoolSize:             1,
-		DisableGlobalCleanup: true,
+		Runtime: pbruntime.Config{
+			Bundle:               pbruntime.BundleBytes("", []byte(js)).WithDevReload(),
+			PoolSize:             1,
+			DisableGlobalCleanup: true,
+		},
 	})
 	defer rDirty.Close()
 
@@ -1001,15 +1111,17 @@ globalThis.__PB_SSR__ = {
 
 func TestFreshVMIsolatesModuleState(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 let counter = 0;
 globalThis.__PB_SSR__ = {
   fetch() {
     counter++;
     return new Response(String(counter), { status: 200 });
   }
-};`),
-		PoolSize: 2,
+};`)).WithDevReload(),
+			PoolSize: 2,
+		},
 	})
 	defer r.Close()
 
@@ -1028,14 +1140,16 @@ globalThis.__PB_SSR__ = {
 
 func TestMaxIdleTimeEvictsStaleVMs(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   fetch() {
     return new Response('ok', { status: 200 });
   }
-};`),
-		PoolSize:    2,
-		MaxIdleTime: 20 * time.Millisecond,
+};`)).WithDevReload(),
+			PoolSize:    2,
+			MaxIdleTime: 20 * time.Millisecond,
+		},
 	})
 	defer r.Close()
 
@@ -1060,7 +1174,9 @@ globalThis.__PB_SSR__ = {
 
 func TestProductionSafeDefaultsAndNegativeOverrides(t *testing.T) {
 	r := New(Config{
-		BundleBytes: []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('ok') };`),
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('ok') };`)).WithDevReload(),
+		},
 	})
 	defer r.Close()
 
@@ -1095,7 +1211,8 @@ func TestProductionSafeDefaultsAndNegativeOverrides(t *testing.T) {
 
 	// Negative values disable limits cleanly.
 	rUnlimited := New(Config{
-		BundleBytes: []byte(`
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("", []byte(`
 globalThis.__PB_SSR__ = {
   async fetch() {
     for (let i = 0; i < 35; i++) {
@@ -1104,17 +1221,21 @@ globalThis.__PB_SSR__ = {
     }
     return new Response('ok', { status: 200 });
   }
-};`),
-		AllowFetch: allowFixtureRoutes("GET /ping"), Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			_, _ = io.WriteString(w, "pong")
-		}),
-		RenderTimeout:         -1,
-		MaxConcurrent:         -1,
-		MaxRendersPerVM:       -1,
-		MaxIdleTime:           -1,
-		MaxFetchCount:         -1,
-		MaxFetchResponseBytes: -1,
-		MaxResponseBodyBytes:  -1,
+};`)).WithDevReload(),
+			RenderTimeout:   -1,
+			MaxConcurrent:   -1,
+			MaxRendersPerVM: -1,
+			MaxIdleTime:     -1,
+		},
+		Fetch: fetch.Config{
+			AllowFetch: allowFixtureRoutes("GET /ping"),
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				_, _ = io.WriteString(w, "pong")
+			}),
+			MaxFetchCount:         -1,
+			MaxFetchResponseBytes: -1,
+		},
+		MaxResponseBodyBytes: -1,
 	})
 	defer rUnlimited.Close()
 

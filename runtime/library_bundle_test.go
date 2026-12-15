@@ -12,14 +12,13 @@ import (
 )
 
 type libraryManifestJSON struct {
-	Version    int      `json:"version"`
-	Kind       string   `json:"kind"`
-	Entry      string   `json:"entry"`
-	GlobalName string   `json:"globalName"`
-	Global     string   `json:"global"`
-	Template   string   `json:"template"`
-	ClientDir  string   `json:"clientDir"`
-	Requires   []string `json:"requires"`
+	Version   int      `json:"version"`
+	Kind      string   `json:"kind"`
+	Entry     string   `json:"entry"`
+	Global    string   `json:"global"`
+	Template  string   `json:"template"`
+	ClientDir string   `json:"clientDir"`
+	Requires  []string `json:"requires"`
 }
 
 // TestViteLibraryBundleCall demonstrates invoking a pure JS/TS library bundle
@@ -30,11 +29,11 @@ func TestViteLibraryBundleCall(t *testing.T) {
 	ctx := t.Context()
 
 	type summary struct {
-		Total    int      `json:"total"`
-		Encoded  string   `json:"encoded"`
-		URL      string   `json:"url"`
-		NodeEnv  string   `json:"nodeEnv"`
-		Tags     []string `json:"tags"`
+		Total   int      `json:"total"`
+		Encoded string   `json:"encoded"`
+		URL     string   `json:"url"`
+		NodeEnv string   `json:"nodeEnv"`
+		Tags    []string `json:"tags"`
 	}
 
 	if distDir := os.Getenv("PBSSR_TEST_LIBRARY_DIR"); distDir != "" {
@@ -49,10 +48,7 @@ func TestViteLibraryBundleCall(t *testing.T) {
 		if manifest.Version != 2 || manifest.Kind != "library" || manifest.Template != "" || manifest.ClientDir != "" {
 			t.Fatalf("unexpected library manifest: %+v", manifest)
 		}
-		globalName := manifest.GlobalName
-		if globalName == "" {
-			globalName = manifest.Global
-		}
+		globalName := manifest.Global
 
 		bundlePath := filepath.Join(distDir, filepath.FromSlash(manifest.Entry))
 		rt := runtime.New(runtime.Config{
