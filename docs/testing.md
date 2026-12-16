@@ -646,14 +646,14 @@ done
 ./scripts/check.sh
 ```
 
-The default `go test -race ./...` suite includes the policy tests and their seeds; `scripts/fuzz.sh` runs the nine fuzz targets:
+The default `go test -race ./...` suite includes the policy tests and their seeds; `scripts/fuzz.sh` runs the ten fuzz targets:
 
 ```text
-FuzzLoadBuildManifestRawJSON    FuzzLoadBuildManifestPaths
+FuzzLoadBuildManifestRawJSON    FuzzLoadSSRManifestPaths
 FuzzSiteMountPaths              FuzzCopyPageHeaders
 FuzzCacheKeyAndPartition        FuzzNormalizeFetchURL
 FuzzExtractHeadersAndBody       FuzzURLResolution
-FuzzParseAndStringifyJSON
+FuzzParseAndStringifyJSON       FuzzNativeArgConversion
 ```
 
 Useful test groups when reviewing a change:
@@ -690,6 +690,6 @@ Repository checks run from a checkout with Go 1.27+, Node 24, and pnpm 11.9.0. S
 
 `verify-pack.sh` builds and packs the npm tarball, checks that Go and source/test files did not leak into it, installs the tarball into a temporary external consumer, runs `tsc`, `vite build`, and `pbssr-check`, verifies the pinned email delivery examples offline, and reruns the core provider SDK leak check.
 
-The repository CI workflow runs Go vet and `go test -race` across the Go module matrix, native core jobs on macOS and Windows, the framework fixtures, React/Vite, routing, and TanStack Router fixtures with browser checks, the packed tarball consumer check, and a Vite 5, 6, 7, and 8 matrix. The fuzz workflow runs the nine targets on pull requests and on a weekly schedule. Browser tests require Playwright browsers; the document fixture command in [CONTRIBUTING.md](../CONTRIBUTING.md#running-checks) explains the manual Chromium setup.
+The repository CI workflow runs Go vet and `go test -race` across the Go module matrix, native core jobs on macOS and Windows, the framework fixtures, React/Vite, routing, and TanStack Router fixtures with browser checks, the packed tarball consumer check, and a Vite 5, 6, 7, and 8 matrix. The fuzz workflow runs the ten targets on pull requests and on a weekly schedule. Browser tests require Playwright browsers; the document fixture command in [CONTRIBUTING.md](../CONTRIBUTING.md#running-checks) explains the manual Chromium setup.
 
 When adding a test, keep it deterministic. Avoid `time.Sleep` when a barrier, observer event, or `testing.TB` cleanup can express the condition. Use `-race` for concurrent code. Keep frontend bundle builds separate from Go unit tests unless the test is explicitly a fixture or integration test. Update [COMPATIBILITY.md](../COMPATIBILITY.md) when a supported version, fixture version, capability status, or limit changes.
