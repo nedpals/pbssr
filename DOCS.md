@@ -109,10 +109,14 @@ Use `pbssr/runtime` for VM settings and bundle selection, and `pbssr/fetch` for 
 
 Call `renderer.EffectiveConfig()` or `site.Renderer().EffectiveConfig()` to
 inspect the renderer's composed settings. The value includes runtime and pool
-settings, HTTP I/O limits, Fetch budgets, and flags for the built-in Fetch
-module's configuration. HTTP and Fetch request body limits appear separately.
-Numeric sentinel values keep their documented meanings. Go durations serialize
-as nanoseconds with `encoding/json`.
+settings (including requested `SiteConfig.Warmup`), HTTP I/O limits, Fetch
+budgets, and flags for the built-in Fetch module's configuration. HTTP and
+Fetch request body limits appear separately. Zero fields show their applied
+defaults; documented sentinel opt-outs (`runtime.NoTimeout`, `runtime.Unlimited`,
+`runtime.FailFast`) remain visible (for example standalone `AcquireTimeout` `0`
+is immediate fail-fast, Site's unset default is `2s`, and explicit
+`runtime.FailFast` is `-1`). Go durations serialize as nanoseconds with
+`encoding/json`.
 
 The snapshot contains only numbers and booleans. It can be serialized or
 modified by the caller without loading the bundle or changing the renderer.
@@ -136,23 +140,51 @@ to verify that the bundle loads and exposes the required entry.
 ### Runtime capability probes
 
 Call `renderer.Capabilities()`, `site.Capabilities()`, or
-`pbssr.CapabilitiesForConfig(renderer.EffectiveConfig())` to inspect a redacted,
-immutable `CapabilityReport` of declared capability IDs and their support levels:
+`pbssr.CapabilitiesForConfig(renderer.EffectiveConfig(), modules...)` to inspect
+a redacted, immutable `CapabilityReport` of declared capability IDs and their
+support levels:
 
 - `supported` (`pbssr.CapabilitySupported`): implemented for the configured renderer (for example `web.fetch`, `web.streams.readable`, `web.url`, `web.encoding`, `web.crypto.random`, or `web.fetch.inprocess` when both `AllowFetch` and a handler are configured).
 - `partial` (`pbssr.CapabilityPartial`): subset or SSR-specific behavior that does not claim full Web or Node.js compliance (for example `web.crypto`, `web.crypto.subtle`, `web.intl`, `web.timers`, `web.storage`, `web.performance`, `node.process`, `web.window` when `ExposeWindow` is enabled, or `web.fetch.inprocess` with a policy but no default handler).
 - `unsupported` (`pbssr.CapabilityUnsupported`): unavailable, disabled by configuration, or unknown (for example `web.dom`, `node.fs`, `node.net`, `node.stream`, `node.async_hooks`, `web.fetch.outbound` without an active policy, or unregistered IDs).
 
+Installed extension modules may implement the optional `runtime.CapabilityProvider`
+interface (`Capabilities() []runtime.Capability`); `runtime.Module` remains a
+single-method interface. `pbssr/asynccontext` declares the narrow
+`node.async_local_storage.run` partial capability (it does **not** claim full
+`node.async_hooks`), and `pbssr/nodejs` declares its installed subsets
+(`node.require`, `node.buffer`, `node.util`, `node.url`, `node.console`, plus
+`node.url.global` or `node.async_local_storage.run` when enabled).
+`Renderer.Capabilities()` and `Site.Capabilities()` merge these declarations
+into a defensive snapshot without loading the bundle, creating a VM, executing
+JavaScript, or calling policy callbacks. Capability metadata describes installed
+API subsets only; it is never authorization for Fetch or host operations.
+Empty, malformed, reserved (`*.partial`), or conflicting declarations fail
+`Config.ValidateConfig()`, `Validate`, and `NewSite` clearly.
+
 Call `report.Probe(id)`, `report.CheckRequires(ids)`, or
 `renderer.ValidateCapabilities(ids)` to check explicit manifest `requires`
-without attempting to auto-infer all bundle dependencies. `NewSite`,
-`Site.Validate`, and `pbssr-check` automatically validate `manifest.Requires`
-and fail with `*pbssr.CapabilityError` (wrapping `pbssr.ErrUnsupportedCapability`)
-when any required capability is unsupported or unknown.
+without attempting to auto-infer all bundle dependencies. The v2 manifest
+layout is unchanged; requirement strings use two forms:
+
+- `"web.url"` requires `supported` status. A partial-only capability fails this
+  strict form with its partial status and a migration hint.
+- `"web.crypto.partial"` explicitly accepts `supported` or `partial` status;
+  unknown, unavailable, and unsupported capabilities still fail.
+
+`NewSite`, `Site.Validate`, and `pbssr-check` automatically validate
+`manifest.Requires` and fail with `*pbssr.CapabilityError` (wrapping
+`pbssr.ErrUnsupportedCapability`) when any requirement is unsupported or unknown;
+`pbssr-check` still reports accepted `.partial` requirements as
+`[capability.partial]` notices.
 
 ### Structured decision observer
 
-Configure `Observer` with a `pbssr.DecisionObserver` callback or `pbssr.NewSlogObserver(logger)` to observe policy and lifecycle decisions without adding telemetry dependencies. Observer is separate from `Runtime.Logger` (which receives JS `console.*` output).
+Configure `Observer` with a `pbssr.DecisionObserver` callback
+(`func(context.Context, pbssr.DecisionEvent)`) or
+`pbssr.NewSlogObserver(logger)` to observe policy and lifecycle decisions without
+adding telemetry dependencies. Observer is separate from `Runtime.Logger`
+(which receives JS `console.*` output).
 
 ```go
 renderer := pbssr.New(pbssr.Config{
@@ -174,10 +206,23 @@ renderer := pbssr.New(pbssr.Config{
 | `fallback_decision` | `served`, `skipped`, `denied` | `explicit_shell`, `render_error`, `status_5xx`, `no_shell`, `no_fallback`, `headers_committed`, `request_canceled`, `privacy_denied`, `options_error`, `invalid_proxy_origin`, `request_headers_too_large`, `request_body_too_large`, `method_not_allowed`, `private_path`, `subrequest` |
 | `lifecycle` | `vm_created`, `vm_retired`, `revision_published`, `revision_rejected`, `closed` | `validation`, `warmup`, `fresh_vm`, `pool_miss`, `max_renders`, `idle_expired`, `revision_superseded`, `validation_complete`, `initial`, `reloaded`, `bundle_not_found`, `bundle_too_large`, `compile_error`, `missing_global`, `entry_invalid`, `close` |
 
-- **Default redaction.** Emitted events and `NewSlogObserver` records never include `Cookie`, `Cookie2`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, arbitrary headers, raw URLs, paths, query strings, URL userinfo, request/response bodies, `FetchOptions.Context` / bootstrap data, email props/recipients/bodies, raw JS arguments, JS exception text/stacks, bundle source code, or filesystem paths. Non-standard HTTP methods are recorded as `"OTHER"`.
-- **Concurrency and lock safety.** Observers are nil-safe, may be invoked concurrently from multiple goroutines, and are never called while internal runtime or cache mutexes are held. Re-entrant calls to `Stats()`, `EffectiveConfig()`, `Cache.Stats()`, or `Runtime.Revision()` from inside an observer will not deadlock. PBSSR discards observer panics so they cannot interrupt the operation being observed.
+- **Context propagation.** `runtime.EmitDecision(ctx, obs, ev)` always passes a non-nil context. HTTP request events and request-owned runtime/fetch work use the active Go request/run context, so custom `slog.Handler` implementations can extract safe trace or correlation attributes from `ctx` in `Enabled(ctx, level)` and `LogAttrs(ctx, ...)`. Explicit `Validate(ctx)` and `Shutdown(ctx)` lifecycle events use that caller context; `Close` and cache-owned background work use a documented lifecycle `context.Background()` context that deliberately does not retain request values. Arbitrary context values are never serialized into default event fields or slog attributes, and `DecisionEvent` remains strictly redacted.
+- **Default redaction.** Emitted events and `NewSlogObserver` records never include `Cookie`, `Cookie2`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, arbitrary headers, raw URLs, paths, query strings, URL userinfo, request/response bodies, `FetchOptions.Context` / bootstrap data, email props/recipients/bodies, raw JS arguments, JS exception text/stacks, bundle source code, filesystem paths, or arbitrary context values. Non-standard HTTP methods are recorded as `"OTHER"`.
+- **Concurrency and lock safety.** Observers are nil-safe, may be invoked concurrently from multiple goroutines, and are never called while internal runtime or cache mutexes are held. Re-entrant calls to `Stats()`, `EffectiveConfig()`, `Cache.Stats()`, or `Runtime.Revision()` from inside an observer will not deadlock. Observer callbacks are synchronous and should remain fast (delegate slow work to an async sink); PBSSR discards observer panics so they cannot interrupt the operation being observed.
 
 ### Startup validation
+
+Configuration validation is free of bundle I/O: `Config.ValidateConfig()`,
+`SiteConfig.ValidateConfig()`, `fetch.Config.ValidateConfig()`,
+`runtime.Config.ValidateConfig()`, `email.Config.ValidateConfig()`, and
+`CacheConfig.ValidateConfig()` report invalid or contradictory limits using
+errors wrapping `runtime.ErrInvalidConfig` (aliased as `pbssr.ErrInvalidConfig`).
+`Renderer.Validate`, `Runtime.Validate`, `Site.Validate`, and `NewSite` also
+enforce the captured validation error. Zero selects the documented safe default,
+positive values set explicit bounds, and negative values fail validation unless
+the field explicitly documents a named sentinel opt-out (`runtime.NoTimeout`,
+`runtime.Unlimited`, or `runtime.FailFast`); negative bounds are never silently
+replaced with defaults.
 
 Call `Validate(ctx)` on the instance you will serve with, before accepting requests or warming the pool. For example, after constructing a Site and arranging to close it on exit, run the following check.
 
@@ -191,7 +236,9 @@ if err := site.Validate(ctx); err != nil {
 - `pbssr.Site` checks the template used for page requests, the configured split client directory and the SSR entry. When the built-in shell fallback is active, it also requires the actual shell. Templates and shells must contain nonblank UTF-8 text. The check uses the same snapshots or development reads as requests. `AllowMissingBuild` still permits construction before a build exists. Explicit validation reports missing files.
 - `email.Renderer` requires both `render` and `list` using the same default and named export lookup as email calls. A missing or non-callable `list` export is rejected on validation and publication. Call `ValidateTemplates(ctx, names...)` to also verify required template names against the bundle's `list` export in one fresh VM without rendering any messages.
 
-`pbssr.Renderer` (including `Site` and `ResponseCache`) and `email.Renderer` also enforce their callable entry contracts before publishing any cold or reloaded candidate through `Run`, `Call`, `Warmup`, `CheckedRevision`, `Fetch`, `ServeFetch`, `Render`, `Templates`, or `ValidateTemplates`. Rejected candidates leave the standby revision, idle pool, and cache entries intact. Each explicit `Validate` check uses one fresh VM from the instance's runtime. Setup, bundle evaluation and property getters can execute trusted code. Validation skips request handlers, render hooks and email calls (while `ValidateTemplates` with required names invokes `list` in a fresh VM without calling `render`). `Validate` alone cannot verify route behavior, template markers, linked assets, registered email names or return types. Test those with application fixtures. Use `Warmup` separately if you need idle VMs for pooled calls.
+`pbssr.Renderer` (including `Site` and `ResponseCache`) and `email.Renderer` also enforce their callable entry contracts before publishing any cold or reloaded candidate through `Run`, `Call`, `Warmup`, `CheckedRevision`, `Fetch`, `ServeFetch`, `Render`, `Templates`, or `ValidateTemplates`. Rejected candidates leave the standby revision, idle pool, and cache entries intact. Each explicit `Validate` check uses one fresh VM from the instance's runtime and disposes it; the compiled `*goja.Program` stays cached per build revision so later fresh or pooled runs amortize compilation. Setup, bundle evaluation and property getters can execute trusted code. Validation skips request handlers, render hooks and email calls (while `ValidateTemplates` with required names invokes `list` in a fresh VM without calling `render`). `Validate` alone cannot verify route behavior, template markers, linked assets, registered email names or return types. Test those with application fixtures.
+
+`Warmup(ctx, n)` pre-initializes up to `n` reusable VMs in the idle pool and is meaningful only for workloads that explicitly opt into pooled reuse (`IsolationAllowPooled` / `AllowPooledVM`); `SiteConfig.Warmup` controls production Site warmup and is reported in `EffectiveConfig().Runtime.Warmup`. `email.Renderer` has no `Warmup` method because `email.Render` and `Templates` always use fresh VMs and never consume pooled VMs; use `Validate` or `ValidateTemplates` for startup compilation and validation. (A single-use preinitialized VM experiment is deferred post-v0.1.)
 
 ### Standalone runtime bundle sources
 
@@ -210,7 +257,7 @@ defer rt.Close()
 
 `Bundle.Name()` identifies the generated source in diagnostics. A source map can replace generated locations with original ones. The name stays stable as the source changes. `runtime.New` does no bundle I/O or compilation. By default, the runtime keeps the first revision that successfully initializes a VM. A failed first attempt allows a later retry.
 
-For a startup check, call `rt.Validate(ctx)`. Each check initializes a fresh VM, runs modules and `OnInitVM`, evaluates the bundle and resolves `GlobalName` (default `__PB_SSR__`). The global must exist and be neither null nor undefined. Validation applies `RenderTimeout` and disposes the VM without invoking exports, running render hooks or filling the pool. Use `Warmup(ctx, n)` to prepare idle VMs. Both operations can publish a new revision. Standalone `runtime.New` keeps generic global-only publication checks and resolves the requested callable at invocation; adapters with mandatory export contracts (such as `pbssr.Renderer` and `email.Renderer`) use `runtime.NewWithEntryCheck` to enforce their callable contract before every publication. A missing method or a failed render leaves the validated revision in place.
+For a startup check, call `rt.Validate(ctx)`. Each check initializes a fresh VM, runs modules and `OnInitVM`, evaluates the bundle and resolves `GlobalName` (default `__PB_SSR__`). The global must exist and be neither null nor undefined. Validation applies `RenderTimeout` and disposes the VM without invoking exports, running render hooks or retaining idle VMs; the compiled program is reused for subsequent runs in the same revision. Use `Warmup(ctx, n)` only to prepare idle VMs for workloads that opt into `AllowPooledVM` reuse. Both operations can publish a new revision. Standalone `runtime.New` keeps generic global-only publication checks and resolves the requested callable at invocation; adapters with mandatory export contracts (such as `pbssr.Renderer` and `email.Renderer`) use `runtime.NewWithEntryCheck` to enforce their callable contract before every publication. A missing method or a failed render leaves the validated revision in place.
 
 Use `BundleFile(path).WithDevReload()` or `BundleFS(files, path).WithDevReload()` to compare entry bytes on each run, validation or warmup. Timestamp-only and external-map-only changes keep the current revision. Prefer letting `Site` follow the manifest `generation` paths in production and development, because one manifest snapshot pins the immutable entry and template. Stable bundle copies point their `sourceMappingURL` at their own immutable generation map (and the stable map shares that generation inode where hardlinks are supported), so each published entry/map pair stays matched without reloading both. Replace complete files on disk and synchronize mutable filesystems with readers.
 
@@ -275,7 +322,7 @@ Treat the error and its fields as private. `Error()` omits the separate stack fi
 Import the optional `github.com/nedpals/playground/pbssr/runtime/runtimetest` package to test real Goja bundles, snippets, and custom `runtime.Module` extensions with standard `go test` and `go test -bench`—without mocking Goja, weakening production defaults, or starting an HTTP server, Node process, or browser:
 
 - **Real `*runtime.Runtime` with deterministic cleanup:** `runtimetest.New(tb, cfg)` constructs a real runtime with production defaults intact and registers bounded `Shutdown`/`Close` cleanup on `tb.Cleanup` so idle VMs and `OnDispose` hooks finish before the test or subtest returns. Use `runtimetest.Context(tb)` for bounded test contexts and `BundleSource`, `BundleMapFS`, or `SnippetBundle` for in-memory sources (including external source maps inside `fstest.MapFS`).
-- **Explicit async snippet evaluation:** `runtimetest.Eval[T]`, `EvalRaw`, `EvalBytes`, and `Exec` wrap a snippet body in an explicit ES2020 `async function()` entry and settle Promises through the real `VM.Await` loop (timers, microtasks, and `TryDispatchAsync`). They do not claim top-level `await` support and never leak raw `*goja.Runtime` or `goja.Value` handles past VM disposal.
+- **Explicit async snippet evaluation:** `runtimetest.Eval[T]`, `EvalRaw`, `EvalBytes`, and `Exec` wrap a snippet body in an explicit ES2020 `async function()` entry and settle Promises through the real `VM.Await` loop (timers, microtasks, and `DispatchAsync`). They do not claim top-level `await` support and never leak raw `*goja.Runtime` or `goja.Value` handles past VM disposal.
 - **Fresh vs pooled VM guarantees:**
   - **Fresh VMs (`CallFresh`, `CallBytesFresh`, `InvokeFresh`, `RunFresh`, `ScenarioFresh`):** required for sensitive, authenticated, or tenant-scoped workloads. Each call gets a single-use Goja heap and runs `OnDispose` immediately on exit, preventing module-scoped JS closures or singleton caches from leaking across runs. Go host stores remain shared unless isolated by the caller.
   - **Pooled VMs (`CallPooled`, `CallBytesPooled`, `InvokePooled`, `RunPooled`, `ScenarioCold`, `ScenarioWarm`, `ScenarioReused`, `ScenarioConcurrent`):** use only for audited pure/public workloads and for exercising `OnReset`, global/storage cleanup, warmup, recycling, and concurrent execution. Pass `runtimetest.AllScenarios()` to `runtimetest.RunScenarios` for pure workloads, or `[]runtimetest.Scenario{runtimetest.ScenarioFresh}` for sensitive workloads.
@@ -349,7 +396,7 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | --- | --- | --- |
 | `RenderTimeout` | `3s` | Per-render deadline; cancels Goja and active subrequests |
 | `MaxConcurrent` | `max(2, min(8, GOMAXPROCS))` | Active render concurrency cap |
-| `AcquireTimeout` | `0` (`New`) / `2s` (`NewSite`, `RegisterSite`) | Slot wait bound before returning `ErrBusy` (also bounded by request `ctx` and `RenderTimeout`); `< 0` always fails immediately |
+| `AcquireTimeout` | `0` (`New`) / `2s` (`NewSite`, `RegisterSite`) | Slot wait bound before returning `ErrBusy` (also bounded by request `ctx` and `RenderTimeout`); `0` fails immediately for standalone `New`, Site defaults `0` to `2s`, and `runtime.FailFast` (`-1`) explicitly fails immediately at Site; other negative values fail validation |
 | `PoolSize` | `MaxConcurrent` | Max idle initialized VMs kept warm across GC cycles |
 | `MaxRendersPerVM` | `500` | Recycles pooled VMs to bound JS module-cache heap growth |
 | `MaxIdleTime` | `5m` | Evicts idle VMs on subsequent acquisition |
@@ -370,13 +417,25 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | `AllowJSCredentials` | `false` | Rejects JS-supplied `Cookie`, `Cookie2`, and `Authorization` on in-process subrequests |
 | `ExposeWindow` | `false` | Keeps `typeof window === 'undefined'` so libraries detect SSR properly |
 
+**Uniform limit and validation semantics:**
+
+- `0` selects the documented safe default shown above.
+- `> 0` sets an explicit bound.
+- `< 0` is a configuration validation error unless the field explicitly supports a named sentinel:
+  - `runtime.NoTimeout` (`-1`) disables `RenderTimeout` or `MaxIdleTime`.
+  - `runtime.Unlimited` (`-1`) disables `MaxConcurrent`, `MaxRendersPerVM`, individual Fetch count/byte limits, or HTTP request/response byte limits.
+  - `runtime.FailFast` (`-1`) keeps `AcquireTimeout` as immediate failure where `0` means the Site's `2s` default.
+- `PoolSize`, `MaxPendingAsync`, `MaxAsyncWorkers`, `MaxPendingTimers`, `MaxTimerTicks`, and `CacheConfig` limits reject all negative values. `SiteConfig.Warmup < 0` fails validation.
+
+`Normalized()` applies only zero defaults and preserves explicit bounds, sentinels, and invalid negative values so validation reports them rather than silently replacing a negative bound with a default. `Config.ValidateConfig()` composes runtime, Fetch, HTTP, and module capability validation; `SiteConfig.ValidateConfig()` also validates `Warmup` and `CacheConfig`.
+
 ### SSR HTTP I/O limits
 
 The request header limit applies separately to `req.Header`, `RequestHeaders` and `SubrequestHeaders`. PBSSR checks them before cache lookup or VM execution. Site also checks the resulting header set when it adds Content-Type. Each field costs its name and value in bytes plus four bytes for the separator and line ending. Repeated values each count as a field. The response limit counts the frontend headers before filtering or merging, including separate Set-Cookie values. The host owns its own response headers and framing.
 
 PBSSR skips request bodies for GET and HEAD. For other supported methods it rejects an oversized declared length before reading, then enforces the limit while buffering regardless of the declared length. A one-byte overflow probe never reaches JavaScript. PBSSR closes the request body on an I/O limit rejection or body read failure. Buffered responses also check returned ReadableStream chunks before accumulating them. Streaming responses check each chunk before writing or flushing it and try to cancel the reader on failure. HEAD and bodyless statuses keep their header and framing rules without draining the output body.
 
-HTTP adapters report oversized request headers as 431. The default error responses for oversized request bodies and pre-commit oversized SSR output are 413 and 502 respectively. Pre-commit render errors can use the configured fallback. A stream that already committed keeps its status and any chunks sent so far, and the adapter reports the error through its normal error handling. A negative limit disables that check.
+HTTP adapters report oversized request headers as 431. The default error responses for oversized request bodies and pre-commit oversized SSR output are 413 and 502 respectively. Pre-commit render errors can use the configured fallback. A stream that already committed keeps its status and any chunks sent so far, and the adapter reports the error through its normal error handling. `runtime.Unlimited` (`-1`) disables that check; other negative limits fail validation.
 
 #### Host deadlines, memory and admission
 
@@ -629,7 +688,7 @@ renderer := pbssr.New(pbssr.Config{TrustedProxy: proxy})
 
 ### Fetch budgets
 
-The five Fetch limits in the [defaults table](#renderer-defaults) are the default per-run budgets. They were checked against the consumer and sustained workloads in the [resource budget calibration](PERFORMANCE-BASELINE.md#consumer-resource-limits) and kept: four active calls, 32 attempts, 1 MiB per request body, 8 MiB per response body and 32 MiB of combined bodies per run. Both `fetch.Config` and renderer `Config` use zero for the default and negative values to disable an individual Fetch limit. The host should also set HTTP read and write deadlines. These limits bound I/O and work. They cannot enforce a hard heap quota; an exact 8 MiB response allocates about 24 MiB of temporary Go memory.
+The five Fetch limits in the [defaults table](#renderer-defaults) are the default per-run budgets. They were checked against the consumer and sustained workloads in the [resource budget calibration](PERFORMANCE-BASELINE.md#consumer-resource-limits) and kept: four active calls, 32 attempts, 1 MiB per request body, 8 MiB per response body and 32 MiB of combined bodies per run. Both `fetch.Config` and renderer `Config` use zero for the default and `runtime.Unlimited` (`-1`) to disable an individual Fetch limit; other negative values fail validation. The host should also set HTTP read and write deadlines. These limits bound I/O and work. They cannot enforce a hard heap quota; an exact 8 MiB response allocates about 24 MiB of temporary Go memory.
 
 - Each JS `fetch()` attempt counts once, including rejected attempts. Admission precedes reading the upload. A fifth active call or a 33rd attempt rejects immediately by default. Redirects use the same slot. The [runtime worker limits](COMPATIBILITY.md#pooling-caching-and-resource-limits) apply separately. Abort cancels the work, and a dispatched worker keeps both slots until it returns.
 - All calls in a run share one body budget. PBSSR charges requests as it serializes them, including multipart framing and each stream chunk. It charges retained bodies again on redirect replay. It counts each response as a handler writes or a transport body is read, including intermediate responses. A later failure leaves earlier charges in place. Headers, wire framing and the outer SSR request and response are outside this total.
@@ -691,7 +750,7 @@ renderer := pbssr.New(pbssr.Config{
 })
 ```
 
-`nodejs.New` constructs a per-runtime `require.Registry` (never an ambient process-wide registry) shared safely across that runtime's pooled VMs, defensively clones `Options.Env` and `Options.NativeModules` at construction, and rejects invalid/conflicting native module entries or duplicate `require()` installation on the same VM. `nodejs.Init` (and `nodejs.Chain`) remain available as the raw `*goja.Runtime` `OnInitVM` escape hatch. The default registry blocks file loading and binds `require("process")` and `require("node:process")` to the renderer's limited environment. A supplied `Options.Registry` controls its own modules and loaders, bypassing those PBSSR defaults. For example, a plain Goja Node registry can load disk modules, and a registered Node process module can expose host environment variables. `Options.Env` adds values to the renderer's global `process.env`; it does not restrict what a supplied registry exposes.
+`nodejs.New` constructs a per-runtime `require.Registry` (never an ambient process-wide registry) shared safely across that runtime's pooled VMs, defensively clones `Options.Env` and `Options.NativeModules` at construction, and rejects invalid/conflicting native module entries or duplicate `require()` installation on the same VM. Module global registrations are deterministic: runtime fails fast with `runtime.ErrGlobalConflict` when a module overwrites a core global or another module's global, unless the module implements the optional `runtime.GlobalOverrideProvider` and declares intentional core replacements (`nodejs` does this for configured `EnableGlobalURL` -> `URL`/`URLSearchParams` and `EnableConsole` -> `console`). `nodejs.New` also implements `runtime.CapabilityProvider` to declare its installed module subsets honestly. `nodejs.Init` (and `nodejs.Chain`) remain available as the raw `*goja.Runtime` `OnInitVM` escape hatch. The default registry blocks file loading and binds `require("process")` and `require("node:process")` to the renderer's limited environment. A supplied `Options.Registry` controls its own modules and loaders, bypassing those PBSSR defaults. For example, a plain Goja Node registry can load disk modules, and a registered Node process module can expose host environment variables. `Options.Env` adds values to the renderer's global `process.env`; it does not restrict what a supplied registry exposes.
 
 Treat custom registries, source loaders, native modules, and `fs.FS` implementations as trusted capabilities. Provide only the files intended for module loading. With `os.DirFS`, the host must also control symlinks because the filesystem follows them.
 
@@ -711,14 +770,14 @@ rt := runtime.New(runtime.Config{
 ```
 
 - **Supported surface:** `new AsyncLocalStorage()`, `als.run(store, callback, ...args)`, and `als.getStore()` backed by immutable copy-on-write frames so concurrent `Promise.all` branches and independent `AsyncLocalStorage` instances do not interfere.
-- **Propagated async boundaries:** Goja Promises / `async`/`await` / `queueMicrotask` (via the single runtime-owned Goja `AsyncContextTracker` adapter), execution-scoped timers (`setTimeout` including positive delays, `setInterval`, `setImmediate`), `MessageChannel` (`postMessage` delivery), and `VM.TryDispatchAsync` / `VM.DispatchAsync` completions (which automatically covers `pbssr/fetch` subrequests and async extensions).
+- **Propagated async boundaries:** Goja Promises / `async`/`await` / `queueMicrotask` (via the single runtime-owned Goja `AsyncContextTracker` adapter), execution-scoped timers (`setTimeout` including positive delays, `setInterval`, `setImmediate`), `MessageChannel` (`postMessage` delivery), and `VM.DispatchAsync` completion callbacks (which automatically covers `pbssr/fetch` subrequests and async extensions).
 - **Provider seam and duplicate rejection:** Custom modules can register a single `runtime.AsyncContextProvider` (`Capture() any`, `Restore(snapshot any) (release func())`) per VM via `vm.SetAsyncContextProvider(provider)`. Duplicate registration returns `runtime.ErrDuplicateAsyncContextProvider` without overwriting the existing provider. Calling `nodejs.Init` (the raw `*goja.Runtime` escape hatch) with `EnableAsyncLocalStorage: true` fails explicitly with `nodejs.ErrAsyncLocalStorageRequiresModule` because it lacks `*runtime.VM` lifecycle hooks.
 - **Generation expiry:** Every captured snapshot is tagged with the active VM run generation. Snapshots from bundle initialization, prior pooled runs, canceled runs, recycled VMs, or shut-down runtimes are discarded and cannot resurrect expired request state.
 - **Streaming pull/cancel coverage:** Providers can optionally implement `runtime.StreamContextProvider` (`CaptureStreamContext() any`). The runtime restores the run's most recent ALS frame around host-driven lazy `ReadableStream` pulls, cancellation cleanup and reader-lock cleanup within the same run generation. The frame and tokens are cleared at run start/end, reset, recycle and dispose, so stale snapshots are inert and no request access survives into the next pooled run.
 - **Unsupported Node `async_hooks` APIs:** `enterWith`, `exit`, `disable`, `AsyncLocalStorage.bind`, `AsyncLocalStorage.snapshot`, `AsyncResource`, `createHook`, `executionAsyncId`, `triggerAsyncId`, and `asyncWrapProviders` are intentionally omitted rather than partially stubbed.
 - **Not a security isolation boundary:** `AsyncLocalStorage` is a request-context propagation convenience only—it does **not** isolate tenants, module-scoped JS closures, or heap state on a pooled VM. Authenticated or private requests still require fresh VMs (see [docs/security-model.md](docs/security-model.md)).
 
-For the complete extension authoring contract—including single-owner Goja threading rules, VM lifecycle hooks, `TryDispatchAsync` admission, named native import bundler bridges, TypeScript declarations, and dev shims—see [docs/extensions.md](docs/extensions.md) and the standalone runnable examples in [examples/extensions](examples/extensions/README.md).
+For the complete extension authoring contract—including single-owner Goja threading rules, VM lifecycle hooks, `DispatchAsync` admission, named native import bundler bridges, TypeScript declarations, and dev shims—see [docs/extensions.md](docs/extensions.md) and the standalone runnable examples in [examples/extensions](examples/extensions/README.md).
 
 ## Hosting sites with net/http
 
@@ -746,9 +805,9 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
-`SiteConfig.Handler` supplies the fallback target for the [selected Fetch policy](#renderer-configuration). When `Renderer.Runtime.AcquireTimeout` is zero, `NewSite` defaults it to `2s` (bounded by the request context and `RenderTimeout`) so short concurrent bursts queue briefly instead of returning `503` immediately; set a negative `AcquireTimeout` (for example `-1`) to fail fast, in which case default busy `503` responses include `Retry-After: 1` (preserving any host-set `Retry-After`). Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. Site reports a streamed render failure through `OnError`. It can run the configured fallback before headers are sent. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Runtime.Logger` (or `slog.Default()`).
+`SiteConfig.Handler` supplies the fallback target for the [selected Fetch policy](#renderer-configuration). When `Renderer.Runtime.AcquireTimeout` is zero, `NewSite` defaults it to `2s` (bounded by the request context and `RenderTimeout`) so short concurrent bursts queue briefly instead of returning `503` immediately; set `Renderer.Runtime.AcquireTimeout: runtime.FailFast` (`-1`) to fail fast explicitly, in which case default busy `503` responses include `Retry-After: 1` (preserving any host-set `Retry-After`); other negative durations fail validation. Setting `Stream: true` uses `Renderer.ServeFetch` to flush chunks incrementally and bypasses `ResponseCache`. Site reports a streamed render failure through `OnError`. It can run the configured fallback before headers are sent. When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Runtime.Logger` (or `slog.Default()`).
 
-`Site` exposes `ServeHTTP`, `Handle`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, and `Close`.
+`Site` exposes `ServeHTTP`, `Handle`, `ServePage`, `ServeShell`, `Fetch`, `Template`, `Shell`, `StaticFS`, `IsPrivatePath`, `StaticCacheControl`, `PreparePageOptions`, `ShouldFallback`, `Renderer`, `Cache`, `ValidateConfig`, `Validate`, `Close`, and `Shutdown`. `Renderer()`, `Cache()`, and `StaticFS()` return borrowed references (no ownership transfer): closing or shutting down the Site closes the underlying Renderer and ResponseCache, but closes only a Site-owned disk static root and never closes a host-supplied `PublicFS`. `Close()` rejects new work and cancels/starts draining resources; `Shutdown(ctx)` additionally waits for cache background SWR refreshes, dev generation renderers, and the underlying Renderer respecting `ctx`'s deadline. Both are idempotent and safe under concurrent/repeated calls; call `Shutdown` again with a fresh context after a deadline to finish waiting.
 
 Static asset defaults: `/index.html`, `/sw.js`, and `/manifest.webmanifest` are served with `Cache-Control: no-cache`; `/assets/*` is served with `Cache-Control: public, max-age=31536000, immutable`. Directory paths in `StaticFS` fall through to SSR so they do not shadow frontend routes.
 
@@ -869,16 +928,16 @@ pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 to PocketBase's router and request events. It mounts at `/` by default. It reads the build manifest, serves
 assets from `dist/client/`, and keeps the server bundle private. It reloads disk
 builds in development, uses a fixed bundle in production or with `PublicFS`,
-and closes the cache and renderer on `app.OnTerminate()`.
+and shuts down the Site (draining cached work, dev generation renderers, and the renderer with a bounded context) on `app.OnTerminate()`. `Site.Close()` and `Site.Shutdown(ctx)` are available directly too; `Renderer()`, `Cache()`, and `StaticFS()` return borrowed references and closing the Site closes only a Site-owned disk static root, never a host-borrowed `PublicFS`.
 
 The catch-all handles `GET` and `HEAD` pages by default. Set `AllowMethods` to add
 another method to the catch-all. Explicit routes use the method you register
 with PocketBase. The default page handler takes its origin from PocketBase's
 Application URL unless you supply one, and uses a fresh VM for authenticated
 requests. Like `pbssr.NewSite`, `RegisterSite` defaults `Renderer.Runtime.AcquireTimeout`
-to `2s` so short bursts queue briefly; set a negative value (for example `-1`)
-to fail immediately with HTTP `503` and `Retry-After: 1` (unless a fallback or
-host-set `Retry-After` handles it). JS warnings and errors go to `app.Logger()`. Grant explicit API routes through `SiteConfig.Renderer.Fetch.AllowFetch` for in-process requests through the PocketBase router.
+to `2s` so short bursts queue briefly; set `Renderer.Runtime.AcquireTimeout: runtime.FailFast` (`-1`)
+to fail immediately with HTTP `503` and `Retry-After: 1` unless a fallback or
+host-set `Retry-After` handles it; other negative values fail validation. JS warnings and errors go to `app.Logger()`. Grant explicit API routes through `SiteConfig.Renderer.Fetch.AllowFetch` for in-process requests through the PocketBase router.
 
 Register API routes before `RegisterSite`. If an existing route already owns
 the root `GET` or methodless catch-all, PBSSR logs a warning and skips the root

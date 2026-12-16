@@ -58,7 +58,8 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		AllowMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost},
 		Renderer: pbssr.Config{
 			// Site defaults AcquireTimeout to 2s so short bursts queue briefly;
-			// set a negative value (e.g. -1) to fail fast with 503 + Retry-After.
+			// set runtime.FailFast (-1) to fail fast with 503 + Retry-After.
+			// Other negative limits fail ValidateConfig/NewSite.
 			MaxRequestBodyBytes: 4096,
 			Fetch: fetch.Config{
 				Handler: mux,
@@ -117,6 +118,9 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(ctx)
+		if err := site.Shutdown(ctx); err != nil {
+			log.Printf("site shutdown: %v", err)
+		}
 	}()
 	log.Printf("PBSSR listening on http://%s (dev=%v)", *address, *dev)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

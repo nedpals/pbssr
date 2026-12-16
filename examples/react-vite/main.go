@@ -56,7 +56,8 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		Warmup:            1,
 		Renderer: pbssr.Config{
 			// Site defaults AcquireTimeout to 2s so short bursts queue briefly;
-			// set a negative value (e.g. -1) to fail fast with 503 + Retry-After.
+			// set runtime.FailFast (-1) to fail fast with 503 + Retry-After.
+			// Other negative limits fail ValidateConfig/NewSite.
 			Fetch: fetch.Config{
 				AllowFetch: func(req *http.Request) bool {
 					return req.URL.Path == "/api/posts" && req.Method == http.MethodGet
@@ -106,6 +107,9 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(ctx)
+		if err := site.Shutdown(ctx); err != nil {
+			log.Printf("site shutdown: %v", err)
+		}
 	}()
 
 	log.Printf("pbssr react-vite listening on http://%s (dev=%v)", *addr, *dev)

@@ -68,7 +68,7 @@ func BenchmarkTimerHostAsync(b *testing.B) {
 		vm := v.Goja()
 		return vm.Set("__hostAsync", func(goja.FunctionCall) goja.Value {
 			p, resolve, reject := vm.NewPromise()
-			_, err := v.TryDispatchAsync(func(context.Context) func() {
+			_, err := v.DispatchAsync(func(context.Context) func() {
 				return func() { _ = resolve(1) }
 			})
 			if err != nil {

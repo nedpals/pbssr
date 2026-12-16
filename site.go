@@ -40,12 +40,17 @@ type SiteConfig struct {
 	Dev bool
 	// AllowMissingBuild allows NewSite to succeed before the build directory or index.html exists.
 	AllowMissingBuild bool
-	// Warmup pre-initializes up to Warmup VMs in NewSite when Warmup > 0 and Dev is false.
+	// Warmup pre-initializes up to Warmup reusable VMs in NewSite when Warmup > 0
+	// and Dev is false. It only benefits workloads that explicitly opt into
+	// pooled VMs (IsolationAllowPooled); Validate always compiles/caches the
+	// program without retaining idle VMs. Zero disables warmup; negative values
+	// fail validation.
 	Warmup int
 	// Renderer overrides bounded defaults for the underlying SSR Renderer.
-	// When AcquireTimeout is zero on both Renderer and Renderer.Runtime, Site defaults it to 2s
-	// so short concurrent bursts queue briefly; set a negative value (for example -1) to fail immediately.
-	// Runtime.Bundle retains its own reload policy. When no source is set,
+	// When Renderer.Runtime.AcquireTimeout is zero, Site defaults it to 2s so
+	// short concurrent bursts queue briefly; set
+	// runtime.FailFast (-1) to fail immediately, and other negative values fail
+	// validation. Runtime.Bundle retains its own reload policy. When no source is set,
 	// Site selects the manifest entry and fixes it for embedded or production
 	// builds. The selected Fetch policy uses SiteConfig.Handler if it has no
 	// handler of its own.
@@ -84,6 +89,17 @@ type SiteConfig struct {
 	Observer DecisionObserver
 }
 
+// siteLifecycleState is the explicit Site shutdown state machine:
+// open admits new work; closing rejects new work and owns resource shutdown;
+// closed has completed Close or a successful full Shutdown.
+type siteLifecycleState int32
+
+const (
+	siteStateOpen siteLifecycleState = iota
+	siteStateClosing
+	siteStateClosed
+)
+
 // Site hosts a built frontend (static assets + SSR pages + SPA shell fallback) over net/http.
 type Site struct {
 	cfg              SiteConfig
@@ -94,8 +110,11 @@ type Site struct {
 	staticFS         fs.FS
 	clientDir        string
 	staticRoot       *os.Root
-	closeOnce        sync.Once
-	closeErr         error
+	lifecycleMu      sync.RWMutex
+	lifecycle        siteLifecycleState
+	shutdownOnce     sync.Once
+	shutdownInitErr  error
+	devRenderers     []*Renderer
 	template         string
 	templateErr      error
 	templatePath     string
@@ -110,6 +129,23 @@ type Site struct {
 	shellSubstitutionErr error
 
 	devGens siteGenerationCache
+}
+
+// ValidateConfig checks Site fields and composed Renderer configuration.
+// Warmup 0 means no warmup, positive values pre-initialize up to that many
+// reusable VMs in production, and negative values are invalid. Site defaults a
+// zero Renderer.Runtime.AcquireTimeout to 2s; use runtime.FailFast (-1) for
+// explicit immediate failure instead of another negative value.
+func (cfg SiteConfig) ValidateConfig() error {
+	if cfg.Warmup < 0 {
+		return fmt.Errorf("%w: SiteConfig.Warmup must not be negative (got %d)", ErrInvalidConfig, cfg.Warmup)
+	}
+	if cfg.Cache != nil {
+		if err := cfg.Cache.ValidateConfig(); err != nil {
+			return err
+		}
+	}
+	return cfg.Renderer.ValidateConfig()
 }
 
 func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
@@ -139,6 +175,8 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 		}
 	}
 	effective := c.normalize(r)
+	effective.Warmup = cfg.Warmup
+	effective.cfgErr = cfg.ValidateConfig()
 	if effective.Fetch.Handler == nil {
 		effective.Fetch.Handler = cfg.Handler
 	}
@@ -146,7 +184,12 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 }
 
 // NewSite constructs a Site from a built frontend directory or fs.FS.
+// Invalid or contradictory limits fail here before any filesystem or bundle
+// work begins.
 func NewSite(cfg SiteConfig) (*Site, error) {
+	if err := cfg.ValidateConfig(); err != nil {
+		return nil, err
+	}
 	mount, err := NormalizeMountPath(cfg.MountPath)
 	if err != nil {
 		return nil, err
@@ -347,9 +390,27 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	return site, nil
 }
 
+// ValidateConfig reports configuration validation errors for the Site and its
+// underlying Renderer.
+func (s *Site) ValidateConfig() error {
+	if s == nil {
+		return nil
+	}
+	if err := s.cfg.ValidateConfig(); err != nil {
+		return err
+	}
+	return s.renderer.ValidateConfig()
+}
+
 // Validate checks the configured page assets and SSR entry without making
 // a request. AllowMissingBuild defers missing files at construction only.
 func (s *Site) Validate(ctx context.Context) error {
+	if err := s.ValidateConfig(); err != nil {
+		return err
+	}
+	if err := s.closedError(); err != nil {
+		return err
+	}
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -427,12 +488,16 @@ func (s *Site) Validate(ctx context.Context) error {
 	return renderer.Validate(ctx)
 }
 
-// Renderer returns the underlying SSR Renderer.
+// Renderer returns the underlying SSR Renderer. The reference is borrowed from
+// this Site: ownership is not transferred, and closing or shutting down the
+// Site closes the returned Renderer.
 func (s *Site) Renderer() *Renderer {
 	return s.renderer
 }
 
-// Cache returns the site's ResponseCache, or nil when caching is disabled or in Dev mode.
+// Cache returns the site's ResponseCache, or nil when caching is disabled or in
+// Dev mode. The reference is borrowed from this Site: ownership is not
+// transferred, and closing or shutting down the Site closes the returned cache.
 func (s *Site) Cache() *ResponseCache {
 	return s.cache
 }
@@ -445,34 +510,152 @@ func (s *Site) Observer() DecisionObserver {
 	return s.observer
 }
 
-func (s *Site) emit(ev DecisionEvent) {
+func (s *Site) emit(ctx context.Context, ev DecisionEvent) {
 	if s == nil {
 		return
 	}
-	runtime.EmitDecision(s.observer, ev)
+	runtime.EmitDecision(ctx, s.observer, ev)
 }
 
-// StaticFS returns the filesystem exposed for public static assets.
+// StaticFS returns the filesystem exposed for public static assets. The
+// reference is borrowed from this Site or the host: closing the Site closes
+// only a Site-owned disk root opened from PublicDir and never closes
+// host-supplied PublicFS.
 func (s *Site) StaticFS() fs.FS {
 	return s.staticFS
 }
 
-// Close cancels cached work and closes the underlying Renderer and any owned static root.
-func (s *Site) Close() error {
-	s.closeOnce.Do(func() {
+func (s *Site) currentLifecycle() siteLifecycleState {
+	s.lifecycleMu.RLock()
+	state := s.lifecycle
+	s.lifecycleMu.RUnlock()
+	return state
+}
+
+func (s *Site) closedError() error {
+	if s.currentLifecycle() != siteStateOpen {
+		return ErrClosed
+	}
+	return nil
+}
+
+func (s *Site) markClosed() {
+	s.lifecycleMu.Lock()
+	if s.lifecycle == siteStateClosing {
+		s.lifecycle = siteStateClosed
+	}
+	s.lifecycleMu.Unlock()
+}
+
+// initiateShutdown transitions open -> closing once. It stops new Site work,
+// cancels cache background work, closes the underlying renderer(s), and
+// closes only the Site-owned static root. Component draining happens in
+// Close/Shutdown so a Shutdown context deadline applies without blocking
+// initiation.
+func (s *Site) initiateShutdown() error {
+	s.shutdownOnce.Do(func() {
+		s.lifecycleMu.Lock()
+		s.lifecycle = siteStateClosing
+		s.lifecycleMu.Unlock()
+
 		if s.cache != nil {
-			_ = s.cache.Close()
+			s.cache.beginClose()
 		}
 		devRenderers := s.devGens.close()
-		s.closeErr = s.renderer.Close()
+
+		s.lifecycleMu.Lock()
+		s.devRenderers = devRenderers
+		s.lifecycleMu.Unlock()
+
+		var errs []error
+		if s.renderer != nil {
+			if err := s.renderer.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
 		for _, renderer := range devRenderers {
-			s.closeErr = errors.Join(s.closeErr, renderer.Close())
+			if renderer == nil || renderer == s.renderer {
+				continue
+			}
+			if err := renderer.Close(); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if s.staticRoot != nil {
-			s.closeErr = errors.Join(s.closeErr, s.staticRoot.Close())
+			if err := s.staticRoot.Close(); err != nil {
+				errs = append(errs, err)
+			}
 		}
+		s.shutdownInitErr = errors.Join(errs...)
 	})
-	return s.closeErr
+	return s.shutdownInitErr
+}
+
+func (s *Site) shutdownRenderers() []*Renderer {
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	return slices.Clone(s.devRenderers)
+}
+
+// Close stops new Site work, cancels cache background work and waits for the
+// cache drain, starts draining the underlying Renderer and dev generation
+// renderers, and closes only a Site-owned disk static root. Active renders may
+// finish asynchronously; use Shutdown(ctx) to wait for them. Close is
+// idempotent and safe under concurrent/repeated calls.
+func (s *Site) Close() error {
+	if s == nil {
+		return nil
+	}
+	initErr := s.initiateShutdown()
+	var cacheErr error
+	if s.cache != nil {
+		cacheErr = s.cache.Close()
+	}
+	s.markClosed()
+	return errors.Join(initErr, cacheErr)
+}
+
+// Shutdown stops new Site work, cancels and drains the ResponseCache
+// (including background SWR refreshes), drains dev generation renderers, shuts
+// down the underlying Renderer respecting ctx's deadline, and closes only a
+// Site-owned disk static root (never host-borrowed PublicFS). On deadline
+// expiry it requests cancellation of active operations, returns ctx.Err(), and
+// leaves cleanup draining; call Shutdown again with a fresh context to wait
+// for completion. Shutdown is idempotent and safe under concurrent/repeated
+// calls.
+func (s *Site) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	initErr := s.initiateShutdown()
+	var errs []error
+	if initErr != nil {
+		errs = append(errs, initErr)
+	}
+	if s.cache != nil {
+		errs = append(errs, s.cache.Shutdown(ctx))
+	}
+	for _, renderer := range s.shutdownRenderers() {
+		if renderer == nil || renderer == s.renderer {
+			continue
+		}
+		errs = append(errs, renderer.Shutdown(ctx))
+	}
+	if s.renderer != nil {
+		errs = append(errs, s.renderer.Shutdown(ctx))
+	}
+	err := errors.Join(errs...)
+	if err == nil {
+		s.markClosed()
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return ctxErr
+	}
+	return err
 }
 
 // Template returns the HTML template, reloading from disk in Dev mode when PublicFS is nil.
@@ -549,6 +732,9 @@ func writeShell(w http.ResponseWriter, req *http.Request, status int, shell stri
 
 // Fetch executes an SSR fetch through the site's cache (if enabled) or renderer directly.
 func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, error) {
+	if err := s.closedError(); err != nil {
+		return nil, err
+	}
 	pinnedReq, release, err := s.pinGenerationRequest(req)
 	if err != nil {
 		return nil, err
@@ -626,7 +812,7 @@ func (s *Site) TryServeFallbackShell(w http.ResponseWriter, req *http.Request) (
 
 func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, triggerReason string) (handled bool, err error) {
 	if responseCommitted(w) {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "headers_committed",
@@ -635,7 +821,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 		return false, errResponseCommitted
 	}
 	if !s.cfg.FallbackToShell || s.shellSubstitutionErr != nil {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "no_shell",
@@ -648,7 +834,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 		if req != nil {
 			reason = "subrequest"
 		}
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "denied",
 			Reason:  reason,
@@ -657,7 +843,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 		return false, nil
 	}
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "method_not_allowed",
@@ -667,7 +853,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 	}
 	shell, err := s.Shell()
 	if err != nil {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "shell_unavailable",
@@ -685,7 +871,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 		if triggerReason != "" {
 			reasons = []string{"explicit_shell", triggerReason}
 		}
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:      EventFallbackDecision,
 			Outcome:    "served",
 			Reason:     "explicit_shell",
@@ -694,7 +880,7 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 			Method:     reqMethod(req),
 		})
 	} else {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "shell_write_failed",
@@ -710,7 +896,7 @@ func (s *Site) fallbackDenied(req *http.Request) bool {
 		if req != nil {
 			reason = "subrequest"
 		}
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "denied",
 			Reason:  reason,
@@ -719,7 +905,7 @@ func (s *Site) fallbackDenied(req *http.Request) bool {
 		return true
 	}
 	if _, ok := s.SitePath(req); !ok {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "denied",
 			Reason:  "private_path",
@@ -728,7 +914,7 @@ func (s *Site) fallbackDenied(req *http.Request) bool {
 		return true
 	}
 	if !s.isMethodAllowed(req.Method) {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "method_not_allowed",
@@ -742,7 +928,7 @@ func (s *Site) fallbackDenied(req *http.Request) bool {
 func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, triggerReason string, upstreamStatus int) bool {
 	s.reportError(req, err)
 	if responseCommitted(w) {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "headers_committed",
@@ -756,7 +942,7 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, 
 	disp := httpcontract.Classify(err, req)
 	switch disp.Action {
 	case httpcontract.ActionIgnoreCanceled:
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  disp.DenialReason,
@@ -764,7 +950,7 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, 
 		})
 		return true
 	case httpcontract.ActionDeny:
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:      EventFallbackDecision,
 			Outcome:    "denied",
 			Reason:     disp.DenialReason,
@@ -774,7 +960,7 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, 
 		return false
 	}
 	if s.cfg.Fallback != nil {
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:      EventFallbackDecision,
 			Outcome:    "served",
 			Reason:     triggerReason,
@@ -1001,6 +1187,9 @@ func (s *Site) Handle(handle func(w http.ResponseWriter, req *http.Request, rend
 // Streaming writes directly to w. committed reports whether the stream started,
 // so the caller can choose a fallback only while it can still write a response.
 func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts FetchOptions) (res *http.Response, committed bool, err error) {
+	if err := s.closedError(); err != nil {
+		return nil, false, err
+	}
 	if w == nil && s.cfg.Stream {
 		return nil, false, errors.New("pbssr: streaming requires a non-nil ResponseWriter")
 	}
@@ -1056,7 +1245,7 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	if err != nil {
 		if committed {
 			s.reportError(req, err)
-			s.emit(DecisionEvent{
+			s.emit(requestContext(req), DecisionEvent{
 				Event:   EventFallbackDecision,
 				Outcome: "skipped",
 				Reason:  "headers_committed",
@@ -1080,7 +1269,7 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 	}
 	if err := WritePageResponse(w, req, res); err != nil {
 		s.reportError(req, err)
-		s.emit(DecisionEvent{
+		s.emit(requestContext(req), DecisionEvent{
 			Event:   EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "headers_committed",
@@ -1119,21 +1308,21 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.reportError(r, err)
 			if responseCommitted(w) {
-				s.emit(DecisionEvent{
+				s.emit(requestContext(r), DecisionEvent{
 					Event:   EventFallbackDecision,
 					Outcome: "skipped",
 					Reason:  "headers_committed",
 					Method:  reqMethod(r),
 				})
 			} else if disp := httpcontract.Classify(err, r); disp.Action == httpcontract.ActionIgnoreCanceled {
-				s.emit(DecisionEvent{
+				s.emit(requestContext(r), DecisionEvent{
 					Event:   EventFallbackDecision,
 					Outcome: "skipped",
 					Reason:  disp.DenialReason,
 					Method:  reqMethod(r),
 				})
 			} else {
-				s.emit(DecisionEvent{
+				s.emit(requestContext(r), DecisionEvent{
 					Event:   EventFallbackDecision,
 					Outcome: "denied",
 					Reason:  "options_error",

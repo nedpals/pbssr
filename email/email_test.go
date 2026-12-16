@@ -164,18 +164,18 @@ func TestRenderTimeoutAndClose(t *testing.T) {
 	}
 }
 
-func TestTemplatesListAndWarmup(t *testing.T) {
+func TestTemplatesListAndFreshVMNoIdlePool(t *testing.T) {
 	r := email.New(email.Config{
 		BundleBytes: []byte(sampleEmailBundle),
 	})
 	defer r.Close()
 
 	ctx := context.Background()
-	if err := r.Warmup(ctx, 1); err != nil {
-		t.Fatalf("Warmup: %v", err)
+	if err := r.Validate(ctx); err != nil {
+		t.Fatalf("Validate: %v", err)
 	}
-	if st := r.Stats(); st.IdleVMs != 1 {
-		t.Fatalf("expected 1 idle VM after Warmup(1), got %+v", st)
+	if st := r.Stats(); st.IdleVMs != 0 || st.TotalRenders != 0 {
+		t.Fatalf("email Validate retained idle VMs: %+v", st)
 	}
 
 	list, err := r.Templates(ctx)
@@ -274,7 +274,7 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 	r := email.New(email.Config{BundleBytes: []byte(bundle), Runtime: runtime.Config{PoolSize: 1}})
 	defer r.Close()
 	ctx := context.Background()
-	if err := r.Warmup(ctx, 1); err != nil {
+	if err := r.Runtime().Warmup(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Validate(ctx); err != nil {
@@ -372,7 +372,7 @@ func TestEmailExplicitBundle(t *testing.T) {
 		if err := r.Validate(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.Warmup(t.Context(), 0); err != nil {
+		if err := r.Runtime().Warmup(t.Context(), 0); err != nil {
 			t.Fatal(err)
 		}
 		if st := r.Stats(); st.IdleVMs != 2 {
@@ -420,7 +420,7 @@ func TestEmailRejectsInvalidPublication(t *testing.T) {
 			}})
 			defer r.Close()
 			ctx := t.Context()
-			if err := r.Warmup(ctx, 1); err != nil {
+			if err := r.Runtime().Warmup(ctx, 1); err != nil {
 				t.Fatal(err)
 			}
 			files["entry"].Data = []byte("var Mail = " + tc.entry)
@@ -431,7 +431,7 @@ func TestEmailRejectsInvalidPublication(t *testing.T) {
 			case "templates":
 				_, err = r.Templates(ctx)
 			case "warmup":
-				err = r.Warmup(ctx, 1)
+				err = r.Runtime().Warmup(ctx, 1)
 			case "revision":
 				_, err = r.Runtime().CheckedRevision(ctx)
 			case "run":
@@ -505,7 +505,7 @@ func TestEmailImplicitPublicationShapes(t *testing.T) {
 						t.Fatalf("templates: %+v %v", list, err)
 					}
 				case "warmup":
-					if err := r.Warmup(ctx, 1); err != nil || r.Stats().IdleVMs != 1 || r.Stats().TotalRenders != 0 {
+					if err := r.Runtime().Warmup(ctx, 1); err != nil || r.Stats().IdleVMs != 1 || r.Stats().TotalRenders != 0 {
 						t.Fatalf("warmup: %v %+v", err, r.Stats())
 					}
 				case "revision":
@@ -649,7 +649,7 @@ func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
 	defer r.Close()
 	ctx := t.Context()
 
-	if err := r.Warmup(ctx, 1); err != nil {
+	if err := r.Runtime().Warmup(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	// Poison the idle VM via the raw runtime.
@@ -790,7 +790,7 @@ func TestValidateTemplates(t *testing.T) {
 		r := email.New(email.Config{BundleBytes: []byte(bundle), Runtime: runtime.Config{PoolSize: 1}})
 		defer r.Close()
 
-		if err := r.Warmup(ctx, 1); err != nil {
+		if err := r.Runtime().Warmup(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "welcome", nil); err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -39,7 +40,7 @@ type eventCapture struct {
 	events []runtime.DecisionEvent
 }
 
-func (c *eventCapture) observe(ev runtime.DecisionEvent) {
+func (c *eventCapture) observe(_ context.Context, ev runtime.DecisionEvent) {
 	c.mu.Lock()
 	c.events = append(c.events, ev)
 	c.mu.Unlock()
@@ -72,7 +73,7 @@ func TestObserverSlogAndCombine(t *testing.T) {
 	if runtime.CombineObservers(nil, nil) != nil {
 		t.Fatal("CombineObservers(nil, nil) must return nil")
 	}
-	runtime.EmitDecision(nil, runtime.DecisionEvent{Event: runtime.EventLifecycle, Outcome: "closed"})
+	runtime.EmitDecision(context.Background(), nil, runtime.DecisionEvent{Event: runtime.EventLifecycle, Outcome: "closed"})
 
 	if got := runtime.SanitizeHTTPMethod("get"); got != "GET" {
 		t.Fatalf("SanitizeHTTPMethod(get) = %q, want GET", got)
@@ -87,14 +88,14 @@ func TestObserverSlogAndCombine(t *testing.T) {
 	var buf safeBuffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 	var first, second eventCapture
-	mutator := func(ev runtime.DecisionEvent) {
-		first.observe(ev)
+	mutator := func(ctx context.Context, ev runtime.DecisionEvent) {
+		first.observe(ctx, ev)
 		if len(ev.Reasons) > 0 {
 			ev.Reasons[0] = "MUTATED"
 		}
 	}
 	combined := runtime.CombineObservers(nil, mutator, second.observe, runtime.NewSlogObserver(logger))
-	runtime.EmitDecision(combined, runtime.DecisionEvent{
+	runtime.EmitDecision(context.Background(), combined, runtime.DecisionEvent{
 		Event:      runtime.EventFetchDecision,
 		Outcome:    "denied",
 		Reason:     "policy_denied",
@@ -130,7 +131,7 @@ func TestObserverSlogAndCombine(t *testing.T) {
 	// Level filtering: Debug observer on Info-only handler emits nothing.
 	var debugBuf safeBuffer
 	debugObs := runtime.NewSlogObserverWithLevel(slog.New(slog.NewJSONHandler(&debugBuf, nil)), slog.LevelDebug)
-	runtime.EmitDecision(debugObs, runtime.DecisionEvent{Event: runtime.EventLifecycle, Outcome: "vm_created"})
+	runtime.EmitDecision(context.Background(), debugObs, runtime.DecisionEvent{Event: runtime.EventLifecycle, Outcome: "vm_created"})
 	if debugBuf.String() != "" {
 		t.Fatalf("expected Debug observer to be filtered by Info handler, got %q", debugBuf.String())
 	}
@@ -318,8 +319,8 @@ func TestLifecycleObserverReentrantAndRedaction(t *testing.T) {
 	var logBuf safeBuffer
 	var rt *runtime.Runtime
 	obs := runtime.CombineObservers(
-		func(ev runtime.DecisionEvent) {
-			cap.observe(ev)
+		func(ctx context.Context, ev runtime.DecisionEvent) {
+			cap.observe(ctx, ev)
 			// Re-entrant inspection must never deadlock.
 			if rt != nil {
 				_ = rt.Stats()
@@ -376,6 +377,175 @@ func TestLifecycleObserverReentrantAndRedaction(t *testing.T) {
 	}
 }
 
+type observerTraceKey struct{}
+type observerSecretKey struct{}
+
+type traceSlogHandler struct {
+	mu          sync.Mutex
+	enabledSeen []string
+	lines       []string
+}
+
+func (h *traceSlogHandler) Enabled(ctx context.Context, _ slog.Level) bool {
+	trace, _ := ctx.Value(observerTraceKey{}).(string)
+	h.mu.Lock()
+	h.enabledSeen = append(h.enabledSeen, trace)
+	h.mu.Unlock()
+	return true
+}
+
+func (h *traceSlogHandler) Handle(ctx context.Context, record slog.Record) error {
+	trace, _ := ctx.Value(observerTraceKey{}).(string)
+	var parts []string
+	record.Attrs(func(attr slog.Attr) bool {
+		parts = append(parts, attr.Key+"="+attr.Value.String())
+		return true
+	})
+	h.mu.Lock()
+	h.lines = append(h.lines, fmt.Sprintf("trace=%s msg=%s %s", trace, record.Message, strings.Join(parts, " ")))
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *traceSlogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *traceSlogHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *traceSlogHandler) snapshot() ([]string, []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.enabledSeen...), append([]string(nil), h.lines...)
+}
+
+func TestObserverContextPropagationAndSlogHandler(t *testing.T) {
+	base := context.WithValue(context.Background(), observerTraceKey{}, "TRACE-RUNTIME-SAFE")
+	base = context.WithValue(base, observerSecretKey{}, "SENTINEL_OBSERVER_CONTEXT_SECRET")
+
+	var mu sync.Mutex
+	var contexts []context.Context
+	var events []runtime.DecisionEvent
+	handler := &traceSlogHandler{}
+	obs := runtime.CombineObservers(
+		func(ctx context.Context, ev runtime.DecisionEvent) {
+			mu.Lock()
+			contexts = append(contexts, ctx)
+			events = append(events, ev)
+			mu.Unlock()
+		},
+		runtime.NewSlogObserverWithLevel(slog.New(handler), slog.LevelInfo),
+	)
+	rt := runtime.New(runtime.Config{
+		Bundle:   runtime.BundleBytes("context.cjs", []byte(`globalThis.__PB_SSR__ = { run() { return "ok"; } };`)),
+		Observer: obs,
+	})
+	if err := rt.Validate(base); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if _, err := runtime.CallWithOptions[string](rt, base, runtime.CallOptions{}, "run"); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if err := rt.Shutdown(base); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) == 0 {
+		t.Fatal("expected decision events")
+	}
+	for i, ctx := range contexts {
+		if ctx == nil {
+			t.Fatalf("event %d received nil context", i)
+		}
+		trace, _ := ctx.Value(observerTraceKey{}).(string)
+		if events[i].Outcome == "closed" && events[i].Event == runtime.EventLifecycle {
+			// Close has no caller context; it intentionally uses the documented
+			// background lifecycle context.
+			continue
+		}
+		if trace != "TRACE-RUNTIME-SAFE" {
+			t.Fatalf("event %d lost safe trace context: %q", i, trace)
+		}
+	}
+	enabled, lines := handler.snapshot()
+	if len(enabled) == 0 || len(lines) == 0 {
+		t.Fatalf("custom slog handler did not receive calls: enabled=%v lines=%v", enabled, lines)
+	}
+	for _, trace := range enabled {
+		if trace != "TRACE-RUNTIME-SAFE" && trace != "" {
+			t.Fatalf("Enabled received trace %q", trace)
+		}
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "msg=pbssr decision") {
+			t.Fatalf("slog line missing decision message: %q", line)
+		}
+		if !strings.Contains(line, "trace=TRACE-RUNTIME-SAFE") && !strings.Contains(line, "outcome=closed") {
+			t.Fatalf("slog line missing safe context correlation: %q", line)
+		}
+		if strings.Contains(line, "SENTINEL_OBSERVER_CONTEXT_SECRET") {
+			t.Fatalf("slog line leaked arbitrary context value: %q", line)
+		}
+	}
+	eventJSON, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(eventJSON), "SENTINEL_OBSERVER_CONTEXT_SECRET") || strings.Contains(strings.Join(lines, "\n"), "SENTINEL_OBSERVER_CONTEXT_SECRET") {
+		t.Fatalf("observer output leaked arbitrary context value")
+	}
+}
+
+func TestObserverContextCancellationAndNilNormalization(t *testing.T) {
+	entered := make(chan struct{})
+	var mu sync.Mutex
+	var cancelledContexts int
+	obs := func(ctx context.Context, ev runtime.DecisionEvent) {
+		if ctx == nil {
+			t.Errorf("nil context for %+v", ev)
+			return
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			mu.Lock()
+			cancelledContexts++
+			mu.Unlock()
+		}
+	}
+	rt := newTestRuntime(t, `globalThis.__PB_SSR__ = {};`, func(c *runtime.Config) {
+		c.Observer = obs
+	})
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), observerTraceKey{}, "TRACE-CANCEL"))
+	done := make(chan error, 1)
+	go func() {
+		done <- rt.Run(ctx, runtime.RunOptions{}, func(runCtx context.Context, _ *runtime.VM) error {
+			close(entered)
+			<-runCtx.Done()
+			return runCtx.Err()
+		})
+	}()
+	<-entered
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+	mu.Lock()
+	gotCancelled := cancelledContexts
+	mu.Unlock()
+	if gotCancelled == 0 {
+		t.Fatal("cancellation context did not propagate to lifecycle observer")
+	}
+	if err := rt.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	var got context.Context
+	runtime.EmitDecision(nil, func(ctx context.Context, _ runtime.DecisionEvent) {
+		got = ctx
+	}, runtime.DecisionEvent{Event: runtime.EventLifecycle, Outcome: "closed"})
+	if got == nil {
+		t.Fatal("EmitDecision normalized nil ctx to nil")
+	}
+}
+
 func TestPanickingObserverDoesNotInterruptShutdown(t *testing.T) {
 	disposed := make(chan struct{})
 	r := newTestRuntime(t, `globalThis.__PB_SSR__ = {};`, func(c *runtime.Config) {
@@ -386,7 +556,7 @@ func TestPanickingObserverDoesNotInterruptShutdown(t *testing.T) {
 				return nil
 			}),
 		}
-		c.Observer = func(ev runtime.DecisionEvent) {
+		c.Observer = func(_ context.Context, ev runtime.DecisionEvent) {
 			if ev.Outcome == "closed" || ev.Outcome == "vm_retired" {
 				panic("observer failed")
 			}

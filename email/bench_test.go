@@ -84,7 +84,7 @@ func BenchmarkEmailTemplateRenderFresh(b *testing.B) {
 func BenchmarkEmailRawPooledCall(b *testing.B) {
 	ctx := context.Background()
 	r := newBenchEmailRenderer(b, 2)
-	if err := r.Warmup(ctx, 2); err != nil {
+	if err := r.Runtime().Warmup(ctx, 2); err != nil {
 		b.Fatal(err)
 	}
 	props := benchWelcomeProps{Name: "Ada"}
@@ -132,7 +132,7 @@ func BenchmarkEmailRenderFreshParallel(b *testing.B) {
 func BenchmarkEmailRawPooledCallParallel(b *testing.B) {
 	ctx := context.Background()
 	r := newBenchEmailRenderer(b, 4)
-	if err := r.Warmup(ctx, 4); err != nil {
+	if err := r.Runtime().Warmup(ctx, 4); err != nil {
 		b.Fatal(err)
 	}
 	props := benchWelcomeProps{Name: "Ada"}

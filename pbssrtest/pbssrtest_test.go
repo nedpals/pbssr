@@ -505,7 +505,7 @@ func TestWithObserversPreserveExistingCallbacksAndDoNotMutateCacheConfig(t *test
 	var existingSiteObs, existingCacheObs atomic.Int32
 	cacheCfg := &pbssr.CacheConfig{
 		TTL: time.Minute,
-		Observer: func(pbssr.DecisionEvent) {
+		Observer: func(context.Context, pbssr.DecisionEvent) {
 			existingCacheObs.Add(1)
 		},
 	}
@@ -513,7 +513,7 @@ func TestWithObserversPreserveExistingCallbacksAndDoNotMutateCacheConfig(t *test
 		PublicFS: pbssrtest.SiteFS(minimalIndexHTML, minimalSSRBundle),
 		Origin:   "https://example.test",
 		Cache:    cacheCfg,
-		Observer: func(pbssr.DecisionEvent) {
+		Observer: func(context.Context, pbssr.DecisionEvent) {
 			existingSiteObs.Add(1)
 		},
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {

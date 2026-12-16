@@ -35,9 +35,14 @@ type DecisionEvent struct {
 }
 
 // DecisionObserver receives structured decision events synchronously outside
-// internal mutexes. Implementations must be safe for concurrent calls and must
-// not mutate event fields.
-type DecisionObserver func(DecisionEvent)
+// internal mutexes. The context is the active Go request or run context where
+// available, or a documented non-nil lifecycle context for non-request events
+// (such as Validate or Shutdown, or context.Background for Close and
+// background cache work). Implementations must be safe for concurrent calls
+// and must not mutate event fields. Custom slog.Handlers may extract safe
+// request-scoped trace attribution from ctx; PBSSR never copies arbitrary
+// context values into decision event fields or default slog attributes.
+type DecisionObserver func(context.Context, DecisionEvent)
 
 // SanitizeHTTPMethod returns an allowlisted uppercase HTTP method name, "" for
 // an empty input, or "OTHER" for any non-standard method so untrusted method
@@ -71,11 +76,15 @@ func SanitizeHTTPMethod(method string) string {
 }
 
 // EmitDecision sanitizes bounded event metadata, isolates slice ownership, and
-// invokes obs if non-nil. A panicking observer does not interrupt the caller.
-// Callers must not hold internal mutexes when calling it.
-func EmitDecision(obs DecisionObserver, ev DecisionEvent) {
+// invokes obs if non-nil. A nil ctx is normalized to context.Background so
+// observers always receive a non-nil context. A panicking observer does not
+// interrupt the caller. Callers must not hold internal mutexes when calling it.
+func EmitDecision(ctx context.Context, obs DecisionObserver, ev DecisionEvent) {
 	if obs == nil {
 		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if ev.Method != "" {
 		ev.Method = SanitizeHTTPMethod(ev.Method)
@@ -85,7 +94,7 @@ func EmitDecision(obs DecisionObserver, ev DecisionEvent) {
 	}
 	// Telemetry must not interrupt work or strand lifecycle cleanup.
 	defer func() { _ = recover() }()
-	obs(ev)
+	obs(ctx, ev)
 }
 
 // NewSlogObserver adapts a *slog.Logger to a DecisionObserver emitting
@@ -100,8 +109,10 @@ func NewSlogObserverWithLevel(logger *slog.Logger, level slog.Level) DecisionObs
 	if logger == nil {
 		return nil
 	}
-	return func(ev DecisionEvent) {
-		ctx := context.Background()
+	return func(ctx context.Context, ev DecisionEvent) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		if !logger.Enabled(ctx, level) {
 			return
 		}
@@ -148,9 +159,9 @@ func CombineObservers(observers ...DecisionObserver) DecisionObserver {
 	case 1:
 		return active[0]
 	default:
-		return func(ev DecisionEvent) {
+		return func(ctx context.Context, ev DecisionEvent) {
 			for _, obs := range active {
-				EmitDecision(obs, ev)
+				EmitDecision(ctx, obs, ev)
 			}
 		}
 	}

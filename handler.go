@@ -52,7 +52,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				opts.OnError(req, err)
 			}
 			if committed || responseCommitted(w) {
-				runtime.EmitDecision(obs, DecisionEvent{
+				runtime.EmitDecision(requestContext(req), obs, DecisionEvent{
 					Event:   EventFallbackDecision,
 					Outcome: "skipped",
 					Reason:  "headers_committed",
@@ -62,7 +62,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			}
 			disp := httpcontract.Classify(err, req)
 			if disp.Action == httpcontract.ActionIgnoreCanceled {
-				runtime.EmitDecision(obs, DecisionEvent{
+				runtime.EmitDecision(requestContext(req), obs, DecisionEvent{
 					Event:   EventFallbackDecision,
 					Outcome: "skipped",
 					Reason:  disp.DenialReason,
@@ -78,7 +78,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				} else if reason == "" {
 					reason = triggerReason
 				}
-				runtime.EmitDecision(obs, DecisionEvent{
+				runtime.EmitDecision(requestContext(req), obs, DecisionEvent{
 					Event:      EventFallbackDecision,
 					Outcome:    "denied",
 					Reason:     reason,
@@ -89,7 +89,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				return
 			}
 			if opts.Fallback != nil {
-				runtime.EmitDecision(obs, DecisionEvent{
+				runtime.EmitDecision(requestContext(req), obs, DecisionEvent{
 					Event:      EventFallbackDecision,
 					Outcome:    "served",
 					Reason:     triggerReason,
@@ -99,7 +99,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				opts.Fallback(w, req, err)
 				return
 			}
-			runtime.EmitDecision(obs, DecisionEvent{
+			runtime.EmitDecision(requestContext(req), obs, DecisionEvent{
 				Event:      EventFallbackDecision,
 				Outcome:    "skipped",
 				Reason:     "no_fallback",

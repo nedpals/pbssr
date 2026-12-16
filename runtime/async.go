@@ -30,7 +30,7 @@ type asyncRun struct {
 
 type asyncTask struct {
 	cancel   context.CancelFunc
-	asyncCtx asyncSnapshot // owner-only: captured in TryDispatchAsync, restored in completeNext
+	asyncCtx asyncSnapshot // owner-only: captured in DispatchAsync, restored in completeNext
 }
 
 type asyncResult struct {
@@ -39,25 +39,21 @@ type asyncResult struct {
 	panicked any
 }
 
-// DispatchAsync is the original owner-only API. It panics on admission
-// failure. Use TryDispatchAsync to handle failure or reject a JS promise.
-func (v *VM) DispatchAsync(fn func(context.Context) func()) func() {
-	cancel, err := v.TryDispatchAsync(fn)
-	if err != nil {
-		panic(err)
-	}
-	return cancel
-}
-
-// TryDispatchAsync admits a task without waiting. On failure it returns nil
-// and an error without launching work. Only the VM owner may dispatch or
-// call the idempotent cancel function. Cancellation frees pending capacity
-// immediately and suppresses completion, even after the worker has returned.
+// DispatchAsync admits a task without waiting. On failure it returns nil and
+// an error without launching work, so callers can reject a JS promise or
+// report the failure directly instead of panicking the run.
+//
+// The returned cancel handle has type context.CancelFunc, but calling it (like
+// every VM operation) is owner-only and not goroutine-safe: invoke it only on
+// the goroutine that currently owns the VM, such as from an AbortSignal
+// listener or a completion callback. Cancellation is idempotent on the owner,
+// frees pending capacity immediately, and suppresses completion even after the
+// worker has returned.
 //
 // fn must use only Go data, honor its context and release its own resources.
 // Await invokes the returned completion at most once on the owner, or forwards
 // a worker panic there. A canceled or expired task may never be observed.
-func (v *VM) TryDispatchAsync(fn func(context.Context) func()) (func(), error) {
+func (v *VM) DispatchAsync(fn func(context.Context) func()) (context.CancelFunc, error) {
 	run := v.asyncDone
 	if run == nil {
 		return nil, ErrNoActiveRun
@@ -84,19 +80,19 @@ func (v *VM) TryDispatchAsync(fn func(context.Context) func()) (func(), error) {
 		}
 	}()
 	snap := v.captureAsyncContext()
-	ctx, cancel := context.WithCancel(v.subCtx)
-	task := &asyncTask{cancel: cancel, asyncCtx: snap}
+	workerCtx, cancelWorker := context.WithCancel(v.subCtx)
+	task := &asyncTask{cancel: cancelWorker, asyncCtx: snap}
 	run.pending[task] = struct{}{}
 	v.activity.Go(func() {
 		result := asyncResult{task: task}
 		defer func() {
 			result.panicked = recover()
-			run.publish(ctx, result, workers)
+			run.publish(workerCtx, result, workers)
 		}()
-		result.complete = fn(ctx)
+		result.complete = fn(workerCtx)
 	})
 	started = true
-	return func() { run.cancel(task) }, nil
+	return context.CancelFunc(func() { run.cancel(task) }), nil
 }
 
 // Publish on worker exit. Release the slot before unlocking so even a

@@ -74,7 +74,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
 | `pbssr-check` CLI | Tested | SSR and `"kind": "library"` manifest validation, bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |
 | Optional `pbssr/nodejs` (`Buffer`, `util`, `url`, restricted `require`, opt-in `node:async_hooks`) | Experimental | Shared `require.Registry` with trusted `FS`/`SourceLoader` overrides; opt-in `EnableAsyncLocalStorage` exposes minimal `AsyncLocalStorage` (`run`/`getStore` only; requires `nodejs.New`). Node differential tests cover the declared Buffer/`util.format`/`domainToASCII`/`domainToUnicode`/URL getter subset only; `node:url` mutation/port origin, `util.format('%%')`, and Buffer numeric/species slice behavior remain limited |
-| Optional `pbssr/asynccontext` (`AsyncLocalStorage`) | Experimental | Minimal `run`/`getStore` wired into Goja Promises, execution-scoped timers (zero-delay, positive delays, and intervals), `MessageChannel`, and `TryDispatchAsync`/`fetch`; generation-tagged against cross-run resurrection; **not** a security isolation boundary |
+| Optional `pbssr/asynccontext` (`AsyncLocalStorage`) | Experimental | Minimal `run`/`getStore` wired into Goja Promises, execution-scoped timers (zero-delay, positive delays, and intervals), `MessageChannel`, and `DispatchAsync`/`fetch`; generation-tagged against cross-run resurrection; **not** a security isolation boundary |
 | TanStack Router SSR (v1.170.46) | Experimental | `createRequestHandler` + full-document hydration and `@tanstack/react-router-ssr-query` verified in the standalone Goja/Chromium example with a `node:stream` build stub; progressive HTML streaming remains experimental |
 | PocketBase JSVM hooks (`BindJSVM`, `RegisterJSVM`) | Experimental | Custom Go binary required; `$app` queries run synchronously without per-call context |
 | Full TanStack Start / Nuxt / SvelteKit / SolidStart / Astro deployment adapters | Unsupported | Deferred for v0.1.0 |
@@ -221,10 +221,15 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
   must support reading through `Open`, even if they implement `ReadFile`.
 - `PoolSize` bounds idle retention. Set `MaxConcurrent` to bound active VM creation.
   `MaxIdleTime` evicts on later acquisition, not through a background reaper.
-- On both `runtime.Config` and renderer `Config`, nonpositive values select
-  the defaults for these limits. They apply to Fetch and extensions.
+- On `runtime.Config`, `fetch.Config`, renderer `Config`, `SiteConfig`,
+  `email.Config`, and `CacheConfig`, zero selects the documented default,
+  positive values set an explicit bound, and negative values fail
+  `ValidateConfig()`/`Validate(ctx)`/`NewSite` unless the field explicitly
+  documents a named sentinel (`runtime.NoTimeout`, `runtime.Unlimited`, or
+  `runtime.FailFast`). Negative bounds are never silently replaced with
+  defaults. The opt-ins apply to Fetch and extensions.
   - `MaxPendingAsync` defaults to 32 unsettled tasks per run, including queued
-    completions. Canceling a task frees its pending slot immediately.
+    completions and rejects negative bounds. Canceling a task frees its pending slot immediately.
   - `MaxAsyncWorkers` defaults to 256 workers per runtime. Canceled workers
     occupy slots until they return. [Dispatch](ARCHITECTURE.md#async-extensions)
     refuses excess work immediately. Fetch rejects its promise.
@@ -239,9 +244,23 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
     `runtime.ErrTimerTickLimit` (`pbssr: timer tick limit reached`). The counter
     resets at run start/end; `DrainZeroTimers` respects the same cumulative
     budget.
-- `RenderTimeout` sets a deadline. Native code must honor cancellation. HTTP request-body reads
+- `RenderTimeout` (`runtime.NoTimeout` disables) sets a deadline. Native code must honor cancellation. HTTP request-body reads
   happen before that timer; configure HTTP server read deadlines too. Buffered
   response size checks happen after JS body collection, so they are not heap quotas.
+- `Warmup(ctx, n)`/`SiteConfig.Warmup` pre-initialize reusable VMs only for
+  workloads opting into `AllowPooledVM`/`IsolationAllowPooled`. `Validate(ctx)`
+  compiles and caches the program per revision without retaining idle VMs.
+  `email.Renderer` always uses fresh VMs and exposes no `Warmup`; use
+  `Validate`/`ValidateTemplates`. A single-use preinitialized VM pool is
+  deferred post-v0.1.
+- Extension modules may declare narrow capabilities via the optional
+  `runtime.CapabilityProvider` interface (for example
+  `pbssr/asynccontext` -> `node.async_local_storage.run` partial and
+  `pbssr/nodejs` -> its installed subsets). Manifest `requires` entries use
+  plain IDs for required `supported` status or the explicit `<id>.partial`
+  suffix to accept partial support; the v2 manifest layout is unchanged.
+  Module global registrations fail fast on conflicts unless the module declares
+  intentional core overrides via `runtime.GlobalOverrideProvider`.
 - Configure HTTP write deadlines for streaming. After headers are sent, failures
   are observable through `HandlerOptions.OnError`, but a fallback cannot replace
   the partial response. Streaming bypasses ResponseCache.

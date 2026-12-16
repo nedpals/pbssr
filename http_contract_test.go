@@ -321,7 +321,7 @@ func TestHTTPContractErrorMappingAndFallbackEligibility(t *testing.T) {
 			var observed error
 			fallbackCalls := 0
 			var events []DecisionEvent
-			observer := func(ev DecisionEvent) { events = append(events, ev) }
+			observer := func(_ context.Context, ev DecisionEvent) { events = append(events, ev) }
 			var h http.Handler
 			if adapter == "Handler" {
 				h = Handler(renderer, HandlerOptions{
@@ -394,7 +394,7 @@ func TestHTTPContractStreamingAbortCommitBoundary(t *testing.T) {
 			var observed error
 			fallbackCalls := 0
 			var events []DecisionEvent
-			observer := func(ev DecisionEvent) { events = append(events, ev) }
+			observer := func(_ context.Context, ev DecisionEvent) { events = append(events, ev) }
 			var h http.Handler
 			if adapter == "Handler" {
 				r := newHTTPContractRenderer(t)

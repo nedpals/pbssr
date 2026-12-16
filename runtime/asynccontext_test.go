@@ -192,7 +192,7 @@ func TestAsyncContextPropagationAcrossBoundaries(t *testing.T) {
 		return vm.Set("__asyncOp", func(call goja.FunctionCall) goja.Value {
 			label := call.Argument(0).String()
 			p, resolve, reject := vm.NewPromise()
-			_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+			_, err := v.DispatchAsync(func(ctx context.Context) func() {
 				mu.Lock()
 				startedCount++
 				if startedCount == 2 {
@@ -380,7 +380,7 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 			vm := v.Goja()
 			return vm.Set("__waitAsync", func() goja.Value {
 				p, resolve, _ := vm.NewPromise()
-				_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+				_, err := v.DispatchAsync(func(ctx context.Context) func() {
 					close(workerStarted)
 					<-releaseWorker
 					return func() {
@@ -504,7 +504,7 @@ func TestAsyncContextConcurrentPoolRace(t *testing.T) {
 		return vm.Set("__hop", func(call goja.FunctionCall) goja.Value {
 			tag := call.Argument(0).String()
 			p, resolve, reject := vm.NewPromise()
-			_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+			_, err := v.DispatchAsync(func(ctx context.Context) func() {
 				return func() {
 					_ = resolve(tag + ":" + __ctxGetValue(vm))
 				}
@@ -595,7 +595,7 @@ func TestAsyncContextCapturePanicReleasesWorkerSlot(t *testing.T) {
 	})
 	worker := func(context.Context) func() { return nil }
 	dispatch := func(_ context.Context, v *runtime.VM) error {
-		_, err := v.TryDispatchAsync(worker)
+		_, err := v.DispatchAsync(worker)
 		return err
 	}
 	if err := r.Run(t.Context(), runtime.RunOptions{}, dispatch); err == nil || !strings.Contains(err.Error(), "capture failed") {

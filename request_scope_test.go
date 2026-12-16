@@ -77,7 +77,7 @@ func (p *scopeProbe) module() runtime.Module {
 		return vm.Set("__hostDispatch", func(call goja.FunctionCall) goja.Value {
 			tag := call.Argument(0).String()
 			promise, resolve, reject := vm.NewPromise()
-			_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+			_, err := v.DispatchAsync(func(ctx context.Context) func() {
 				return func() {
 					_ = resolve(tag + ":ok")
 				}
@@ -593,7 +593,7 @@ func TestRequestScopeLateCallbacksCannotRunInNextPooledRun(t *testing.T) {
 				}
 				return vm.Set("__dispatchLate", func(call goja.FunctionCall) goja.Value {
 					promise, _, _ := vm.NewPromise()
-					_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+					_, err := v.DispatchAsync(func(ctx context.Context) func() {
 						<-releaseWorker
 						workerDone <- struct{}{}
 						return func() {

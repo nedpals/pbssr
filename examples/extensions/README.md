@@ -10,13 +10,19 @@ directly against real Goja VMs without an HTTP listener or SSR site.
    with VM-local state isolated per VM and wired to `OnRunStart`, `OnRunEnd`,
    `OnReset`, and `OnDispose`.
 2. **`asyncmod` (asynchronous `runtime.Module`)**: Installs `globalThis.asyncKV`
-   returning real JS Promises backed by `VM.TryDispatchAsync`, honoring request
+   returning real JS Promises backed by the error-returning `VM.DispatchAsync` (with an owner-only `context.CancelFunc` handle), honoring request
    `context.Context` cancellation, `AbortSignal`, `MaxPendingAsync` /
    `MaxAsyncWorkers`, and safe stale-completion suppression without touching
    `*goja.Runtime` from background goroutines.
 3. **`kvmod` (named native import `"app:kv"`)**: Exposes a Go-backed store via
    `nodejs.New(nodejs.Options{NativeModules: ...})` on a per-runtime CommonJS
    `require.Registry` (no global registry and no native ESM loader).
+4. **Extension metadata**: `syncmod` and `asyncmod` implement the optional
+   `runtime.CapabilityProvider` interface to declare narrow capabilities
+   (`example.sync_ext`, `example.async_kv`), and the standalone runtime uses
+   `rt.Validate(ctx)` plus `rt.Shutdown(ctx)` for startup validation and bounded
+   drain. PBSSR rejects accidental duplicate/conflicting module globals unless a
+   module declares intentional core replacements via `runtime.GlobalOverrideProvider`.
 
 ## JavaScript / TypeScript workflow (`js/`)
 

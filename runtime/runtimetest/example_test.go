@@ -39,7 +39,7 @@ func (s *fakeKVStore) get(ctx context.Context, key string) ([]byte, error) {
 }
 
 // kvExampleModule installs globalThis.kv.getText(key) and kv.getBytes(key)
-// using real VM.TryDispatchAsync and OnDispose hooks.
+// using real VM.DispatchAsync and OnDispose hooks.
 func kvExampleModule(store *fakeKVStore, onDispose func()) runtime.Module {
 	return runtime.ModuleFunc(func(v *runtime.VM) error {
 		if onDispose != nil {
@@ -54,7 +54,7 @@ func kvExampleModule(store *fakeKVStore, onDispose func()) runtime.Module {
 				return gojaVM.ToValue(promise)
 			}
 			key := call.Arguments[0].String()
-			_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+			_, err := v.DispatchAsync(func(ctx context.Context) func() {
 				// Worker goroutine: Go data only.
 				raw, getErr := store.get(ctx, key)
 				return func() {

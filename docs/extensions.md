@@ -34,7 +34,30 @@ defer rt.Close()
   `require.Registry`.
 - `Runtime.OnInitVM` and `nodejs.Init(Options)` remain available as low-level raw
   `*goja.Runtime` escape hatches. Prefer `runtime.Module` and `nodejs.New` whenever
-  an extension needs VM lifecycle hooks, `TryDispatchAsync`, or clean composition.
+  an extension needs VM lifecycle hooks, `DispatchAsync`, or clean composition.
+- **Extension-declared capabilities:** Implement the optional
+  `runtime.CapabilityProvider` interface (`Capabilities() []runtime.Capability`)
+  on a module to declare narrow installed API subsets for redacted capability
+  inspection without changing the single-method `runtime.Module` interface.
+  Capability IDs are lowercase dot-separated names (the `.partial` suffix is
+  reserved for requirement opt-in syntax in manifests); empty, malformed,
+  reserved, invalid-status, or conflicting declarations fail validation
+  clearly. `pbssr/asynccontext` declares `node.async_local_storage.run` as
+  partial (never full `node.async_hooks`); `pbssr/nodejs` declares its installed
+  module subsets and only enabled options. Capability metadata is descriptive,
+  not authorization: Fetch installation still requires separate destination and
+  route policies.
+- **Deterministic global/module collision policy:** PBSSR snapshots core globals
+  before modules run and fails fast with `runtime.ErrGlobalConflict` if a module
+  overwrites/removes a core global or another module writes a conflicting global,
+  rather than depending on module slice order. Intentional core replacements
+  must implement the optional `runtime.GlobalOverrideProvider`
+  (`GlobalOverrides() []string`) naming existing core globals; declarations of
+  unknown names fail with `runtime.ErrInvalidGlobalOverride`. `nodejs` declares
+  configured `EnableGlobalURL` (`URL`, `URLSearchParams`) and `EnableConsole`
+  (`console`) overrides. Native module registration conflicts are likewise
+  rejected in `nodejs`; supplying an explicit trusted `Options.Registry` is the
+  opt-in override path for its managed native modules.
 
 ## 2. Raw `*goja.Runtime` single-owner threading rules
 
@@ -98,7 +121,7 @@ event loop:
 
 - Timer callbacks run only on the owning goroutine inside `VM.Await` (or
   `VM.DrainZeroTimers` for zero-delay drain compatibility). Delayed timers and
-  intervals are multiplexed with `TryDispatchAsync` completions and context
+  intervals are multiplexed with `DispatchAsync` completions and context
   cancellation; callbacks never run on worker goroutines.
 - During `InitVM`/`Warmup`/`Validate` (outside an active run), zero-delay
   initialization callbacks may be retained for the first request, but
@@ -113,20 +136,20 @@ event loop:
   timers before `OnRunEnd`/`OnDispose` hooks. `AbortSignal.timeout(ms)` uses the
   same scheduler and its listeners must still guard against expired runs.
 - Extensions that need detached background work must own it in Go (for example a
-  host service or a well-bounded `TryDispatchAsync` worker) rather than relying on
+  host service or a well-bounded `DispatchAsync` worker) rather than relying on
   unawaited JS timers. Do not add per-timer goroutines, timer handle `ref`/`unref`
   APIs, `waitUntil`, or a public clock API to core config; deterministic tests use
   the runtime's internal clock seam.
 
-## 4. Async admission (`TryDispatchAsync`, bounds, cancellation, stale completions)
+## 4. Async admission (`DispatchAsync`, bounds, cancellation, stale completions)
 
 Extensions that perform I/O or blocking Go work MUST NOT spawn untracked goroutines
-that touch Goja. Use `v.TryDispatchAsync` (or `v.DispatchAsync` when refusal should
-panic the run):
+that touch Goja. Use the single canonical error-returning `v.DispatchAsync`
+(there is no panicking variant):
 
 ```go
 promise, resolve, reject := vm.NewPromise()
-cancel, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+cancel, err := v.DispatchAsync(func(ctx context.Context) func() {
 	// Background worker goroutine: Go data ONLY. Never touch vm or v here.
 	val, getErr := store.Get(ctx, key)
 	return func() {
@@ -146,13 +169,18 @@ return vm.ToValue(promise)
 
 Key guarantees and author obligations:
 
-- **Non-blocking admission:** `TryDispatchAsync` never waits. It returns `(nil, err)`
+- **Non-blocking admission:** `DispatchAsync` never waits. It returns `(nil, err)`
   without spawning a goroutine when called outside an active run (`runtime.ErrNoActiveRun`),
   when the run context is already canceled (`ctx.Err()`), when per-run unsettled tasks
   reach `Runtime.MaxPendingAsync` (default `32`, `runtime.ErrPendingAsyncLimit`), or
   when runtime-wide active workers reach `Runtime.MaxAsyncWorkers` (default `256`,
-  `runtime.ErrAsyncWorkerLimit`). Rejecting the JS Promise on refusal lets JS callers
-  handle backpressure cleanly.
+  `runtime.ErrAsyncWorkerLimit`). `errors.Is`/`errors.As` work on the returned error;
+  rejecting the JS Promise on refusal lets JS callers handle backpressure cleanly.
+- **Owner-only cancel handle:** The returned `cancel` has type `context.CancelFunc`
+  for convenience but calling it is owner-only and not goroutine-safe, like every
+  other VM/Goja operation. Call it from the VM goroutine (for example an
+  `AbortSignal` listener or completion callback); repeated calls on the owner are
+  idempotent.
 - **Cooperative cancellation:** The worker receives a child context derived from
   `v.SubContext()`, which cancels automatically on run exit, timeout, `Shutdown`
   grace expiry, or when the owner calls the returned `cancel()` function (for example
@@ -171,6 +199,36 @@ Key guarantees and author obligations:
   schedules an execution-scoped positive-delay timer; in-flight Fetch subrequests
   are canceled through their task context when it fires, and the timeout timer is
   discarded at run end if the operation completes normally.
+
+### Shutdown and borrowed ownership
+
+Resource-owning wrappers expose consistent `Close()` (stop new work and start
+draining) and `Shutdown(ctx)` (wait for bounded drain, canceling active work on
+deadline expiry): `runtime.Runtime`, `pbssr.Renderer`, `pbssr.Site`,
+`pbssr.ResponseCache`, `email.Renderer`, and `pbssr/pocketbase.Site` (plus
+`Mailer`). `Site.Shutdown(ctx)` cancels/drains cache background SWR refreshes,
+drains dev generation renderers, shuts down the underlying Renderer respecting
+`ctx`, and closes only a Site-owned disk static root (never host-borrowed
+`PublicFS`). `Runtime()`, `Renderer()`, `Cache()`, and `StaticFS()` return
+borrowed references with no ownership transfer. Both methods are idempotent and
+safe under concurrent/repeated calls; on deadline expiry call `Shutdown` again
+with a fresh context to finish waiting.
+
+### Resource limits and validation
+
+`runtime.Config`, `fetch.Config`, `pbssr.Config`, `SiteConfig`, `email.Config`,
+and `CacheConfig` share one contract: zero selects the documented safe default,
+positive values set explicit bounds, and negative values fail
+`ValidateConfig()`/`Validate(ctx)`/`NewSite` with errors wrapping
+`runtime.ErrInvalidConfig` unless the field explicitly documents a named sentinel
+(`runtime.NoTimeout`, `runtime.Unlimited`, or `runtime.FailFast`). Site defaults
+a zero `AcquireTimeout` to `2s` and uses `runtime.FailFast` for explicit
+immediate failure; standalone `runtime.New` treats zero as fail-fast. `email.Renderer`
+has no `Warmup` because fresh renders never consume idle VMs; use `Validate`
+or `ValidateTemplates` to compile/cache the program per revision without
+retaining idle VMs. `Warmup`/`SiteConfig.Warmup` benefits only opted-in pooled
+workloads (`IsolationAllowPooled`/`AllowPooledVM`). A single-use preinitialized
+VM pool experiment is deferred post-v0.1.
 
 ## 5. Native privileges and security boundaries
 

@@ -268,17 +268,17 @@ func main() {
 
 The console site receives the full public URL, such as `https://example.com/console/login`, in the bundle's `request.url`. Its assets resolve under `/console/assets/...` because of Vite's `base`. API routes stay shared on `/api/` and remain subject to your application's authorization middleware. Each `Site` has independent renderer limits, pool, and cache; tune them separately or apply process-wide limits in the server or proxy.
 
-For PocketBase, call `RegisterSite` once per build with `MountPath`, for example `""` for the main app and `"/console"` for the console app. PocketBase reserves `/api`, `/_`, `.vite`, and `server` as mount prefixes; register API routes before `RegisterSite`, and build each frontend for its base path. The PocketBase adapter closes its sites through `app.OnTerminate()`.
+For PocketBase, call `RegisterSite` once per build with `MountPath`, for example `""` for the main app and `"/console"` for the console app. PocketBase reserves `/api`, `/_`, `.vite`, and `server` as mount prefixes; register API routes before `RegisterSite`, and build each frontend for its base path. The PocketBase adapter shuts down its sites through `app.OnTerminate()`.
 
 ## Production checklist
 
 - Set `Origin` explicitly, or configure `TrustedProxy` with exact peer IPs and allowed origins. Do not treat client `Host` or forwarded headers as trusted origin input.
-- Set HTTP server read, write, header, and idle deadlines, and choose `MaxConcurrent`, `AcquireTimeout`, `MaxResponseBodyBytes`, and Fetch budgets for the process. These limits cap work and I/O; they do not impose a hard Go heap quota. Size container memory and process limits for the whole application.
+- Set HTTP server read, write, header, and idle deadlines, and choose `MaxConcurrent`, `AcquireTimeout`, `MaxResponseBodyBytes`, and Fetch budgets for the process. Limits use zero = documented safe default, positive = explicit bound, and negative = validation error unless the field documents a sentinel (`runtime.NoTimeout`, `runtime.Unlimited`, `runtime.FailFast`); call `ValidateConfig`/`Validate(ctx)`/`NewSite` to reject invalid bounds rather than silently defaulting. These limits cap work and I/O; they do not impose a hard Go heap quota. Size container memory and process limits for the whole application.
 - Keep private routes on `Auto` or `Private` rendering. Set `Policy.Visibility: Public` only after verifying the route, context, and response can be shared, and add a `CachePartition` for public context variants. Review `Policy.Isolation: IsolationAllowPooled` separately from `Policy.Cache`.
 - Serve `/api` and `/console` through the same canonical origin and check that reverse proxy headers, cookies, and caching rules match the Go configuration.
 - Run `pbssr-check` on the built output in CI, run Go tests with `-race` against prebuilt bundles, and keep browser hydration tests in Playwright or another browser runner. See the [testing guide](testing.md).
 - Keep `dist/server/`, source maps, development preview routes such as `/__emails`, and `Dev: true` out of production. Use synthetic data in development logs and previews.
-- Call `Close()` on renderers and sites during shutdown, or `Runtime().Shutdown(ctx)` when you need to wait for bounded drain. Run it alongside your HTTP server shutdown so in-flight renders can finish.
+- Call `Shutdown(ctx)` on renderers, sites, email renderers, and PocketBase sites during graceful shutdown (or `Close()` for non-blocking stop/release). `Site.Shutdown(ctx)` cancels/drains cache background SWR work, dev generation renderers, and the underlying Renderer within the context deadline and closes only Site-owned static roots (never host-borrowed `PublicFS`). Run it alongside your HTTP server shutdown so in-flight renders can finish; call again with a fresh context after a deadline to finish waiting.
 - Review the [security model](security-model.md) and [application security guide](security.md) before exposing a deployment. PBSSR runs trusted bundles in your Go process; Goja is not a hard memory or untrusted-code boundary.
 
 ## What is not covered

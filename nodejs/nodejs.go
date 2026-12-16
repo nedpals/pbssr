@@ -183,6 +183,66 @@ func Init(opts Options) func(*goja.Runtime) error {
 	}
 }
 
+// Capabilities declares the installed goja_nodejs module subsets honestly.
+// Optional features are reported only when enabled by Options; partial support
+// never claims full Node.js compatibility, and capability metadata is not
+// authorization for any host operation.
+func (m *module) Capabilities() []runtime.Capability {
+	caps := []runtime.Capability{
+		{
+			ID:     "node.require",
+			Status: runtime.CapabilityPartial,
+			Notes:  "sandboxed per-runtime CommonJS require for declared core/native modules; filesystem loading denied by default and no native ESM loader",
+		},
+		{
+			ID:     "node.buffer",
+			Status: runtime.CapabilityPartial,
+			Notes:  "goja_nodejs Buffer subset via require('buffer')/require('node:buffer'); global Buffer is installed unless DisableBuffer is set",
+		},
+		{
+			ID:     "node.util",
+			Status: runtime.CapabilityPartial,
+			Notes:  "goja_nodejs util.format subset via require('util')/require('node:util')",
+		},
+		{
+			ID:     "node.url",
+			Status: runtime.CapabilityPartial,
+			Notes:  "goja_nodejs/url subset via require('url')/require('node:url'); global URL/URLSearchParams replacement requires EnableGlobalURL",
+		},
+		{
+			ID:     "node.console",
+			Status: runtime.CapabilityPartial,
+			Notes:  "require('console')/require('node:console') bridge; util-backed formatted global console replacement requires EnableConsole",
+		},
+	}
+	if m.opts.EnableGlobalURL {
+		caps = append(caps, runtime.Capability{
+			ID:     "node.url.global",
+			Status: runtime.CapabilityPartial,
+			Notes:  "goja_nodejs global URL and URLSearchParams replacement enabled; static URL.canParse/URL.parse are not provided by goja_nodejs/url",
+		})
+	}
+	if m.opts.EnableAsyncLocalStorage {
+		caps = append(caps, asynccontext.Capabilities()...)
+	}
+	return caps
+}
+
+// GlobalOverrides explicitly declares intentional core global replacements for
+// configured nodejs options: EnableGlobalURL replaces URL and URLSearchParams,
+// and EnableConsole replaces console. Other global writes fail fast in the
+// runtime collision policy.
+func (m *module) GlobalOverrides() []string {
+	var overrides []string
+	if m.opts.EnableGlobalURL {
+		overrides = append(overrides, "URL", "URLSearchParams")
+	}
+	if m.opts.EnableConsole {
+		overrides = append(overrides, "console")
+	}
+	return overrides
+}
+
 // InitVM implements runtime.Module.
 func (m *module) InitVM(v *runtime.VM) error {
 	if v == nil || v.Goja() == nil {

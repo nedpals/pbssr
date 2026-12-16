@@ -214,7 +214,7 @@ func TestPocketBaseHTTPContractErrorMappingAndFallbackBoundaries(t *testing.T) {
 		fallbackCalls := 0
 		var events []pbssr.DecisionEvent
 		handler := pbadapter.Handler(renderer, pbadapter.HandlerOptions{
-			Observer: func(ev pbssr.DecisionEvent) { events = append(events, ev) },
+			Observer: func(_ context.Context, ev pbssr.DecisionEvent) { events = append(events, ev) },
 			Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
 				return pbssr.FetchOptions{}, context.Canceled
 			},

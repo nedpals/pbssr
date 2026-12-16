@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"time"
 
 	"github.com/nedpals/playground/pbssr/email"
 	"github.com/pocketbase/pocketbase/core"
@@ -68,7 +69,11 @@ func NewMailer(app core.App, cfg MailerConfig) *Mailer {
 
 	if app != nil {
 		app.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
-			_ = m.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := m.Shutdown(ctx); err != nil && e.App != nil {
+				e.App.Logger().Warn("pbssr mailer shutdown", "error", err)
+			}
 			return e.Next()
 		})
 	}
@@ -150,7 +155,8 @@ func (m *Mailer) Send(ctx context.Context, msg *mailer.Message, name string, pro
 	return m.app.NewMailClient().Send(msg)
 }
 
-// Renderer returns the underlying email.Renderer.
+// Renderer returns the underlying email.Renderer. The reference is borrowed
+// from this Mailer; closing or shutting down the Mailer closes it.
 func (m *Mailer) Renderer() *email.Renderer {
 	return m.renderer
 }
@@ -158,4 +164,10 @@ func (m *Mailer) Renderer() *email.Renderer {
 // Close closes the underlying email.Renderer.
 func (m *Mailer) Close() error {
 	return m.renderer.Close()
+}
+
+// Shutdown waits for active email renders and idle VM disposal to finish,
+// respecting ctx's deadline.
+func (m *Mailer) Shutdown(ctx context.Context) error {
+	return m.renderer.Shutdown(ctx)
 }

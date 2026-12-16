@@ -12,7 +12,7 @@ import (
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-// The wrapper owns a slot while collecting the body. After TryDispatchAsync
+// The wrapper owns a slot while collecting the body. After DispatchAsync
 // accepts the work, only the worker can release it, even on abort or panic.
 type operation struct {
 	body       requestBuffer
@@ -53,7 +53,7 @@ func (m *Module) newOperation(v *runtime.VM, state *vmState) goja.Value {
 			err = op.body.writeString(chunk.String())
 		}
 		if err != nil {
-			m.emitBodyError("", err)
+			m.emitBodyError(v.Context(), "", err)
 			panic(vm.NewTypeError("fetch: invalid request body: %s", err))
 		}
 		return goja.Undefined()
@@ -79,7 +79,7 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 	}
 
 	if len(call.Arguments) == 0 || goja.IsUndefined(call.Argument(0)) {
-		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+		runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 			Event:   runtime.EventFetchDecision,
 			Outcome: "denied",
 			Reason:  "missing_url",
@@ -98,14 +98,14 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 		req.hasBody, bodyErr = op.body.extractRequestBody(vm, req.reqObj, req.headers)
 	}
 	if bodyErr != nil {
-		m.emitBodyError(req.method, bodyErr)
+		m.emitBodyError(v.Context(), req.method, bodyErr)
 		return rejectTypeErr("fetch: invalid request body: " + bodyErr.Error())
 	}
 
 	switch req.redirectMode {
 	case "follow", "manual", "error":
 	default:
-		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+		runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 			Event:   runtime.EventFetchDecision,
 			Outcome: "denied",
 			Reason:  "invalid_redirect_mode",
@@ -117,7 +117,7 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 	sigObj := extractSignalObject(vm, req.signal)
 	if sigObj != nil {
 		if aborted := sigObj.Get("aborted"); aborted != nil && aborted.ToBoolean() {
-			runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 				Event:   runtime.EventFetchDecision,
 				Outcome: "error",
 				Reason:  "aborted",
@@ -137,7 +137,7 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 	}
 	canonicalBase := *base
 	if err := normalizeAuthority(&canonicalBase); err != nil {
-		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+		runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 			Event:   runtime.EventFetchDecision,
 			Outcome: "denied",
 			Reason:  "invalid_origin",
@@ -147,7 +147,7 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 	}
 	ref, err := url.Parse(req.rawURL)
 	if err != nil {
-		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+		runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 			Event:   runtime.EventFetchDecision,
 			Outcome: "denied",
 			Reason:  "invalid_url",
@@ -157,7 +157,7 @@ func (m *Module) handleFetchCall(v *runtime.VM, state *vmState, op *operation, c
 	}
 	resolved := canonicalBase.ResolveReference(ref)
 	if err := normalizeFetchURL(resolved); err != nil {
-		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+		runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 			Event:   runtime.EventFetchDecision,
 			Outcome: "denied",
 			Reason:  "invalid_url",
@@ -248,7 +248,7 @@ func signalAbortReason(vm *goja.Runtime, sigObj *goja.Object) goja.Value {
 	return reason
 }
 
-func (m *Module) emitBodyError(method string, err error) {
+func (m *Module) emitBodyError(ctx context.Context, method string, err error) {
 	outcome, reason := "error", "invalid_request_body"
 	switch {
 	case errors.Is(err, ErrRequestBodyTooLarge):
@@ -256,7 +256,7 @@ func (m *Module) emitBodyError(method string, err error) {
 	case errors.Is(err, ErrFetchBytesExceeded):
 		outcome, reason = "budget_exceeded", "max_total_fetch_bytes"
 	}
-	runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+	runtime.EmitDecision(ctx, m.cfg.Observer, runtime.DecisionEvent{
 		Event:   runtime.EventFetchDecision,
 		Outcome: outcome,
 		Reason:  reason,
@@ -280,7 +280,7 @@ func (m *Module) dispatchFetchSubrequest(
 		var ok bool
 		addListener, ok = goja.AssertFunction(sigObj.Get("addEventListener"))
 		if !ok {
-			runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 				Event:   runtime.EventFetchDecision,
 				Outcome: "denied",
 				Reason:  "invalid_signal",
@@ -320,7 +320,7 @@ func (m *Module) dispatchFetchSubrequest(
 	// Abort listeners and promise settlement only touch Goja on the VM goroutine.
 	settled := false
 	detach := func() {}
-	cancel, err := v.TryDispatchAsync(func(subCtx context.Context) func() {
+	cancel, err := v.DispatchAsync(func(subCtx context.Context) func() {
 		defer params.budget.release()
 		res := executeSubrequest(subCtx, params)
 		return func() {
@@ -342,7 +342,7 @@ func (m *Module) dispatchFetchSubrequest(
 		case errors.Is(err, runtime.ErrClosed):
 			outcome, reason = "error", "closed"
 		}
-		runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+		runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 			Event:      runtime.EventFetchDecision,
 			Outcome:    outcome,
 			Reason:     reason,

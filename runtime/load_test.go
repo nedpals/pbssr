@@ -71,7 +71,7 @@ func TestSustainedRuntimeResources(t *testing.T) {
 							if err != nil {
 								return err
 							}
-							_, err = v.TryDispatchAsync(func(workerCtx context.Context) func() {
+							_, err = v.DispatchAsync(func(workerCtx context.Context) func() {
 								workers.Add(1)
 								defer workers.Add(-1)
 								close(started)

@@ -200,7 +200,7 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 			t.Fatalf("disposed after validate = %d, want 1", got)
 		}
 
-		if err := r.Warmup(emailtest.Context(fake), 2); err != nil {
+		if err := r.Runtime().Warmup(emailtest.Context(fake), 2); err != nil {
 			t.Fatalf("Warmup: %v", err)
 		}
 		if r.Stats().IdleVMs != 2 {
@@ -249,7 +249,7 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 					},
 				},
 			})
-			if err := r.Warmup(emailtest.Context(t), 1); err != nil {
+			if err := r.Runtime().Warmup(emailtest.Context(t), 1); err != nil {
 				t.Fatalf("Warmup: %v", err)
 			}
 		})

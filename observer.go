@@ -21,12 +21,15 @@ const (
 type DecisionEvent = runtime.DecisionEvent
 
 // DecisionObserver receives structured decision events synchronously outside
-// internal mutexes. Implementations must be safe for concurrent calls and must
-// not mutate event fields.
+// internal mutexes with the active request/run context where available, or a
+// documented non-nil lifecycle context for non-request events. Implementations
+// must be safe for concurrent calls and must not mutate event fields.
 type DecisionObserver = runtime.DecisionObserver
 
 // NewSlogObserver adapts a *slog.Logger to a DecisionObserver emitting
-// Info-level structured records. A nil logger returns a nil observer.
+// Info-level structured records. It passes the observer context to
+// logger.Enabled and logger.LogAttrs so custom slog.Handlers can correlate
+// request/run trace attributes safely. A nil logger returns a nil observer.
 func NewSlogObserver(logger *slog.Logger) DecisionObserver {
 	return runtime.NewSlogObserver(logger)
 }

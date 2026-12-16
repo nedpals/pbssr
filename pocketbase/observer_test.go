@@ -2,6 +2,7 @@ package pocketbase_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/nedpals/playground/pbssr/runtime"
@@ -44,7 +45,7 @@ type pbEventCapture struct {
 	events []pbssr.DecisionEvent
 }
 
-func (c *pbEventCapture) observe(ev pbssr.DecisionEvent) {
+func (c *pbEventCapture) observe(_ context.Context, ev pbssr.DecisionEvent) {
 	c.mu.Lock()
 	c.events = append(c.events, ev)
 	c.mu.Unlock()

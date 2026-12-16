@@ -103,6 +103,9 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(ctx)
+		if err := site.Shutdown(ctx); err != nil {
+			log.Printf("site shutdown: %v", err)
+		}
 	}()
 
 	log.Printf("pbssr tanstack-router listening on http://%s (dev=%v)", *addr, *dev)

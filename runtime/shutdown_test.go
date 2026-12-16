@@ -106,12 +106,12 @@ func TestShutdownWaitsForWorkerExit(t *testing.T) {
 		var completed atomic.Bool
 		r := newTestRuntime(t, lifecycleBundle)
 		err := r.Run(t.Context(), runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
-			v.DispatchAsync(func(ctx context.Context) func() {
+			_, err := v.DispatchAsync(func(ctx context.Context) func() {
 				<-ctx.Done()
 				<-release
 				return func() { completed.Store(true) }
 			})
-			return nil
+			return err
 		})
 		if err != nil {
 			t.Fatal(err)

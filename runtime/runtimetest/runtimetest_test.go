@@ -598,7 +598,7 @@ func TestGateRunConcurrentObserverAndStatsDelta(t *testing.T) {
 		base := runtime.Config{
 			PoolSize: 1,
 			Bundle:   runtimetest.BundleSource("obs.cjs", `globalThis.__PB_SSR__ = { ping() { return 1; } };`),
-			Observer: func(runtime.DecisionEvent) {
+			Observer: func(context.Context, runtime.DecisionEvent) {
 				existingCount.Add(1)
 			},
 		}

@@ -1,5 +1,5 @@
 // Package asyncmod demonstrates an asynchronous pbssr/runtime.Module that
-// executes Go I/O off the Goja goroutine via VM.TryDispatchAsync, honors
+// executes Go I/O off the Goja goroutine via VM.DispatchAsync, honors
 // request context cancellation and worker bounds, and never touches
 // *goja.Runtime from background goroutines.
 package asyncmod
@@ -64,6 +64,17 @@ func New(store Store) runtime.Module {
 	return &module{store: store}
 }
 
+// Capabilities implements the optional runtime.CapabilityProvider interface so
+// hosts can inspect this extension's installed narrow capability subset without
+// creating a VM or executing JavaScript.
+func (m *module) Capabilities() []runtime.Capability {
+	return []runtime.Capability{{
+		ID:     "example.async_kv",
+		Status: runtime.CapabilityPartial,
+		Notes:  "asyncmod example asyncKV.get(key, opts?) promise helper backed by DispatchAsync with AbortSignal cancellation",
+	}}
+}
+
 // InitVM implements runtime.Module.
 func (m *module) InitVM(v *runtime.VM) error {
 	if v == nil || v.Goja() == nil {
@@ -112,7 +123,7 @@ func (m *module) InitVM(v *runtime.VM) error {
 		subCtx := v.SubContext()
 		var detach func()
 
-		cancel, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+		cancel, err := v.DispatchAsync(func(ctx context.Context) func() {
 			// Worker goroutine: Go data ONLY. Never touch gojaVM or v here.
 			val, getErr := m.store.Get(ctx, key)
 			return func() {

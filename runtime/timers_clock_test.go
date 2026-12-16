@@ -824,7 +824,7 @@ func TestAwaitStopsWhenPromiseSettlesWithUnrelatedPendingTimers(t *testing.T) {
 			return v.Goja().Set("__hostValue", func(goja.FunctionCall) goja.Value {
 				vm := v.Goja()
 				p, resolve, reject := vm.NewPromise()
-				_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+				_, err := v.DispatchAsync(func(ctx context.Context) func() {
 					return func() { _ = resolve("host-ready") }
 				})
 				if err != nil {
@@ -903,7 +903,7 @@ func TestAwaitInterleavesTimersAndHostCompletions(t *testing.T) {
 			vm := v.Goja()
 			if err := vm.Set("__hostAfterRelease", func(goja.FunctionCall) goja.Value {
 				p, resolve, reject := vm.NewPromise()
-				_, err := v.TryDispatchAsync(func(ctx context.Context) func() {
+				_, err := v.DispatchAsync(func(ctx context.Context) func() {
 					select {
 					case <-hostStarted:
 					default:

@@ -46,7 +46,7 @@ type decisionCapture struct {
 	events []pbssr.DecisionEvent
 }
 
-func (c *decisionCapture) observe(ev pbssr.DecisionEvent) {
+func (c *decisionCapture) observe(_ context.Context, ev pbssr.DecisionEvent) {
 	c.mu.Lock()
 	c.events = append(c.events, ev)
 	c.mu.Unlock()
@@ -841,7 +841,7 @@ func TestObserverReentrantAndRace(t *testing.T) {
 	var logBuf syncBuf
 
 	reentrantObs := pbssr.CombineObservers(
-		func(ev pbssr.DecisionEvent) {
+		func(_ context.Context, ev pbssr.DecisionEvent) {
 			mu.RLock()
 			curR := r
 			curCache := cache

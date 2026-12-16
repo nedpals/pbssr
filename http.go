@@ -153,8 +153,17 @@ func reqMethod(req *http.Request) string {
 	return req.Method
 }
 
+// requestContext returns the active HTTP request context, or
+// context.Background() for lifecycle paths without a request.
+func requestContext(req *http.Request) context.Context {
+	if req != nil && req.Context() != nil {
+		return req.Context()
+	}
+	return context.Background()
+}
+
 func (r *Renderer) emitIsolationDenied(req *http.Request, reason string, statusCode int) {
-	r.emit(DecisionEvent{
+	r.emit(requestContext(req), DecisionEvent{
 		Event:      EventIsolationDecision,
 		Outcome:    "denied",
 		Reason:     reason,
@@ -179,7 +188,7 @@ func (r *Renderer) emitIsolationDecision(req *http.Request, decision RequestPriv
 	} else if decision.FreshVM {
 		reason = "public_fresh_default"
 	}
-	r.emit(DecisionEvent{
+	r.emit(requestContext(req), DecisionEvent{
 		Event:   EventIsolationDecision,
 		Outcome: outcome,
 		Reason:  reason,
@@ -238,6 +247,9 @@ func (r *Renderer) prepareFetch(req *http.Request, location url.URL) (*url.URL, 
 // Fetch calls the bundle's fetch(Request, context) entry and returns a buffered
 // HTTP response. The caller owns its response body.
 func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Response, error) {
+	if err := r.ValidateConfig(); err != nil {
+		return nil, err
+	}
 	prepared, err := prepareFetchOptions(options)
 	if err != nil {
 		r.emitIsolationDenied(req, "invalid_request_context", 0)
@@ -247,6 +259,9 @@ func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Respons
 }
 
 func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+	if err := r.ValidateConfig(); err != nil {
+		return nil, err
+	}
 	resolved, err := r.resolveFetchOptions(req, options)
 	if err != nil {
 		return nil, err
@@ -258,6 +273,9 @@ func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision Reque
 }
 
 func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+	if err := r.ValidateConfig(); err != nil {
+		return nil, err
+	}
 	var err error
 	resolved, err = prepareResolvedFetchOptions(resolved)
 	if err != nil {
@@ -298,6 +316,9 @@ func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOption
 // ServeFetch calls the bundle's fetch(Request, context) entry and streams the
 // response incrementally to w, flushing each ReadableStream chunk as it arrives.
 func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options FetchOptions) error {
+	if err := r.ValidateConfig(); err != nil {
+		return err
+	}
 	if w == nil {
 		return errors.New("pbssr: ServeFetch requires a non-nil ResponseWriter")
 	}
@@ -311,6 +332,9 @@ func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options 
 }
 
 func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options FetchOptions, decision RequestPrivacyDecision) error {
+	if err := r.ValidateConfig(); err != nil {
+		return err
+	}
 	if responseCommitted(w) {
 		return errResponseCommitted
 	}
@@ -326,6 +350,9 @@ func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options 
 }
 
 func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) error {
+	if err := r.ValidateConfig(); err != nil {
+		return err
+	}
 	decision.ApplyResponseHeaders(w.Header())
 	var err error
 	resolved, err = prepareResolvedFetchOptions(resolved)

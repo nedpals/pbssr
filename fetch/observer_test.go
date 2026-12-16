@@ -39,7 +39,7 @@ type fetchEventCapture struct {
 	events []runtime.DecisionEvent
 }
 
-func (c *fetchEventCapture) observe(ev runtime.DecisionEvent) {
+func (c *fetchEventCapture) observe(_ context.Context, ev runtime.DecisionEvent) {
 	c.mu.Lock()
 	c.events = append(c.events, ev)
 	c.mu.Unlock()

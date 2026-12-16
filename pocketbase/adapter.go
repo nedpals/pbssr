@@ -2,6 +2,7 @@
 package pocketbase
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -125,9 +126,18 @@ func apiErrorFallbackReason(apiErr *router.ApiError) string {
 	return "api_error"
 }
 
+// requestEventContext returns the active PocketBase request context, or
+// context.Background() for lifecycle paths without a request.
+func requestEventContext(re *core.RequestEvent) context.Context {
+	if re != nil && re.Request != nil && re.Request.Context() != nil {
+		return re.Request.Context()
+	}
+	return context.Background()
+}
+
 func emitOptionsErrorFallback(obs pbssr.DecisionObserver, re *core.RequestEvent, err error) {
 	if re.Written() {
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "headers_committed",
@@ -136,7 +146,7 @@ func emitOptionsErrorFallback(obs pbssr.DecisionObserver, re *core.RequestEvent,
 		return
 	}
 	if disp := httpcontract.Classify(err, re.Request); disp.Action == httpcontract.ActionIgnoreCanceled {
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  disp.DenialReason,
@@ -146,7 +156,7 @@ func emitOptionsErrorFallback(obs pbssr.DecisionObserver, re *core.RequestEvent,
 	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "denied",
 			Reason:     apiErrorFallbackReason(apiErr),
@@ -155,7 +165,7 @@ func emitOptionsErrorFallback(obs pbssr.DecisionObserver, re *core.RequestEvent,
 		})
 		return
 	}
-	runtime.EmitDecision(obs, pbssr.DecisionEvent{
+	runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 		Event:   pbssr.EventFallbackDecision,
 		Outcome: "denied",
 		Reason:  "options_error",
@@ -183,7 +193,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 				opts.OnError(re, err)
 			}
 			if committed || re.Written() {
-				runtime.EmitDecision(obs, pbssr.DecisionEvent{
+				runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 					Event:   pbssr.EventFallbackDecision,
 					Outcome: "skipped",
 					Reason:  "headers_committed",
@@ -193,7 +203,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			}
 			disp := httpcontract.Classify(err, re.Request)
 			if disp.Action == httpcontract.ActionIgnoreCanceled {
-				runtime.EmitDecision(obs, pbssr.DecisionEvent{
+				runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 					Event:   pbssr.EventFallbackDecision,
 					Outcome: "skipped",
 					Reason:  disp.DenialReason,
@@ -309,7 +319,7 @@ func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.Req
 func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*core.RequestEvent, error) error, obs pbssr.DecisionObserver, triggerReason string, upstreamStatus int) error {
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "denied",
 			Reason:     apiErrorFallbackReason(apiErr),
@@ -321,7 +331,7 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 	disp := httpcontract.Classify(err, re.Request)
 	switch disp.Action {
 	case httpcontract.ActionIgnoreCanceled:
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  disp.DenialReason,
@@ -329,7 +339,7 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		})
 		return nil
 	case httpcontract.ActionDeny:
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "denied",
 			Reason:     disp.DenialReason,
@@ -345,7 +355,7 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		return router.NewApiError(disp.StatusCode, "", nil)
 	}
 	if re.Request != nil && !httpcontract.IsSupportedDocumentMethod(re.Request.Method) {
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "denied",
 			Reason:     "method_not_allowed",
@@ -355,7 +365,7 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		return router.NewInternalServerError("", nil)
 	}
 	if fallback != nil {
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "served",
 			Reason:     triggerReason,
@@ -364,7 +374,7 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		})
 		return fallback(re, err)
 	}
-	runtime.EmitDecision(obs, pbssr.DecisionEvent{
+	runtime.EmitDecision(requestEventContext(re), obs, pbssr.DecisionEvent{
 		Event:      pbssr.EventFallbackDecision,
 		Outcome:    "skipped",
 		Reason:     "no_fallback",

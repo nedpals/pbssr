@@ -15,7 +15,7 @@ import (
 
 func expectRefusal(t *testing.T, v *runtime.VM, want error) {
 	t.Helper()
-	cancel, err := v.TryDispatchAsync(func(context.Context) func() {
+	cancel, err := v.DispatchAsync(func(context.Context) func() {
 		t.Error("rejected task started")
 		return nil
 	})
@@ -40,12 +40,15 @@ func TestAsyncAdmission(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
 			canceled := make(chan struct{})
-			cancel := v.DispatchAsync(func(ctx context.Context) func() {
+			cancel, err := v.DispatchAsync(func(ctx context.Context) func() {
 				<-ctx.Done()
 				close(canceled)
 				<-release
 				panic("expired panic")
 			})
+			if err != nil {
+				return err
+			}
 			expectRefusal(t, v, runtime.ErrPendingAsyncLimit)
 			cancel()
 			cancel()
@@ -53,24 +56,32 @@ func TestAsyncAdmission(t *testing.T) {
 
 			// A queued result still occupies a pending slot. Canceling it
 			// must remove the result before the next Await.
-			cancel = v.DispatchAsync(func(context.Context) func() {
+			cancel, err = v.DispatchAsync(func(context.Context) func() {
 				return func() { t.Error("canceled completion") }
 			})
+			if err != nil {
+				return err
+			}
 			synctest.Wait()
 			expectRefusal(t, v, runtime.ErrPendingAsyncLimit)
 			cancel()
 
 			promise, resolve, _ := v.Goja().NewPromise()
 			calls := 0
-			cancel = v.DispatchAsync(func(context.Context) func() {
+			cancel, err = v.DispatchAsync(func(context.Context) func() {
 				return func() {
 					calls++
 					cancel()
-					v.DispatchAsync(func(context.Context) func() {
+					if _, err := v.DispatchAsync(func(context.Context) func() {
 						return func() { calls++; _ = resolve("done") }
-					})
+					}); err != nil {
+						t.Errorf("nested dispatch: %v", err)
+					}
 				}
 			})
+			if err != nil {
+				return err
+			}
 			if _, err := v.Await(v.Goja().ToValue(promise)); err != nil {
 				return err
 			}
@@ -103,7 +114,7 @@ func TestAsyncWorkerLimitAcrossRuns(t *testing.T) {
 			go func() {
 				results <- r.Run(t.Context(), runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 					<-start
-					cancel, err := v.TryDispatchAsync(func(context.Context) func() {
+					cancel, err := v.DispatchAsync(func(context.Context) func() {
 						started.Add(1)
 						<-release
 						return nil
@@ -153,7 +164,8 @@ func TestAsyncLateCompletion(t *testing.T) {
 				var stale atomic.Bool
 				err := r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true, Timeout: time.Second}, func(ctx context.Context, v *runtime.VM) error {
 					first = v
-					staleCancel = v.DispatchAsync(func(ctx context.Context) func() {
+					var err error
+					staleCancel, err = v.DispatchAsync(func(ctx context.Context) func() {
 						close(started)
 						<-ctx.Done()
 						<-release
@@ -162,6 +174,9 @@ func TestAsyncLateCompletion(t *testing.T) {
 						}
 						return func() { stale.Store(true) }
 					})
+					if err != nil {
+						return err
+					}
 					<-started
 					if name == "timeout" {
 						<-ctx.Done()
@@ -187,9 +202,11 @@ func TestAsyncLateCompletion(t *testing.T) {
 					close(release)
 					synctest.Wait()
 					p, resolve, _ := v.Goja().NewPromise()
-					v.DispatchAsync(func(context.Context) func() {
+					if _, err := v.DispatchAsync(func(context.Context) func() {
 						return func() { _ = resolve(42) }
-					})
+					}); err != nil {
+						return err
+					}
 					staleCancel()
 					expectRefusal(t, v, runtime.ErrPendingAsyncLimit)
 					_, err := v.Await(v.Goja().ToValue(p))
@@ -208,7 +225,9 @@ func TestAsyncPanicReleasesWorker(t *testing.T) {
 	for range 2 {
 		err := r.Run(t.Context(), runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 			p, _, _ := v.Goja().NewPromise()
-			v.DispatchAsync(func(context.Context) func() { panic("worker failure") })
+			if _, err := v.DispatchAsync(func(context.Context) func() { panic("worker failure") }); err != nil {
+				return err
+			}
 			_, err := v.Await(v.Goja().ToValue(p))
 			return err
 		})

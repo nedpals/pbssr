@@ -58,18 +58,28 @@ type Config struct {
 	// AllowOutboundFetch grants access to specific outbound destinations on each hop.
 	// The callback should treat the request as read-only. A nil policy denies outbound requests.
 	AllowOutboundFetch func(*http.Request) bool
-	// MaxFetchCount limits fetch() calls per run. Zero defaults to 32; negative is unlimited.
+	// MaxFetchCount limits fetch() calls per run. Zero defaults to 32. Set
+	// runtime.Unlimited (-1) to disable the limit; other negative values fail
+	// validation.
 	MaxFetchCount int
-	// MaxConcurrentFetches limits active fetch() calls per run. Zero defaults to 4; negative is unlimited.
+	// MaxConcurrentFetches limits active fetch() calls per run. Zero defaults to
+	// 4. Set runtime.Unlimited (-1) to disable the limit; other negative values
+	// fail validation.
 	MaxConcurrentFetches int
-	// MaxTotalFetchBytes limits combined Fetch request and response bodies per run.
-	// Zero defaults to 32 MiB; negative is unlimited.
+	// MaxTotalFetchBytes limits combined Fetch request and response bodies per
+	// run. Zero defaults to 32 MiB. Set runtime.Unlimited (-1) to disable the
+	// limit; other negative values fail validation.
 	MaxTotalFetchBytes int64
-	// MaxFetchResponseBytes limits each fetch() response body. Zero defaults to 8 MiB; negative is unlimited.
+	// MaxFetchResponseBytes limits each fetch() response body. Zero defaults to
+	// 8 MiB. Set runtime.Unlimited (-1) to disable the limit; other negative
+	// values fail validation.
 	MaxFetchResponseBytes int
-	// MaxRequestBodyBytes limits each Fetch request body. Zero defaults to 1 MiB; negative is unlimited.
+	// MaxRequestBodyBytes limits each Fetch request body. Zero defaults to
+	// 1 MiB. Set runtime.Unlimited (-1) to disable the limit; other negative
+	// values fail validation.
 	MaxRequestBodyBytes int64
-	// Observer receives structured fetch decision events outside internal locks.
+	// Observer receives structured fetch decision events outside internal locks
+	// with the active request/run context where available.
 	Observer runtime.DecisionObserver
 }
 
@@ -126,10 +136,41 @@ func ParseOrigin(origin string) (*url.URL, error) {
 // Module is a runtime.Module that installs Web Fetch APIs (fetch, Headers,
 // FormData, Request, Response, and location) onto a pbssr/runtime.VM.
 type Module struct {
-	cfg Config
+	cfg    Config
+	cfgErr error
 }
 
-// Normalized returns a copy with the default Fetch budgets applied.
+// ValidateConfig rejects negative Fetch budgets other than the documented
+// runtime.Unlimited sentinel. Zero selects the safe default and positive values
+// set explicit bounds. Every error wraps runtime.ErrInvalidConfig.
+func (cfg Config) ValidateConfig() error {
+	check := func(name string, value int64) error {
+		if value >= 0 || value == runtime.Unlimited {
+			return nil
+		}
+		return fmt.Errorf("%w: fetch %s must be zero, positive, or runtime.Unlimited (%d) (got %d)", runtime.ErrInvalidConfig, name, runtime.Unlimited, value)
+	}
+	if err := check("MaxFetchCount", int64(cfg.MaxFetchCount)); err != nil {
+		return err
+	}
+	if err := check("MaxConcurrentFetches", int64(cfg.MaxConcurrentFetches)); err != nil {
+		return err
+	}
+	if err := check("MaxTotalFetchBytes", cfg.MaxTotalFetchBytes); err != nil {
+		return err
+	}
+	if err := check("MaxFetchResponseBytes", int64(cfg.MaxFetchResponseBytes)); err != nil {
+		return err
+	}
+	if err := check("MaxRequestBodyBytes", cfg.MaxRequestBodyBytes); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Normalized returns a copy with the default Fetch budgets applied. Only zero
+// values receive defaults; sentinels and invalid negative bounds are preserved
+// so ValidateConfig can report them.
 func (cfg Config) Normalized() Config {
 	if cfg.MaxConcurrentFetches == 0 {
 		cfg.MaxConcurrentFetches = defaultMaxConcurrentFetches
@@ -151,7 +192,8 @@ func (cfg Config) Normalized() Config {
 
 // New creates a new fetch Module with the provided configuration.
 func New(cfg Config) *Module {
-	return &Module{cfg: cfg.Normalized()}
+	cfgErr := cfg.ValidateConfig()
+	return &Module{cfg: cfg.Normalized(), cfgErr: cfgErr}
 }
 
 // Enable installs the fetch module onto v with the provided configuration.
@@ -166,6 +208,9 @@ type vmState struct {
 
 // InitVM implements runtime.Module.
 func (m *Module) InitVM(v *runtime.VM) error {
+	if m.cfgErr != nil {
+		return m.cfgErr
+	}
 	if v == nil || v.Goja() == nil {
 		return errors.New("pbssr: fetch module requires a non-nil VM")
 	}
@@ -211,7 +256,7 @@ func (m *Module) InitVM(v *runtime.VM) error {
 			case errors.Is(err, ErrFetchConcurrency):
 				reason = "max_concurrent_fetches"
 			}
-			runtime.EmitDecision(m.cfg.Observer, runtime.DecisionEvent{
+			runtime.EmitDecision(v.Context(), m.cfg.Observer, runtime.DecisionEvent{
 				Event:   runtime.EventFetchDecision,
 				Outcome: "budget_exceeded",
 				Reason:  reason,

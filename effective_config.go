@@ -12,8 +12,12 @@ type EffectiveConfig struct {
 }
 
 // RuntimeSettings reports execution and pool settings. Limits retain the
-// sentinel values documented on runtime.Config. HTTP requests opt into reuse
-// through FetchOptions and are still subject to EvaluateRequestPrivacy.
+// sentinel values documented on runtime.Config (zero means the safe default;
+// positive values are explicit bounds; named sentinels such as NoTimeout,
+// Unlimited, and FailFast are preserved). Standalone Renderer AcquireTimeout
+// zero means immediate fail-fast, while Site defaults zero to 2s and records
+// explicit runtime.FailFast as -1. Warmup is the requested SiteConfig.Warmup
+// (0 for standalone Renderer) and only benefits pooled-VM opt-in workloads.
 type RuntimeSettings struct {
 	RenderTimeout        time.Duration
 	MaxConcurrent        int
@@ -27,6 +31,7 @@ type RuntimeSettings struct {
 	MaxTimerTicks        int
 	ExposeWindow         bool
 	DisableGlobalCleanup bool
+	Warmup               int
 }
 
 // HTTPLimits reports byte limits for HTTP rendering. Negative values disable
@@ -73,8 +78,8 @@ type FetchCapabilities struct {
 // construction. It omits bundle contents and identifiers, paths, URLs,
 // credentials, host callbacks, and request data. It does not load a bundle,
 // initialize a VM, run a policy, or inspect a render.
-func (r *Renderer) EffectiveConfig() EffectiveConfig {
-	rt, f := r.cfg.Runtime, r.cfg.Fetch
+func effectiveConfigFor(cfg rendererConfig) EffectiveConfig {
+	rt, f := cfg.Runtime, cfg.Fetch
 	return EffectiveConfig{
 		Runtime: RuntimeSettings{
 			RenderTimeout:        rt.RenderTimeout,
@@ -89,12 +94,13 @@ func (r *Renderer) EffectiveConfig() EffectiveConfig {
 			MaxTimerTicks:        rt.MaxTimerTicks,
 			ExposeWindow:         rt.ExposeWindow,
 			DisableGlobalCleanup: rt.DisableGlobalCleanup,
+			Warmup:               cfg.Warmup,
 		},
 		HTTP: HTTPLimits{
-			MaxRequestBodyBytes:    r.cfg.MaxRequestBodyBytes,
-			MaxRequestHeaderBytes:  r.cfg.MaxRequestHeaderBytes,
-			MaxResponseBodyBytes:   r.cfg.MaxResponseBodyBytes,
-			MaxResponseHeaderBytes: r.cfg.MaxResponseHeaderBytes,
+			MaxRequestBodyBytes:    cfg.MaxRequestBodyBytes,
+			MaxRequestHeaderBytes:  cfg.MaxRequestHeaderBytes,
+			MaxResponseBodyBytes:   cfg.MaxResponseBodyBytes,
+			MaxResponseHeaderBytes: cfg.MaxResponseHeaderBytes,
 		},
 		Fetch: FetchLimits{
 			MaxFetchCount:         f.MaxFetchCount,
@@ -111,4 +117,8 @@ func (r *Renderer) EffectiveConfig() EffectiveConfig {
 			CustomFetchTransport:      f.Transport != nil,
 		},
 	}
+}
+
+func (r *Renderer) EffectiveConfig() EffectiveConfig {
+	return effectiveConfigFor(r.cfg)
 }

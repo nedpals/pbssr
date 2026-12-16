@@ -141,13 +141,28 @@ func TestCheckRequiresValidation(t *testing.T) {
 	r := pbssr.New(pbssr.Config{})
 	defer r.Close()
 
-	// Supported + partial pass while keeping partial visible in CheckRequires.
-	res := r.Capabilities().CheckRequires([]string{"web.fetch", "web.streams.readable", "web.crypto", "web.intl", "web.fetch"})
+	// Supported requirements pass; partial capabilities require explicit .partial opt-in.
+	res := r.Capabilities().CheckRequires([]string{"web.fetch", "web.streams.readable", "web.crypto.partial", "web.intl.partial", "web.fetch"})
 	if !res.OK() || res.Err() != nil {
 		t.Fatalf("expected OK, got %+v", res)
 	}
 	if len(res.Satisfied) != 2 || len(res.Partial) != 2 {
 		t.Fatalf("unexpected counts (should deduplicate): satisfied=%+v partial=%+v", res.Satisfied, res.Partial)
+	}
+
+	// Plain requirement for partial-only capabilities fails cleanly and reports partial status.
+	strict := r.Capabilities().CheckRequires([]string{"web.crypto", "web.intl"})
+	if strict.OK() || strict.Err() == nil {
+		t.Fatalf("expected strict partial requirements to fail, got %+v", strict)
+	}
+	if len(strict.Partial) != 0 || len(strict.Unsupported) != 2 || strict.Unsupported[0].Status != pbssr.CapabilityPartial {
+		t.Fatalf("unexpected strict partial result: %+v", strict)
+	}
+	if !strings.Contains(strict.Err().Error(), "web.crypto.partial") {
+		t.Fatalf("strict partial error lacks migration hint: %v", strict.Err())
+	}
+	if got := r.Capabilities().CheckRequires([]string{"web.crypto.partial.partial"}); got.OK() {
+		t.Fatalf("double .partial suffix must be invalid: %+v", got)
 	}
 
 	// Unsupported, disabled, unknown, and invalid capability IDs all fail cleanly.
@@ -209,7 +224,7 @@ func TestSiteManifestCapabilitiesAndKindValidation(t *testing.T) {
 				"entry": "server/entry-server.cjs",
 				"global": "__PB_SSR__",
 				"template": "client/index.html",
-				"requires": ["web.fetch", "web.fetch.inprocess", "web.streams.readable", "web.crypto"]
+				"requires": ["web.fetch", "web.fetch.inprocess", "web.streams.readable", "web.crypto.partial"]
 			}`)},
 		}
 		site, err := pbssr.NewSite(pbssr.SiteConfig{

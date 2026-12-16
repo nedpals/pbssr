@@ -2,6 +2,7 @@ package pocketbase_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/nedpals/playground/pbssr/fetch"
@@ -148,6 +149,51 @@ func TestSiteCustomPageAndTermination(t *testing.T) {
 	}
 	if _, err := site.Fetch(httptest.NewRequest("GET", "/", nil), pbssr.FetchOptions{}); err != pbssr.ErrClosed {
 		t.Fatalf("renderer not closed: %v", err)
+	}
+}
+
+func TestSiteShutdownDelegatesAndIsConcurrentRepeated(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Cleanup()
+	var site *pbadapter.Site
+	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
+		PublicFS: fstest.MapFS{
+			"index.html":              {Data: []byte("<html>SHELL</html>")},
+			"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("<html>ok</html>", { headers: { "Content-Type": "text/html" } }); } };`)},
+		},
+		OnReady: func(current *pbadapter.Site) { site = current },
+	})
+	mux := buildTestMux(t, app)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 200 || site == nil {
+		t.Fatalf("GET / = %d, site=%v", w.Code, site)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := range 4 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if i%2 == 0 {
+				errs <- site.Close()
+			} else {
+				errs <- site.Shutdown(context.Background())
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Close/Shutdown: %v", err)
+		}
+	}
+	if _, err := site.Fetch(httptest.NewRequest("GET", "/", nil), pbssr.FetchOptions{}); err != pbssr.ErrClosed {
+		t.Fatalf("Fetch after Shutdown = %v, want ErrClosed", err)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nedpals/playground/pbssr"
 	"github.com/nedpals/playground/pbssr/internal/httpcontract"
@@ -83,12 +84,15 @@ type Site struct {
 	allowMethods []string
 }
 
-// Renderer returns the underlying SSR Renderer.
+// Renderer returns the underlying SSR Renderer. The reference is borrowed from
+// this Site; closing or shutting down the Site closes the returned Renderer.
 func (s *Site) Renderer() *pbssr.Renderer {
 	return s.core.Renderer()
 }
 
-// Cache returns the site's ResponseCache, or nil when caching is disabled or in dev mode.
+// Cache returns the site's ResponseCache, or nil when caching is disabled or in
+// dev mode. The reference is borrowed from this Site; closing or shutting down
+// the Site closes the returned cache.
 func (s *Site) Cache() *pbssr.ResponseCache {
 	return s.core.Cache()
 }
@@ -117,9 +121,17 @@ func (s *Site) Fetch(req *http.Request, opts pbssr.FetchOptions) (*http.Response
 	return s.core.Fetch(req, opts)
 }
 
-// Close cancels cached work before releasing renderer resources. It is idempotent.
+// Close stops new work, cancels cached background work, and starts draining
+// renderer resources. It is idempotent.
 func (s *Site) Close() error {
 	return s.core.Close()
+}
+
+// Shutdown stops new work and waits for cached work, dev generation renderers,
+// and the underlying Renderer to drain, respecting ctx's deadline. It closes
+// only Site-owned disk static roots and never a host-borrowed PublicFS.
+func (s *Site) Shutdown(ctx context.Context) error {
+	return s.core.Shutdown(ctx)
 }
 
 // RenderPage serves the current request using the site's page rendering policy.
@@ -156,7 +168,7 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	if err != nil {
 		if committed {
 			s.reportPageError(re, err)
-			runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 				Event:   pbssr.EventFallbackDecision,
 				Outcome: "skipped",
 				Reason:  "headers_committed",
@@ -181,7 +193,7 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	}
 	if err := pbssr.WritePageResponse(re.Response, re.Request, res); err != nil {
 		s.reportPageError(re, err)
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "headers_committed",
@@ -204,7 +216,7 @@ func (s *Site) fallbackDenied(re *core.RequestEvent) bool {
 		if re != nil && re.Request != nil {
 			reason = "subrequest"
 		}
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "denied",
 			Reason:  reason,
@@ -213,7 +225,7 @@ func (s *Site) fallbackDenied(re *core.RequestEvent) bool {
 		return true
 	}
 	if _, ok := s.core.SitePath(re.Request); !ok {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "denied",
 			Reason:  "private_path",
@@ -222,7 +234,7 @@ func (s *Site) fallbackDenied(re *core.RequestEvent) bool {
 		return true
 	}
 	if !s.methodAllowed(re.Request.Method) {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "method_not_allowed",
@@ -255,7 +267,7 @@ func (s *Site) methodAllowed(method string) bool {
 func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason string, upstreamStatus int) (bool, error) {
 	s.reportPageError(re, err)
 	if re.Written() {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "headers_committed",
@@ -268,7 +280,7 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason s
 	}
 	disp := httpcontract.Classify(err, re.Request)
 	if disp.Action == httpcontract.ActionIgnoreCanceled {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  disp.DenialReason,
@@ -278,7 +290,7 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason s
 	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "denied",
 			Reason:     apiErrorFallbackReason(apiErr),
@@ -288,7 +300,7 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason s
 		return true, apiErr
 	}
 	if disp.Action == httpcontract.ActionDeny {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "denied",
 			Reason:     disp.DenialReason,
@@ -298,7 +310,7 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason s
 		return false, nil
 	}
 	if s.fallback != nil {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+		runtime.EmitDecision(requestEventContext(re), s.observer, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "served",
 			Reason:     triggerReason,
@@ -473,7 +485,11 @@ func RegisterSite(app core.App, config SiteConfig) {
 		}
 
 		app.OnTerminate().BindFunc(func(event *core.TerminateEvent) error {
-			_ = site.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := site.Shutdown(ctx); err != nil && app != nil {
+				app.Logger().Warn("pbssr site shutdown", "error", err)
+			}
 			return event.Next()
 		})
 

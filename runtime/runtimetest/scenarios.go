@@ -116,7 +116,7 @@ func NewObserver() *Observer {
 }
 
 // Observe implements runtime.DecisionObserver.
-func (o *Observer) Observe(ev runtime.DecisionEvent) {
+func (o *Observer) Observe(_ context.Context, ev runtime.DecisionEvent) {
 	if len(ev.Reasons) > 0 {
 		ev.Reasons = slices.Clone(ev.Reasons)
 	}

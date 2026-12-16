@@ -290,8 +290,8 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 			return vm.Goja().Set("asyncEcho", func(call goja.FunctionCall) goja.Value {
 				msg := call.Argument(0).String()
 				delayMs := call.Argument(1).ToInteger()
-				promise, resolve, _ := vm.Goja().NewPromise()
-				vm.DispatchAsync(func(bgCtx context.Context) func() {
+				promise, resolve, reject := vm.Goja().NewPromise()
+				if _, err := vm.DispatchAsync(func(bgCtx context.Context) func() {
 					select {
 					case <-time.After(time.Duration(delayMs) * time.Millisecond):
 					case <-bgCtx.Done():
@@ -300,7 +300,9 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 					return func() {
 						_ = resolve(vm.Goja().ToValue("echo:" + msg))
 					}
-				})
+				}); err != nil {
+					_ = reject(vm.Goja().NewGoError(err))
+				}
 				return vm.Goja().ToValue(promise)
 			})
 		})
@@ -331,15 +333,17 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 		canceled := make(chan struct{}, 1)
 		mod := runtime.ModuleFunc(func(vm *runtime.VM) error {
 			return vm.Goja().Set("hangAsync", func(goja.FunctionCall) goja.Value {
-				promise, _, _ := vm.Goja().NewPromise()
-				vm.DispatchAsync(func(bgCtx context.Context) func() {
+				promise, _, reject := vm.Goja().NewPromise()
+				if _, err := vm.DispatchAsync(func(bgCtx context.Context) func() {
 					<-bgCtx.Done()
 					select {
 					case canceled <- struct{}{}:
 					default:
 					}
 					return nil
-				})
+				}); err != nil {
+					_ = reject(vm.Goja().NewGoError(err))
+				}
 				return vm.Goja().ToValue(promise)
 			})
 		})
@@ -367,10 +371,12 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 	t.Run("DispatchAsync panic forwarded to VM goroutine", func(t *testing.T) {
 		mod := runtime.ModuleFunc(func(vm *runtime.VM) error {
 			return vm.Goja().Set("panicAsync", func(goja.FunctionCall) goja.Value {
-				promise, _, _ := vm.Goja().NewPromise()
-				vm.DispatchAsync(func(context.Context) func() {
+				promise, _, reject := vm.Goja().NewPromise()
+				if _, err := vm.DispatchAsync(func(context.Context) func() {
 					panic("bg-boom")
-				})
+				}); err != nil {
+					_ = reject(vm.Goja().NewGoError(err))
+				}
 				return vm.Goja().ToValue(promise)
 			})
 		})

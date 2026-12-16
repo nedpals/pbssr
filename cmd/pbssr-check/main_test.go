@@ -553,7 +553,7 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 	})
 
 	t.Run("partial capability emits notice and succeeds", func(t *testing.T) {
-		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto","web.intl"]}`)
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto.partial","web.intl.partial"]}`)
 		var out, errOut bytes.Buffer
 		if err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out, errOutput: &errOut}); err != nil {
 			t.Fatalf("partial capability check failed: %v", err)
@@ -562,6 +562,18 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 			if !strings.Contains(errOut.String(), want) {
 				t.Errorf("errOutput=%q missing %q", errOut.String(), want)
 			}
+		}
+	})
+
+	t.Run("strict partial capability fails with migration hint", func(t *testing.T) {
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto"]}`)
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
+			t.Fatalf("got %v, want manifest: ErrUnsupportedCapability for strict partial requirement", err)
+		}
+		if !strings.Contains(err.Error(), "web.crypto.partial") {
+			t.Fatalf("err=%q missing explicit .partial migration hint", err.Error())
 		}
 	})
 

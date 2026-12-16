@@ -524,7 +524,7 @@ func TestGreetingExtension(t *testing.T) {
 }
 ```
 
-Async extensions must use `VM.TryDispatchAsync` and never touch the `*goja.Runtime`, `*runtime.VM`, or `goja.Value` from a worker goroutine. Follow the single-owner threading rules, register `OnDispose` as soon as a resource is acquired, and test cancellation with barriers rather than sleeps. The standalone [extension examples](../examples/extensions/README.md) include synchronous, asynchronous, and named native import modules with `runtimetest` tests. The [extension guide](extensions.md) documents module composition, lifecycle hooks, async admission, native privileges, and `pbssr/nodejs` `NativeModules` testing.
+Async extensions must use `VM.DispatchAsync` and never touch the `*goja.Runtime`, `*runtime.VM`, or `goja.Value` from a worker goroutine. Follow the single-owner threading rules, register `OnDispose` as soon as a resource is acquired, and test cancellation with barriers rather than sleeps. The standalone [extension examples](../examples/extensions/README.md) include synchronous, asynchronous, and named native import modules with `runtimetest` tests. The [extension guide](extensions.md) documents module composition, lifecycle hooks, async admission, native privileges, and `pbssr/nodejs` `NativeModules` testing.
 
 ## Frontend developers
 

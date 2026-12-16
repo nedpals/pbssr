@@ -27,7 +27,7 @@
 // bodies by wrapping them inside an explicit ES2020 `async function()` entry
 // (`__PB_SSR__.__eval__`) and settling the returned Promise through the real
 // runtime.VM.Await loop (microtasks, execution-scoped timers, and
-// TryDispatchAsync workers). They do not simulate or claim ECMAScript top-level
+// DispatchAsync workers). They do not simulate or claim ECMAScript top-level
 // `await` support in Goja.
 package runtimetest
 

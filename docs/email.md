@@ -26,7 +26,13 @@ fallback wording, headers, attachments, MIME encoding, retries, queueing, and
 SMTP/provider delivery stay in the application or its chosen mail library.
 Define typed descriptors with `email.Template[P]` and validate required names
 at startup with `ValidateTemplates`; Go-side prop typing does not validate
-arbitrary TypeScript runtime prop schemas inside the bundle.
+arbitrary TypeScript runtime prop schemas inside the bundle. `email.Config`
+uses the same limit validation as `runtime.Config` (`ValidateConfig` rejects
+invalid or negative bounds unless they are documented sentinels), and `email.Renderer`
+deliberately exposes no `Warmup` because every email render uses a fresh VM;
+`Validate`/`ValidateTemplates` compile and cache the program once per revision
+and dispose the validation VM. `Close()`/`Shutdown(ctx)` drain active fresh
+renders and idle disposal, with `Shutdown` respecting its context deadline.
 
 Startup and per-send boundaries should stay explicit:
 

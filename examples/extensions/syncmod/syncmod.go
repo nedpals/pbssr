@@ -48,6 +48,17 @@ func New(opts Options) runtime.Module {
 	return &module{opts: opts}
 }
 
+// Capabilities implements the optional runtime.CapabilityProvider interface so
+// hosts can inspect this extension's installed narrow capability subset without
+// creating a VM or executing JavaScript.
+func (m *module) Capabilities() []runtime.Capability {
+	return []runtime.Capability{{
+		ID:     "example.sync_ext",
+		Status: runtime.CapabilityPartial,
+		Notes:  "syncmod example globalThis.syncExt tag/scratch helpers with VM-local lifecycle state; not a general API",
+	}}
+}
+
 func (m *module) record(event string) {
 	if m.opts.OnEvent != nil {
 		m.opts.OnEvent(event)

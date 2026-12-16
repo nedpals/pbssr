@@ -1,6 +1,6 @@
 // Package asynccontext provides an optional, minimal AsyncLocalStorage
 // implementation for pbssr/runtime wired into Goja's AsyncContextTracker and
-// pbssr/runtime's timers, MessageChannel, and TryDispatchAsync boundaries.
+// pbssr/runtime's timers, MessageChannel, and DispatchAsync boundaries.
 //
 // Supported JavaScript API surface:
 //   - new AsyncLocalStorage()
@@ -97,6 +97,21 @@ func (s *vmState) with(key storageID, val goja.Value) frame {
 // exposing a global constructor, use nodejs.New(nodejs.Options{EnableAsyncLocalStorage: true})
 // or call Attach directly from a custom runtime.Module.
 type Module struct{}
+
+// Capabilities declares the narrow AsyncLocalStorage subset installed by this
+// package. It intentionally does not claim full Node.js async_hooks support.
+func Capabilities() []runtime.Capability {
+	return []runtime.Capability{{
+		ID:     "node.async_local_storage.run",
+		Status: runtime.CapabilityPartial,
+		Notes:  "minimal AsyncLocalStorage run/getStore wired into Goja promises, timers, MessageChannel, and DispatchAsync; not full node:async_hooks",
+	}}
+}
+
+// Capabilities implements the optional runtime.CapabilityProvider interface.
+func (m *Module) Capabilities() []runtime.Capability {
+	return Capabilities()
+}
 
 // New returns a runtime.Module that installs globalThis.AsyncLocalStorage and
 // registers its AsyncContextProvider on each VM.

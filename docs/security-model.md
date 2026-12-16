@@ -108,12 +108,13 @@ Setting the pool size only controls how many VMs the pool can hold.
 
 | Other call or option | VM choice | Shared response cache |
 | --- | --- | --- |
-| Email | Render and Templates use fresh VMs. Direct calls through the exposed runtime have separate reuse semantics; use them only with an audited, public, stateless workload if pooling. Warmup does not accelerate fresh email calls. | None |
+| Email | Render and Templates use fresh VMs. Direct calls through the exposed runtime have separate reuse semantics; use them only with an audited, public, stateless workload if pooling. `email.Renderer` has no `Warmup`; `Validate`/`ValidateTemplates` compile/cache the program without retaining idle VMs. | None |
 | Direct runtime `Call` or `Run` | Fresh. Audited workloads may set `AllowPooledVM: true` in `CallOptions` or `RunOptions`; zero value is fresh. | No HTTP policy or response cache |
 
 Callers migrating from implicit reuse can opt in through the runtime options.
-Warmup prepares VMs for opted-in calls. Continue measuring fresh and pooled
-workloads under [#140](https://github.com/nedpals/playground/issues/140).
+Warmup prepares reusable VMs for opted-in calls only; fresh workloads,
+including all email renders, never consume warmed VMs. Continue measuring fresh
+and pooled workloads under [#140](https://github.com/nedpals/playground/issues/140).
 
 Before opting in to pooling, check whether the bundle, dependencies, or
 extensions retain inputs, URLs, API responses, or secrets. Repeat the review
@@ -261,11 +262,17 @@ request data. The [disclosure test](../effective_config_test.go) serializes
 snapshots with synthetic private inputs before and after exercising SSR.
 
 [Runtime capability probes](../DOCS.md#runtime-capability-probes) derive a
-redacted, immutable `CapabilityReport` from `EffectiveConfig`, distinguishing
-`supported`, `partial` and `unsupported` capabilities without claiming partial
+redacted, immutable `CapabilityReport` from `EffectiveConfig` plus optional
+extension `runtime.CapabilityProvider` declarations, distinguishing `supported`,
+`partial` and `unsupported` capabilities without claiming partial
 implementations are full Web or Node.js compliance or auto-inferring bundle
-dependencies. `NewSite`, `Site.Validate` and `pbssr-check` reject missing or
-unsupported explicit manifest `requires` entries (see [capability tests](../capabilities_test.go)).
+dependencies. Installed modules (`pbssr/asynccontext`, `pbssr/nodejs`) declare
+only their narrow API subsets; capability metadata is never authorization for
+Fetch or host operations, and invalid/conflicting declarations fail validation.
+`NewSite`, `Site.Validate` and `pbssr-check` reject missing or unsupported
+explicit manifest `requires` entries; plain IDs require `supported` status while
+`<id>.partial` explicitly accepts partial support without changing the v2
+manifest layout (see [capability tests](../capabilities_test.go)).
 `pbssr` and `pbssrEmail` Vite builds emit private external `.map` files in
 `server/` by default (never inside `clientDir`, with `sourcemap: false` opt-out);
 Goja maps TS/JSX stack frames in `JSError.Stack` and `pbssr-check` errors while
@@ -274,7 +281,7 @@ production HTTP responses stay generic with no stacks or source excerpts, and
 private `.map` files remain HTTP 404 (see [bundle tests](../runtime/bundle_test.go)
 and [diagnostics tests](../diagnostics_test.go)).
 
-The [structured decision observer](../DOCS.md#structured-decision-observer) and
+The context-aware [structured decision observer](../DOCS.md#structured-decision-observer) and
 `NewSlogObserver` adapter emit bounded `DecisionEvent` records across all five
 decision domains (`isolation_decision`, `cache_decision`, `fetch_decision`,
 `fallback_decision`, and `lifecycle`) outside internal mutexes. Default events

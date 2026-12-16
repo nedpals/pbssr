@@ -36,8 +36,10 @@ var (
 	ErrBundleNotFound = runtime.ErrBundleNotFound
 	// ErrBusy indicates that all configured email render slots are in use.
 	ErrBusy = runtime.ErrBusy
-	// ErrClosed is returned when Render, Templates, Validate, ValidateTemplates, or Warmup is called on a closed Renderer.
+	// ErrClosed is returned when Render, Templates, Validate, or ValidateTemplates is called on a closed Renderer.
 	ErrClosed = runtime.ErrClosed
+	// ErrInvalidConfig wraps email/runtime configuration validation failures.
+	ErrInvalidConfig = runtime.ErrInvalidConfig
 )
 
 // TemplateNotFoundError reports one or more empty or unregistered email template names.
@@ -155,7 +157,17 @@ type Config struct {
 	// Runtime.Bundle overrides email source fields and keeps its own reload policy.
 	// GlobalName here wins over Runtime.GlobalName.
 	// Email-tuned defaults when zero: MaxConcurrent=2, PoolSize=2, MaxIdleTime=1m, MaxRendersPerVM=200, RenderTimeout=3s.
+	// Runtime follows runtime.Config limit semantics: zero selects defaults,
+	// positive values are explicit bounds, and negative values require the
+	// documented sentinels (runtime.NoTimeout/Unlimited) or fail validation.
 	Runtime runtime.Config
+}
+
+// ValidateConfig checks the embedded runtime configuration. It does not load
+// the bundle or create VMs. Errors wrap runtime.ErrInvalidConfig (aliased as
+// ErrInvalidConfig).
+func (cfg Config) ValidateConfig() error {
+	return cfg.Runtime.ValidateConfig()
 }
 
 // Renderer renders email templates in fresh Goja VMs without HTTP or fetch bindings by default.
@@ -243,8 +255,15 @@ func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
 	return runtime.CallWithOptions[[]TemplateInfo](r.rt, ctx, runtime.CallOptions{}, "list")
 }
 
+// ValidateConfig reports configuration validation errors captured by the
+// underlying runtime.
+func (r *Renderer) ValidateConfig() error {
+	return r.rt.ValidateConfig()
+}
+
 // Validate checks both email exports in one fresh VM without listing
-// templates, rendering a message or warming the pool.
+// templates, rendering a message, or retaining idle VMs. The compiled program
+// is cached per build revision so fresh Render calls amortize compilation.
 func (r *Renderer) Validate(ctx context.Context) error {
 	return r.rt.Validate(ctx)
 }
@@ -300,15 +319,19 @@ func (r *Renderer) ValidateTemplates(ctx context.Context, required ...string) er
 	return nil
 }
 
-// Warmup pre-initializes up to min(n, poolSize) VMs in the underlying runtime.
-// Render and Templates use fresh VMs and do not consume these pooled VMs.
-func (r *Renderer) Warmup(ctx context.Context, n int) error {
-	return r.rt.Warmup(ctx, n)
-}
-
-// Close closes the underlying runtime and drains idle VMs.
+// Close closes the underlying runtime and starts draining idle VMs without
+// waiting for active work. Close is idempotent and safe under concurrent uses.
 func (r *Renderer) Close() error {
 	return r.rt.Close()
+}
+
+// Shutdown calls Close and waits for active renders, validations, idle
+// disposal, and DispatchAsync workers to finish, respecting ctx's deadline.
+// On expiry it requests cancellation of active operations and returns ctx.Err();
+// call Shutdown again with a fresh context to wait for completion. Shutdown is
+// idempotent and safe under concurrent/repeated calls.
+func (r *Renderer) Shutdown(ctx context.Context) error {
+	return r.rt.Shutdown(ctx)
 }
 
 // Stats returns a snapshot of the underlying runtime's counters and pool state.
@@ -316,8 +339,11 @@ func (r *Renderer) Stats() runtime.Stats {
 	return r.rt.Stats()
 }
 
-// Runtime returns the underlying pbssr/runtime.Runtime. Direct runtime calls use
-// runtime reuse semantics and do not inherit the fresh email render guarantee.
+// Runtime returns the underlying pbssr/runtime.Runtime. The reference is
+// borrowed from this Renderer: ownership is not transferred, and closing or
+// shutting down the Renderer closes the returned Runtime. Direct runtime calls
+// use runtime reuse semantics and do not inherit the fresh email render
+// guarantee.
 func (r *Renderer) Runtime() *runtime.Runtime {
 	return r.rt
 }
