@@ -3,8 +3,10 @@
 //
 // # Ownership & Concurrency
 //
-// A [Renderer], [Site], or [ResponseCache] owns its underlying [runtime.Runtime],
-// VM pool, and any site-owned disk root. Callers must call Close or Shutdown
+// A [Renderer] owns its [runtime.Runtime] and VM pool. A [Site] owns the renderer
+// and optional cache it creates, plus any site-owned disk root. A standalone
+// [ResponseCache] borrows its Renderer and owns its cache state and background
+// work; close both according to their separate lifetimes. Call Close or Shutdown
 // when finished. Methods on Renderer, Site, and ResponseCache are safe for
 // concurrent use from multiple goroutines. Borrowed accessors such as
 // Renderer.Runtime, Site.Renderer, Site.Cache, and Site.StaticFS do not transfer
@@ -14,8 +16,9 @@
 //
 // Zero-value [Config], [SiteConfig], [CacheConfig], [HandlerOptions], and
 // [FetchOptions] select documented production defaults: fresh single-use VMs per
-// request ([IsolationFresh]), bounded memory/concurrency/body limits, disabled
-// fetch unless explicitly enabled, and private response headers by default.
+// request ([IsolationFresh]), bounded concurrency and request/response I/O,
+// disabled fetch unless explicitly enabled, and private response headers by
+// default. These limits do not impose a Go heap quota.
 // Negative numeric limits are rejected by ValidateConfig/Validate/NewSite unless
 // they match a documented sentinel such as [NoTimeout] or [Unlimited].
 //

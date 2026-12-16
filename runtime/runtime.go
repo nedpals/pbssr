@@ -138,13 +138,13 @@ type Config struct {
 
 // Stats reports runtime counters and pool state for a Runtime.
 type Stats struct {
-	ActiveRenders int64
-	IdleVMs       int
-	TotalRenders  int64
-	VMCreations   int64
-	VMRecycles    int64
-	VMEvictions   int64
-	BundleReloads int64
+	ActiveRenders int64 // Run/Call invocations admitted and not yet returned (including load/acquisition).
+	IdleVMs       int   // Reusable VMs currently available in the pool.
+	TotalRenders  int64 // Run/Call executions admitted by the runtime.
+	VMCreations   int64 // VMs initialized since this Runtime was created.
+	VMRecycles    int64 // Pooled VMs retired after their configured render count.
+	VMEvictions   int64 // Idle VMs retired by idle-time eviction.
+	BundleReloads int64 // Bundle revisions published, including the initial publication.
 }
 
 // RunOptions configures a single Runtime.Run invocation.
@@ -152,7 +152,9 @@ type RunOptions struct {
 	// AllowPooledVM permits reuse for a workload audited for shared JS state.
 	// The zero value uses a fresh VM.
 	AllowPooledVM bool
-	Timeout       time.Duration
+	// Timeout overrides Config.RenderTimeout for this run. A positive value sets
+	// the deadline; NoTimeout disables it; zero uses the runtime default.
+	Timeout time.Duration
 }
 
 // CallOptions configures a single Call, Invoke, or CallBytes invocation.
@@ -160,7 +162,9 @@ type CallOptions struct {
 	// AllowPooledVM permits reuse for a workload audited for shared JS state.
 	// The zero value uses a fresh VM.
 	AllowPooledVM bool
-	Timeout       time.Duration
+	// Timeout overrides Config.RenderTimeout for this call. A positive value sets
+	// the deadline; NoTimeout disables it; zero uses the runtime default.
+	Timeout time.Duration
 }
 
 type bundleState struct {

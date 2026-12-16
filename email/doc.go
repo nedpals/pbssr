@@ -1,5 +1,5 @@
 // Package email renders React Email and JavaScript email templates in-process
-// with [pbssr/runtime] and returns transport-independent [Message] values
+// with [runtime.Runtime] and returns transport-independent [Message] values
 // (HTML, Text, and optional Subject).
 //
 // # Ownership & Concurrency
@@ -23,7 +23,7 @@
 //
 // [New] defers bundle loading and manifest/capability validation errors until
 // Validate, ValidateTemplates, Templates, or Render. Missing or empty template
-// names return [*TemplateNotFoundError] wrapping [ErrTemplateNotFound]; empty
+// names return [TemplateNotFoundError] wrapping [ErrTemplateNotFound]; empty
 // rendered HTML returns [ErrInvalidResult]; runtime errors wrap
 // [ErrBundleNotFound], [ErrInvalidConfig], [ErrBusy], [ErrClosed], or
 // [ErrUnsupportedCapability]. Delivery, recipients, and subject fallback wording

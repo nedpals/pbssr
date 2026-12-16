@@ -36,19 +36,18 @@ directly against real Goja VMs without an HTTP listener or SSR site.
 
 ```sh
 # Run the independent real-VM test suite (zero HTTP listeners, zero Node required):
-go test -race -v ./...
+go test -C examples/extensions -race -v ./...
 
 # Run the standalone CLI demo:
-go run .
+go run -C examples/extensions .
 ```
 
 To typecheck the TypeScript files or rebuild `js/entry.cjs` from `js/entry.ts`:
 
 ```sh
-# From pbssr/:
 pnpm exec tsc -p examples/extensions/js/tsconfig.json --noEmit
 node examples/extensions/js/bundle-bridge.mjs
 ```
 
-See [docs/extensions.md](../../docs/extensions.md) for the full extension
+See [runtime extension guide](../../guides/runtime/extensions.md) for the full extension
 authoring contract.

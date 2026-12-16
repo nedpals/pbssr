@@ -206,7 +206,7 @@ tracks the original bundle failure.
 
 ### Standalone TanStack Router example
 
-[`examples/tanstack-router`](examples/tanstack-router/README.md) has its own
+[`examples/tanstack-router`](../../examples/tanstack-router/README.md) has its own
 lockfile and Go module. Its CI job builds PBSSR and the example without installing
 Place App. It checks full-document SSR in Goja, redirect and 404 responses, route
 headers, metadata-only output, and private asset isolation. Chromium exercises
@@ -214,7 +214,7 @@ hydration, client navigation, storage timing, and cached-shell
 mounting with API requests blocked.
 
 The example uses `@tanstack/react-router-ssr-query` for Query transport, provider
-wrapping, and server query-cache cleanup directly via vanilla TanStack APIs. Both paths use `RouterClient` to restore route matches. See [TANSTACK.md](TANSTACK.md) for
+wrapping, and server query-cache cleanup directly via vanilla TanStack APIs. Both paths use `RouterClient` to restore route matches. See the [TanStack Router guide](../../guides/frontend/tanstack-router.md) for
 the integration sequence and application-owned policies.
 
 ### Official Query integration verification

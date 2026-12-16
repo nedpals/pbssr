@@ -1,5 +1,5 @@
 // Package fetch implements a bolt-on Web Fetch API module (fetch, Headers,
-// FormData, Request, Response, and location) for [pbssr/runtime].
+// FormData, Request, Response, and location) for [runtime.Runtime].
 //
 // # Ownership & Concurrency
 //
@@ -23,6 +23,6 @@
 // blocked private/loopback outbound IP, or exceeded limit rejects the JS
 // Promise with a descriptive error and emits a structured [runtime.DecisionEvent]
 // when an Observer is configured. Go-level validation and limit errors wrap
-// [ErrInvalidConfig], [ErrFetchLimitExceeded], [ErrFetchConcurrency],
+// [runtime.ErrInvalidConfig], [ErrFetchLimitExceeded], [ErrFetchConcurrency],
 // [ErrRequestBodyTooLarge], or [ErrResponseBodyTooLarge].
 package fetch

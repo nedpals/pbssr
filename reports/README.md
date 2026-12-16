@@ -1,0 +1,43 @@
+# Maintainer reports
+
+These reports record repository design, verification results, performance
+measurements, and maintenance procedures. They are for maintainers and
+contributors changing PBSSR itself. Application developers and extension authors
+should start with the [consumer guides](../guides/).
+
+Reports describe the state and evidence at the date or revision named in each
+file. Read status labels carefully: **current** describes implementation
+behavior at the stated revision; **proposed** is a design that has not been
+approved or implemented; **superseded** records a decision replaced later;
+**unverified** means no local verification is recorded for that claim or
+revision. A merged pull request's reported checks are historical PR evidence,
+not checks rerun against this checkout.
+
+## Architecture and research
+
+- [Architecture](architecture/architecture.md) records runtime ownership,
+  lifecycle, publication, and extension design.
+- [Framework contracts](architecture/framework-contracts.md) records
+  cross-package contracts and maintainer reasoning.
+
+## Verification and performance
+
+- [Compatibility evidence](verification/compatibility.md) records fixture
+  versions, status classifications, and current repository evidence.
+- [Security model and evidence](verification/security-model.md) separates
+  implemented controls from proposal history.
+- [Security traceability](verification/security-traceability.md) maps security
+  invariants to test evidence and remaining blockers.
+- [Runtime performance baseline](performance/runtime-baseline.md) and
+  [1,000-item profile](performance/profiling-1000-items.md) preserve separate
+  workloads, dates, and measurement methods.
+
+## Maintenance
+
+- [Documentation migration map](maintenance/documentation-map.md) accounts for
+  the old files and sections.
+- [History reconciliation](maintenance/history-reconciliation.md) records
+  issue and PR decisions, implementation status, and evidence provenance.
+- [Release verification](maintenance/release-verification.md) retains dated
+  release checks and open gates.
+- [Testing and checks](maintenance/testing.md) documents maintainer procedures.

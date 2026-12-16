@@ -3,7 +3,7 @@
 From this directory:
 
 ```sh
-go run . -dev
+go run -C examples/vanilla . -dev
 ```
 
 Open <http://localhost:8080>. Edit `web/server/ssr/entry-server.js`, `web/client/index.html`, or
@@ -20,7 +20,7 @@ persistence; use your application's authorization and CSRF policy for real actio
 Build an executable with embedded server code, HTML, and CSS:
 
 ```sh
-go build -o /tmp/pbssr-vanilla .
+go build -C examples/vanilla -o /tmp/pbssr-vanilla .
 /tmp/pbssr-vanilla
 ```
 

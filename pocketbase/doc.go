@@ -1,4 +1,4 @@
-// Package pocketbase integrates [pbssr] and [pbssr/email] with PocketBase's
+// Package pocketbase integrates [pbssr.Site] and [email.Renderer] with PocketBase's
 // router, mailer, record hooks, and Goja JSVM runtime.
 //
 // # Ownership & Concurrency

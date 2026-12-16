@@ -16,9 +16,10 @@
 // # Zero-Value Behavior
 //
 // Zero-value [Config] selects documented bounded defaults (pool size, concurrency,
-// render timeout, timer/async limits, and global cleanup enabled). Zero-value
-// [RunOptions] and [CallOptions] execute in a fresh single-use VM ([AllowPooledVM: false])
-// with the runtime's default RenderTimeout; pooled reuse requires explicit opt-in.
+// render timeout, timer/async limits, and global cleanup enabled). [RunOptions]
+// and [CallOptions] use a fresh single-use VM by default. Set their
+// [RunOptions.AllowPooledVM] or [CallOptions.AllowPooledVM] field to opt into
+// reuse. A positive Timeout overrides the default; [NoTimeout] disables it.
 // Negative numeric bounds fail ValidateConfig unless set to [NoTimeout] or [Unlimited].
 //
 // # Failure Semantics
@@ -27,7 +28,8 @@
 // missing bundles, or failed entry checks are reported on Validate, Warmup,
 // CheckedRevision, Run, Call, or Invoke without replacing an already-published
 // active revision. Panics in JS initialization, execution, or hooks are
-// converted to errors, and errors preserve sentinel identity for
-// [ErrInvalidConfig], [ErrBundleNotFound], [ErrBundleTooLarge], [ErrBusy],
-// [ErrClosed], [ErrTimerTickLimit], [ErrNoActiveRun], and [*JSError].
+// converted to errors. Errors preserve sentinel identity for [ErrInvalidConfig],
+// [ErrBundleNotFound], [ErrBundleTooLarge], [ErrBusy], [ErrClosed],
+// [ErrTimerTickLimit], and [ErrNoActiveRun]. JavaScript exceptions are returned
+// as [JSError] values.
 package runtime

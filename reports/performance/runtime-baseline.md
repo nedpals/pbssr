@@ -272,12 +272,12 @@ Each row is the median of three runs; the time range and per-run iteration count
 | `BenchmarkItems1000RequestScopedFresh` | 1,000-item React app, fresh VM | 307,513,646 (291,992,729–318,567,666; 2) | 99,814,200 | 2,149,159 |
 | `BenchmarkItems1000RequestScopedPooled` | 1,000-item React app, pooled VM | 304,683,834 (297,791,938–313,153,333; 2) | 98,328,764 | 2,131,082 |
 
-The minimal fixture shows the intended warm-VM benefit: pooled execution removes compile/init/eval cost and drops allocations from ~890 KB to ~114 KB per render (roughly 6.8× faster and 7.8× fewer bytes in this sample). App construction and bootstrap serialization still run on every request in both modes. Cache hits bypass VM acquisition and app construction entirely (~11 µs, ~6.9 KB, 40 allocs); a pooled cache miss adds cache bookkeeping (~10 µs / ~3 KB over an uncached pooled render in these samples). At the 1,000-item page size, React rendering and hydration payload work dominate: both modes allocate ~98–100 MB per page, fresh is ~1.5 MB / ~18k allocs higher, and wall time is within shared-host noise (pooled median ~1% lower here). Do not promise a fixed speedup or extrapolate these noisy samples; the large-page delta is bounded by VM init/eval (~2 ms) against a ~300 ms render. The earlier [1000-item profile](docs/profiling-1000-items.md) remains the reference for stage timings and CPU/allocation hotspots.
+The minimal fixture shows the intended warm-VM benefit: pooled execution removes compile/init/eval cost and drops allocations from ~890 KB to ~114 KB per render (roughly 6.8× faster and 7.8× fewer bytes in this sample). App construction and bootstrap serialization still run on every request in both modes. Cache hits bypass VM acquisition and app construction entirely (~11 µs, ~6.9 KB, 40 allocs); a pooled cache miss adds cache bookkeeping (~10 µs / ~3 KB over an uncached pooled render in these samples). At the 1,000-item page size, React rendering and hydration payload work dominate: both modes allocate ~98–100 MB per page, fresh is ~1.5 MB / ~18k allocs higher, and wall time is within shared-host noise (pooled median ~1% lower here). Do not promise a fixed speedup or extrapolate these noisy samples; the large-page delta is bounded by VM init/eval (~2 ms) against a ~300 ms render. The earlier [1000-item profile](profiling-1000-items.md) remains the reference for stage timings and CPU/allocation hotspots.
 
 ## 1000-item page profile
 
 A separate repeatable workload and profiling workflow for a React 19 1000-item
-SSR page is documented in [docs/profiling-1000-items.md](docs/profiling-1000-items.md).
+SSR page is documented in [docs/profiling-1000-items.md](profiling-1000-items.md).
 It records phase timings via `Server-Timing`, per-stage and full-page benchmark
 allocations, cached-hit/miss comparisons and cached public `Site` hosting
 (including invalidation, coalescing, stale-while-revalidate, privacy bypass,

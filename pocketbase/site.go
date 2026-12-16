@@ -38,7 +38,7 @@ type SiteConfig struct {
 	// OnReady is called with the initialized *Site inside OnServe after routes and hooks are prepared.
 	OnReady func(*Site)
 	// Renderer overrides bounded site defaults (including the default 2s AcquireTimeout;
-	// set a negative AcquireTimeout to fail immediately when all slots are busy).
+	// set runtime.FailFast (-1) to fail immediately when all slots are busy; other negative values fail validation).
 	// Source defaults to the SSR manifest entry (server/ssr/pbssr-manifest.json).
 	// Logger defaults to forwarding error/warn to app.Logger().
 	Renderer pbssr.Config

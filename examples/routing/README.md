@@ -3,7 +3,7 @@
 Two-page Vite + React 19 app with shared route definitions, per-route server
 loaders, document titles, a 404 status, and client navigation. The Go server
 exposes `/api/todos` and `/api/todos/{id}` and hosts the built app with
-`pbssr.NewSite`. See [docs/routing.md](../../docs/routing.md) for the recipe.
+`pbssr.NewSite`. See [routing guide](../../guides/frontend/routing.md) for the recipe.
 
 ## Routes
 
@@ -17,16 +17,16 @@ exposes `/api/todos` and `/api/todos/{id}` and hosts the built app with
 ## Install and build
 
 ```sh
-make install
-make build
+make -C examples/routing install
+make -C examples/routing build
 ```
 
-`make build` typechecks the frontend, builds `web/dist`, and builds `./routing`.
+`make -C examples/routing build` typechecks the frontend, builds `web/dist`, and builds `./examples/routing/routing`.
 
 ## Check SSR in Goja
 
 ```sh
-make check
+make -C examples/routing check
 ```
 
 This runs `pbssr-check` against `fixtures.json` for `/`, `/todos/2`, and
@@ -35,13 +35,13 @@ This runs `pbssr-check` against `fixtures.json` for `/`, `/todos/2`, and
 ## Run the Go integration test
 
 ```sh
-make test
+make -C examples/routing test
 ```
 
 ## Run the browser checks
 
 ```sh
-make e2e
+make -C examples/routing e2e
 ```
 
 The Playwright checks cover SSR content, titles, and 404 responses with
@@ -51,5 +51,5 @@ console errors with JavaScript enabled.
 Start the production server on `http://127.0.0.1:8080`:
 
 ```sh
-./routing
+./examples/routing/routing
 ```

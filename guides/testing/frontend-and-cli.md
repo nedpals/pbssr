@@ -1,0 +1,124 @@
+# Test frontend code and built bundles
+
+Use Vitest for fast JavaScript unit tests in Node or `jsdom`, `pbssr-check` to smoke-test compiled bundles inside real Goja, and a browser runner such as Playwright to verify hydration, CSS, forms, and client navigation.
+
+## Vitest unit tests
+
+Vitest runs JavaScript helpers in Node. Add `// @vitest-environment jsdom` for `pbssr/client` mounting and `pbssr/react` hydration tests; keep `pbssr/server` and `pbssr/email` tests in Node unless they touch DOM APIs. From the repository root, `pnpm test` runs the repository's own Vitest suite covering document assembly, escaping, React hydration, email rendering, and Vite builds.
+
+Example consumer test for the server document and client mount seam:
+
+```ts
+// src/document.test.ts
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import { renderDocument } from 'pbssr/server';
+import { mountDocument } from 'pbssr/client';
+
+afterEach(() => {
+  document.head.innerHTML = '';
+  document.body.innerHTML = '';
+});
+
+describe('document helpers', () => {
+  it('assembles SSR markup and hydrates the root', async () => {
+    const response = renderDocument(
+      '<!doctype html><html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>',
+      {
+        html: '<p>Ready</p>',
+        headHtml: '<title>Ready</title>',
+        bootstrap: { ready: true },
+      },
+    );
+    const html = await response.text();
+    expect(html).toContain('<title>Ready</title>');
+    expect(html).toContain('id="__PB_SSR_DATA__"');
+
+    document.body.innerHTML =
+      '<div id="root"><p>Ready</p></div><script id="__PB_SSR_DATA__" type="application/json">{"ready":true}</script>';
+    const mode = await mountDocument({
+      parse: (raw) => JSON.parse(raw) as { ready: boolean },
+      hydrate: (root, state) => {
+        expect(root.textContent).toBe('Ready');
+        expect(state.ready).toBe(true);
+        return 'hydrated' as const;
+      },
+      render: () => 'client' as const,
+    });
+    expect(mode).toBe('hydrated');
+  });
+});
+```
+
+Vitest executes in Node/jsdom rather than Goja. Pair it with `pbssr-check` or Go tests to verify Goja compatibility of the compiled bundle.
+
+## Bundle smoke tests with `pbssr-check`
+
+`pbssr-check` is a Go CLI that loads a built `dist/` tree into real Goja and fails on manifest, syntax, capability, status, or render errors. Run it after `vite build` in CI or before packaging a Go binary or container image.
+
+From the repository root:
+
+```sh
+# Render an SSR route using the manifest and an in-process JSON fixture:
+go run ./cmd/pbssr-check -dir /path/to/myapp/web/dist \
+  -url https://example.com/ -fixture /path/to/myapp/fixtures.json
+
+# Validate manifest, template, bundle init, and callable entry without rendering a URL:
+go run ./cmd/pbssr-check -dir /path/to/myapp/web/dist -compile-only
+
+# Validate a compiled email or library bundle (neither accepts -url):
+go run ./cmd/pbssr-check -dir /path/to/myapp/web/dist -target email
+go run ./cmd/pbssr-check -dir /path/to/myapp/lib/dist -target library
+```
+
+### Fixture JSON format
+
+A fixture file maps request paths to mock responses for in-process `GET` and `HEAD` subrequests (`pbssr-check` always denies outbound Fetch):
+
+```json
+{
+  "/api/hello": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "body": { "message": "Hello from fixture" }
+  }
+}
+```
+
+- Keys are exact request URIs or paths. Lookup checks the exact URI first and falls back to the path, so `"/api/hello"` also matches `"/api/hello?lang=en"`.
+- A string `body` is sent as raw UTF-8 bytes. Any other JSON value is serialized as trimmed JSON with `Content-Type: application/json` when no `Content-Type` header is set.
+- `fetch/fetchtest` accepts the same JSON schema, adds method-qualified patterns (such as `"GET /api/hello"` and `"POST /api/posts"`), and matches query strings strictly unless `WithPathFallback()` is enabled.
+
+### CLI flags and output
+
+| Flag | Behavior |
+| --- | --- |
+| `-dir` | Reads a target manifest (`server/ssr/pbssr-manifest.json`, `server/email/pbssr-manifest.json`, or `server/library/pbssr-manifest.json`), resolving effective generation paths, global name, and `requires` capabilities. Without `-target`, auto-detects a single manifest or prefers SSR in a co-hosted build. |
+| `-target` | Selects `ssr`, `email`, or `library` explicitly. Mismatched manifest kinds fail with a `manifest:` error. |
+| `-url` | One or more `GET` URLs (repeatable or comma-separated; default `http://127.0.0.1/`). Rejected for `email` and `library` targets. |
+| `-fixture` | Loads a JSON fixture map for in-process `GET`/`HEAD` subrequests (satisfies `web.fetch.inprocess`). |
+| `-status` | Expected HTTP status code (default `200`). |
+| `-timeout` | Maximum render duration (default `3s`). |
+| `-compile-only` | Validates the manifest, capabilities, Goja initialization, and callable entry without rendering a URL. |
+| `-bundle`, `-template` | Override resolved entry and template paths for custom layouts (default bundle without `-dir`: `dist/server/ssr/entry-server.cjs`). |
+
+Output behavior:
+
+- Prints `PASS: Goja rendered HTTP 200 (<bytes> bytes, <duration>ms)` on success.
+- Prints stage-labeled failures (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) and exits non-zero. JavaScript failures include source-mapped TS/JSX frames when the private `.map` file is present.
+- Writes `[capability.partial]` notices and JS `[console.warn]` / `[console.error]` output to stderr.
+
+## Browser verification
+
+`pbssr-check` and Go tests do not execute browser JavaScript, apply CSS, or detect hydration mismatches. Run a browser suite (such as Playwright) against both the compiled Go server and Vite dev server to verify:
+
+- SSR HTML with JavaScript disabled
+- CSS delivery and hydration without console errors or duplicate fetches
+- Client navigation, back/forward history, forms, and offline shell behavior
+
+See [examples/react-vite](../../examples/react-vite/README.md), [examples/routing](../../examples/routing/README.md), [examples/tanstack-router](../../examples/tanstack-router/README.md), and [examples/ssr-fixtures/document_browser_test.go](../../examples/ssr-fixtures/document_browser_test.go) for working Playwright setups.
+
+## Next steps
+
+- [Test Go applications and fixtures](go-tests.md) for `httptest`, `pbssrtest`, `fetchtest`, and `emailtest`.
+- [Deploy a PBSSR application](../deployment.md) to run `pbssr-check` in CI before packaging.

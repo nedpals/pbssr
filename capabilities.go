@@ -42,6 +42,7 @@ type CapabilityProvider = runtime.CapabilityProvider
 // CapabilityReport is a redacted, immutable snapshot of declared capability
 // statuses derived from EffectiveConfig.
 type CapabilityReport struct {
+	// Capabilities are the declared capability entries for the current config.
 	Capabilities []Capability `json:"capabilities"`
 }
 
@@ -70,17 +71,17 @@ func (r CapabilityReport) Probe(id string) Capability {
 
 // CapabilityIssue describes a single unsatisfied capability requirement.
 type CapabilityIssue struct {
-	ID     string            `json:"id"`
-	Status CapabilitySupport `json:"status"`
-	Reason string            `json:"reason"`
+	ID     string            `json:"id"`     // Required capability identifier.
+	Status CapabilitySupport `json:"status"` // Declared support level.
+	Reason string            `json:"reason"` // Reason the requirement was not satisfied.
 }
 
 // CapabilityCheckResult summarizes validation of explicit manifest requires
 // against a CapabilityReport.
 type CapabilityCheckResult struct {
-	Satisfied   []Capability      `json:"satisfied,omitempty"`
-	Partial     []Capability      `json:"partial,omitempty"`
-	Unsupported []CapabilityIssue `json:"unsupported,omitempty"`
+	Satisfied   []Capability      `json:"satisfied,omitempty"`   // Requirements met at their minimum support level.
+	Partial     []Capability      `json:"partial,omitempty"`     // Requirements met only by partial support.
+	Unsupported []CapabilityIssue `json:"unsupported,omitempty"` // Requirements that were not satisfied.
 }
 
 // OK reports whether every requirement is satisfied at its declared minimum
@@ -102,6 +103,7 @@ func (r CapabilityCheckResult) Err() error {
 // CapabilityError reports explicit capability requirements that the configured
 // runtime or renderer cannot satisfy.
 type CapabilityError struct {
+	// Issues contains each unmet requirement.
 	Issues []CapabilityIssue
 }
 

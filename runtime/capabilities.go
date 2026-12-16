@@ -19,9 +19,9 @@ const (
 
 // Capability describes one declared capability and its honest support level.
 type Capability struct {
-	ID     string            `json:"id"`
-	Status CapabilitySupport `json:"status"`
-	Notes  string            `json:"notes,omitempty"`
+	ID     string            `json:"id"`              // Stable capability identifier.
+	Status CapabilitySupport `json:"status"`          // Supported, partial, or unsupported.
+	Notes  string            `json:"notes,omitempty"` // Human-readable scope or limitation.
 }
 
 // CapabilityProvider is an optional interface implemented by extensions that

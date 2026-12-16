@@ -48,22 +48,24 @@ var ErrFetchLimitExceeded = fetch.ErrFetchLimitExceeded
 // fetch, and runtime lifecycle domains unless a nested subsystem observer
 // overrides it.
 type Config struct {
+	// Runtime sets the bundle source, Goja pool, modules, and execution limits.
 	Runtime runtime.Config
-	Fetch   fetch.Config
+	// Fetch sets the in-process and outbound JavaScript Fetch capabilities.
+	Fetch fetch.Config
 	// TrustedProxy allows a configured direct peer to select an allowed origin
 	// when the host hasn't supplied one. A nil policy ignores proxy headers.
 	TrustedProxy *TrustedProxyPolicy
 	// MaxRequestBodyBytes limits incoming Fetch()/ServeFetch() bodies and defaults Fetch.MaxRequestBodyBytes.
-	// Zero defaults to 1 MiB. Negative disables the limit.
+	// Zero defaults to 1 MiB. Set Unlimited (-1) to disable; other negative values fail validation.
 	MaxRequestBodyBytes int64
 	// MaxRequestHeaderBytes limits each set of parsed or host-selected SSR request headers.
-	// Zero defaults to 64 KiB. Negative disables the limit.
+	// Zero defaults to 64 KiB. Set Unlimited (-1) to disable; other negative values fail validation.
 	MaxRequestHeaderBytes int64
 	// MaxResponseBodyBytes limits response body bytes returned from Fetch()/ServeFetch().
-	// Zero defaults to 8 MiB; negative is unlimited.
+	// Zero defaults to 8 MiB. Set Unlimited (-1) to disable; other negative values fail validation.
 	MaxResponseBodyBytes int64
 	// MaxResponseHeaderBytes limits frontend SSR headers before merging with host headers.
-	// Zero defaults to 64 KiB. Negative disables the limit.
+	// Zero defaults to 64 KiB. Set Unlimited (-1) to disable; other negative values fail validation.
 	MaxResponseHeaderBytes int64
 	// Observer receives structured decision events across isolation, fetch, and
 	// runtime lifecycle domains outside internal locks.

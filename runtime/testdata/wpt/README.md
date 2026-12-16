@@ -140,7 +140,7 @@ semantics; exact test names and statuses are enforced in `runtime/wpt_test.go` a
 ## Intentional Exclusions
 
 The following WPT areas are intentionally excluded from PBSSR's server-side Goja
-runtime contract. See [COMPATIBILITY.md](../../../COMPATIBILITY.md).
+runtime contract. See [compatibility guide](../../../guides/compatibility.md).
 
 - **Browser DOM, Window/Worker realms, CORS preflight, cookies jar, Service Workers, and `credentials: 'include'` browser storage**: PBSSR executes server-side renders inside Goja with explicit host-owned `AllowFetch` / `AllowOutboundFetch` policies rather than a browser origin sandbox.
 - **Legacy non-UTF-8 URL encodings, browser HTML URL interfaces, and IDNA-specific WPT files**: The full pinned `urltestdata.json` matrix (896 rows) and URLSearchParams/static/setter suites run, but `IdnaTestV2`, legacy non-UTF-8 encoding, `percent-encoding.window.js`, and `url-setters.any.js`/`url-origin.any.js` (which load data via browser `fetch()`) are excluded. `urlsearchparams-constructor.any.js` is excluded because WebIDL record/sequence coercion edge cases (unpaired-surrogate/NUL object keys and FormData branding) are not implemented.

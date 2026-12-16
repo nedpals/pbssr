@@ -14,8 +14,8 @@
 //
 // Security boundary notice: AsyncLocalStorage is a propagation convenience for
 // request-scoped values across async continuations. It is NOT a security
-// isolation boundary. Authenticated or private requests still require fresh VMs
-// (see docs/security-model.md).
+// isolation boundary. Authenticated or private requests still require fresh VMs;
+// see the [security guide].
 //
 // # Ownership, Concurrency & Zero-Value Behavior
 //
@@ -27,6 +27,8 @@
 //
 // Registering a second AsyncContextProvider on the same VM fails initialization
 // with [runtime.ErrDuplicateAsyncContextProvider].
+//
+// [security guide]: https://github.com/nedpals/pbssr/blob/main/guides/security.md
 package asynccontext
 
 import (

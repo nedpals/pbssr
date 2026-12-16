@@ -4,24 +4,23 @@ A Vite application with TanStack Router, TanStack Query, and a Go `net/http`
 server. Goja renders the complete HTML document. The browser restores the router
 through `RouterClient`; `@tanstack/react-router-ssr-query` handles Query state.
 
-The example has its own JavaScript dependencies and Go module. It uses the local
-PBSSR checkout and does not need Place App's dependencies.
+The example has its own JavaScript dependencies and Go module. Its dependency files are kept separate from the other examples.
 
 ## Run
 
-Use Node 24, pnpm 11.9.0, and Go 1.27 or later. From this directory:
+Use Node 24, pnpm 11.9.0, and Go 1.27 or later. Run these commands from the repository root:
 
 ```sh
-make install
-make build
-./tanstack-router
+make -C examples/tanstack-router install
+make -C examples/tanstack-router build
+./examples/tanstack-router/tanstack-router
 ```
 
 Open <http://localhost:8080>. The Go server supplies `/api/notes` and
 `/api/notes/{id}`. The initial render calls these handlers inside the Go process.
 Browser navigation calls the same endpoints over HTTP.
 
-For development, run `make dev` and open <http://localhost:5173>. Vite proxies
+For development, run `make -C examples/tanstack-router dev` and open <http://localhost:5173>. Vite proxies
 `/api` to the Go server on port 8080 and renders pages through its SSR middleware.
 
 ## Check the integration
@@ -29,23 +28,23 @@ For development, run `make dev` and open <http://localhost:5173>. Vite proxies
 Build before running the checks:
 
 ```sh
-make test
-make check
-make e2e
+make -C examples/tanstack-router test
+make -C examples/tanstack-router check
+make -C examples/tanstack-router e2e
 ```
 
-`make test` runs the Go integration tests with the race detector. They check
+`make -C examples/tanstack-router test` runs the Go integration tests with the race detector. They check
 route content, redirects, 404 responses, response headers, metadata-only pages,
-and access to private server artifacts. `make check` runs the bundle directly
+and access to private server artifacts. `make -C examples/tanstack-router check` runs the bundle directly
 in Goja with the API responses in `fixtures.json`.
 
-`make e2e` installs Chromium and starts a temporary Go server. The browser checks
+`make -C examples/tanstack-router e2e` installs Chromium and starts a temporary Go server. The browser checks
 cover rendering without JavaScript, CSS delivery, query filtering, client
 navigation, and storage restoration. Hydration runs with aligned clocks and
 with the browser ten minutes ahead or behind. They also mount a cached note from
 the bare shell while API access is blocked. Linux may need Playwright's system
-dependencies: run `pnpm --dir web exec playwright install --with-deps chromium`.
-The `tanstack-router` CI job runs these checks independently of Place App.
+dependencies: run `pnpm --dir examples/tanstack-router/web exec playwright install --with-deps chromium`.
+The `tanstack-router` CI job runs these checks as a separate example job.
 
 ## Routes
 
@@ -91,5 +90,5 @@ The [Vite config](web/vite.config.ts) maps TanStack's `node:stream` imports to
 SSR uses React's Web Streams renderer. The end-to-end suite checks classic
 `PassThrough` behavior separately in Goja.
 
-See [the integration recipe](../../TANSTACK.md) for the rendering sequence,
-auth and cache policies, and lessons from RouteTwelve.
+See [the integration recipe](../../guides/frontend/tanstack-router.md) for the rendering sequence,
+auth and cache policies, and full-document setup.

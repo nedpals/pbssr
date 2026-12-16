@@ -100,14 +100,14 @@ func (cfg CacheConfig) ValidateConfig() error {
 
 // CacheStats reports hit/miss counters and current occupancy for a ResponseCache.
 type CacheStats struct {
-	Hits      int64
-	StaleHits int64
-	Misses    int64
-	Coalesced int64
-	Bypasses  int64
-	Entries   int
-	Bytes     int64
-	Evictions int64
+	Hits      int64 // Fresh entries served.
+	StaleHits int64 // Stale entries served during stale-while-revalidate.
+	Misses    int64 // Cache misses that started a render.
+	Coalesced int64 // Requests served from a shared result of an in-flight render.
+	Bypasses  int64 // Requests rendered independently without sharing or storage.
+	Entries   int   // Current cached entry count.
+	Bytes     int64 // Current cached response body bytes.
+	Evictions int64 // Entries removed to enforce MaxEntries or MaxBytes.
 }
 
 // DefaultCacheKey returns the mandatory key within one renderer/site cache.

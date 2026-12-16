@@ -17,8 +17,7 @@ used.
 ## Run
 
 ```sh
-cd pbssr/examples/email-delivery
-go test -race ./...
+go test -C examples/email-delivery -race ./...
 ```
 
 ## What is covered
@@ -35,7 +34,7 @@ go test -race ./...
   recipient and fallback subject, and propagates delivery hook errors without
   rerendering. Renderer errors never reach delivery.
 - `resend_test.go`: `SendResend` maps fields into the Resend SDK request and
-  uses `resend.NewCustomClient` with a fake `http.RoundTripper` — no network or
+  uses `resend.NewCustomClient` with a fake `http.RoundTripper` (no network or
   listening socket. Renderer errors, API errors, and transport errors propagate
   with one render and no implicit retry/rerender.
 
@@ -47,6 +46,6 @@ are not dependencies of the core `pbssr` module, `pbssr/email`,
 The local `replace` directives point at the in-repository `pbssr` modules until
 standalone extraction; all third-party versions are pinned in `go.mod`.
 
-See [docs/email.md](../../docs/email.md) for production delivery recipes,
+See [email rendering guide](../../guides/runtime/email.md) for production delivery recipes,
 including TLS/auth guidance for `net/smtp`, application-owned fallback, and
 build-time Node versus runtime Goja execution.

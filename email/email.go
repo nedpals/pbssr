@@ -110,15 +110,16 @@ func (e *TemplateNotFoundError) Unwrap() []error {
 // headers, attachments, MIME encoding, and delivery remain the caller's responsibility.
 // HTML is always non-empty on a successful render; Subject and Text may be empty depending on the template.
 type Message struct {
-	HTML    string `json:"html"`
-	Text    string `json:"text"`
-	Subject string `json:"subject,omitempty"`
+	HTML    string `json:"html"`              // Rendered HTML; non-empty on success.
+	Text    string `json:"text"`              // Optional plain-text alternative.
+	Subject string `json:"subject,omitempty"` // Optional subject from the template.
 }
 
 // Template is a typed descriptor for a named email template rendered through an email.Renderer.
 // Go compile-time typing constrains the props passed from Go; it does not validate TypeScript
 // runtime props inside the JavaScript bundle.
 type Template[P any] struct {
+	// Name identifies the template exported by the bundle.
 	Name string
 }
 

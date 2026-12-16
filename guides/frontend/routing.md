@@ -1,18 +1,20 @@
-# Add routing and per-route data to a multi-page site
+# Add multi-page routing
 
-Use this recipe to add server-loaded routes, document titles, a 404 status, and client navigation to a React 19 + Vite app hosted by `pbssr.NewSite`. The runnable project is [examples/routing](../examples/routing/README.md).
+This recipe adds shared route definitions, per-route server loaders, dynamic document titles, HTTP `404` responses, and client navigation to a React 19 + Vite app hosted by `pbssr.NewSite`. The runnable project is in [examples/routing](../../examples/routing/README.md).
+
+**Prerequisites:** Complete [Get started with SSR](../getting-started.md) or have a Go 1.27+, Node 20+, pnpm 11.9.0 project with `pbssr/vite`.
 
 | URL | Data source | Document title |
 | --- | --- | --- |
 | `/` | `GET /api/todos` | `Todos` |
-| `/todos/{id}` | `GET /api/todos/{id}` | todo title |
-| missing todo or unmatched path | API 404 or route match | `Not found` |
+| `/todos/{id}` | `GET /api/todos/{id}` | Todo title |
+| Missing todo or unmatched path | API `404` or route match | `Not found` |
 
-PBSSR does not provide a router. Route matching, loaders, status codes, and browser history stay in your application. This recipe uses a small route table in one module shared by the server and client entries.
+PBSSR does not ship a router. Route matching, loaders, status codes, and browser history stay in your application. Here, a single shared module handles both SSR and client navigation. (If you want a full-featured React router library, see the [TanStack Router guide](tanstack-router.md).)
 
 ## 1. Define routes and loaders once
 
-Create `web/src/routes.ts` with path matching, loaders, the route data shape, and the bootstrap parser. Both entries import this file, so server rendering and client navigation use the same paths, API requests, and result types.
+Create `web/src/routes.ts` with path matching, loaders, the `RouteData` union, and a bootstrap parser so server rendering and browser navigation share the same contract:
 
 ```ts
 // web/src/routes.ts
@@ -80,11 +82,11 @@ export function parseRouteData(raw: string): RouteData | undefined {
 }
 ```
 
-The loaders call root-relative `/api/...` URLs. During SSR, `pbssr` sends those requests to the Go handler in the same process. In the browser, they are normal same-origin HTTP requests.
+The loaders call root-relative `/api/...` URLs. During SSR, PBSSR dispatches those calls in-process to your Go handler; in the browser, they are standard same-origin requests.
 
 ## 2. Render each route on the server
 
-`web/src/entry-server.tsx` runs `loadRoute` for the request pathname, renders React, and returns the route data as bootstrap state. The response status comes from the matched page.
+`web/src/entry-server.tsx` loads data for `request.url`, renders the React tree, serializes the bootstrap payload, and sets HTTP `404` for unmatched routes or missing records:
 
 ```tsx
 // web/src/entry-server.tsx
@@ -103,12 +105,11 @@ export default defineReactServer<unknown, RouteData, RouteData>({
 });
 ```
 
-`defineReactServer` delegates to `createRequestHandler` and `renderReactPage` / `renderReactPageStream`. It only serializes bootstrap JSON when `bootstrap` is supplied. The React tree includes `<title>{route.title}</title>`; React 19's hoisted head tags are moved into the template's head slot, so each route sends its own title in the HTML.
-
+`defineReactServer` only emits `__PB_SSR_DATA__` when `bootstrap` is provided. React 19 hoists `<title>{route.title}</title>` into the document head slot so each route serves its own `<title>` in the SSR HTML.
 
 ## 3. Hydrate and navigate on the client
 
-`web/src/main.tsx` passes the shared parser to `mountReact` (the fragment-app counterpart to `defineReactServer`). The initial render uses the server bootstrap data, so hydration does not fetch the route data again. Full-document apps use `mountReactDocument` with an explicit `shouldHydrate()` instead; if the app keeps auth or offline state in a store, create one store per server request and provide it through React context rather than sharing a module singleton.
+`web/src/main.tsx` passes `parseRouteData` to `mountReact`. Hydration reuses the server bootstrap state without refetching on initial load:
 
 ```tsx
 // web/src/main.tsx
@@ -121,7 +122,7 @@ mountReact<RouteData>((data) => <App initial={data ?? null} />, {
 });
 ```
 
-`web/src/App.tsx` renders the current route data, updates the browser history on link clicks, and loads the next route through the shared `loadRoute` function. `popstate` handles browser back and forward navigation.
+`web/src/App.tsx` renders the route, updates `window.history` on unmodified left-clicks, and listens to `popstate` for browser back/forward navigation:
 
 ```tsx
 // web/src/App.tsx
@@ -249,11 +250,9 @@ function Link({
 }
 ```
 
-Unmodified left clicks stay in the page. Modified clicks and middle clicks keep the browser's normal anchor behavior.
+## 4. Expose the Go API and allow SSR fetches
 
-## 4. Expose the data and allow SSR fetches
-
-The Go server owns the todo API and passes only its two `GET` routes to JavaScript `fetch()` through `fetch.AllowRoutes`. `NewSite` hosts the API and the built app in one handler.
+Grant only the two `GET` routes to `fetch()` with `fetch.AllowRoutes` and mount both `/api/` and `site` on one mux:
 
 ```go
 // main.go (newApp)
@@ -311,33 +310,32 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 
 ## 5. Build and verify
 
-From `pbssr/examples/routing`:
+From the repository root:
 
 ```sh
-make install
-make build
-make test
-make check
-make e2e
+make -C examples/routing install
+make -C examples/routing build
+make -C examples/routing test
+make -C examples/routing check
+make -C examples/routing e2e
 ```
 
-`make test` sends requests to the built site with `httptest` and checks route content, titles, 404 responses, bootstrap data, and private server artifact blocking. `make check` runs `pbssr-check` in Goja for `/`, `/todos/2`, and `/todos/999`, expecting 200, 200, and 404. `make e2e` runs Chromium checks for SSR content with JavaScript disabled, hydration, client navigation, back navigation, and browser console errors.
+- `make test` exercises the built site with `httptest` (route HTML, titles, 404s, bootstrap state, and private artifact blocking).
+- `make check` runs `pbssr-check` in Goja against `/`, `/todos/2`, and `/todos/999` (checking `200`, `200`, and `404`).
+- `make e2e` runs Chromium checks with JavaScript disabled (SSR) and enabled (hydration, client navigation, back navigation, and zero console errors).
 
-After `make build`, start the production server with `./routing` and open <http://localhost:8080>. Todo data is held in memory and resets when the process restarts.
+Start the compiled server with `./examples/routing/routing` and open <http://localhost:8080>. Todo items are held in memory and reset on restart.
 
-## Add another route
+## Adding another route
 
-1. Add a match branch and loader in `web/src/routes.ts`.
-2. Render the new `RouteData` page in `web/src/App.tsx` and link to it with the same navigation handler.
-3. Add the Go API handler and grant its method and path in `fetch.AllowRoutes`. Add a response to `fixtures.json` when you want `pbssr-check` coverage.
-4. Return `status: 404` when your loader reports a missing resource.
+1. Add a match branch and loader to `web/src/routes.ts`.
+2. Render the new `RouteData` variant in `web/src/App.tsx` and link to it with the navigation handler.
+3. Add the Go API handler, grant its method and path in `fetch.AllowRoutes`, and add a matching response to `fixtures.json` for `pbssr-check`.
+4. Return `status: 404` when a loader finds no matching resource.
 
-## Related pages
+## Next steps
 
-- [JavaScript and Vite integration](../DOCS.md#javascript-and-vite-integration): reference for `pbssr/server`, `pbssr/react-server`, `pbssr/client`, and `pbssr/react`.
-- [Set response headers](../DOCS.md#set-response-headers): response status and header ownership in `pbssr.Site`.
-- [Fetch routing and security](../DOCS.md#fetch-routing-outbound-transport-and-security): in-process `fetch()` dispatch and route policies.
-- [Document assembly](../WEB.md#server-document) and [React hydration](../WEB.md#react-hydration): how template assembly, head handoff, and bootstrap parsing work.
-- [TanStack Router integration](../TANSTACK.md): a full-document router recipe for a framework-owned route tree.
-- [Compatibility report](../COMPATIBILITY.md#versioned-compatibility-report): PBSSR's non-goal for custom routing.
-- [Testing guide](testing.md): Go tests, `pbssr-check`, and browser tests.
+- [Document rendering, streaming, and hydration](rendering-and-hydration.md) for template assembly, head handoff, streaming, and hydration rules.
+- [Use TanStack Router and Query](tanstack-router.md) for a full-document framework router setup.
+- [Configure `fetch()` and canonical origins](../hosting/fetch-and-origins.md) for subrequest policies.
+- [Test Go applications and fixtures](../testing/go-tests.md) and [frontend/CLI testing](../testing/frontend-and-cli.md).
