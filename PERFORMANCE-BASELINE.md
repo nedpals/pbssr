@@ -241,6 +241,39 @@ Hosts still need process/container memory limits, HTTP read and write
 deadlines, and slow-peer/transport timeouts. These runs did not cover slow
 upstreams, long streams, or a multi-renderer production workload.
 
+## Request-scoped application factories (2026-12-16)
+
+Measured on an Apple M3 (8 physical/logical CPUs), Darwin 23.6.0, module toolchain Go `go1.27.0` (darwin/arm64), `-cpu=8` default, on a shared host with high load (load averages 31.43, 21.23, 13.11 immediately before the final run). These are local, noisy measurements rather than a release gate. Workloads use the same ordinary `createApp(initial)` factory (new store/router/query client per request, prepared public context snapshot, bounded JSON) and controlled public inputs; no private user data or relaxed privacy policy is involved. Warmup is outside the timed loops. Background compilation (VM initialization + bundle evaluation) is measured separately from warm renders; the public runtime API compiles and evaluates as one unit during `Validate`, so those two phases are reported together.
+
+From `pbssr/`:
+
+```sh
+go test -run '^$' -bench '^BenchmarkRequestScoped' -benchmem -benchtime=500ms -count=3 .
+```
+
+From `pbssr/examples/ssr-fixtures/` (built fixture, 1,000 items, React 19 renderToString):
+
+```sh
+go test -run '^$' -bench '^BenchmarkItems1000RequestScoped(Fresh|Pooled)$' -benchmem -benchtime=500ms -count=3 .
+```
+
+Each row is the median of three runs; the time range and per-run iteration counts are shown for context. `B/op` and `allocs/op` are Go allocations per operation, not retained heap.
+
+| Benchmark | Isolation / cache | Median ns/op (range, b.N) | B/op | allocs/op |
+| --- | --- | ---: | ---: | ---: |
+| `BenchmarkRequestScopedFactoryFresh` | Public, fresh VM, no cache | 1,692,528 (1,691,606–2,147,263; 328–408) | 890,193 | 11,445 |
+| `BenchmarkRequestScopedFactoryPooled` | Public, audited pooled VM, no cache | 250,571 (221,275–261,673; 2,396–3,854) | 114,218 | 1,725 |
+| `BenchmarkRequestScopedSerializeFresh` | Fresh VM, app creation + 64-item bootstrap serialization | 2,555,141 (2,178,212–3,524,364; 201–380) | 1,050,772 | 14,378 |
+| `BenchmarkRequestScopedSerializePooled` | Pooled VM, app creation + 64-item bootstrap serialization | 603,877 (566,698–805,662; 1,224–1,453) | 267,144 | 4,639 |
+| `BenchmarkRequestScopedCacheHit` | Public + `IsolationFresh` + `CachePolicyAuto`, warm hit | 11,001 (8,009–11,668; 51,321–66,220) | 6,870 | 40 |
+| `BenchmarkRequestScopedCacheMissFresh` | Fresh miss + cache store | 1,991,932 (1,518,755–2,118,719; 301–370) | 893,267 | 11,475 |
+| `BenchmarkRequestScopedCacheMissPooled` | Pooled miss + cache store | 261,389 (256,474–319,225; 1,712–3,170) | 117,453 | 1,755 |
+| `BenchmarkRequestScopedColdInit` | New renderer: compile + VM init + bundle eval, no render | 1,941,508 (1,654,067–1,991,368; 316–387) | 855,301 | 11,264 |
+| `BenchmarkItems1000RequestScopedFresh` | 1,000-item React app, fresh VM | 307,513,646 (291,992,729–318,567,666; 2) | 99,814,200 | 2,149,159 |
+| `BenchmarkItems1000RequestScopedPooled` | 1,000-item React app, pooled VM | 304,683,834 (297,791,938–313,153,333; 2) | 98,328,764 | 2,131,082 |
+
+The minimal fixture shows the intended warm-VM benefit: pooled execution removes compile/init/eval cost and drops allocations from ~890 KB to ~114 KB per render (roughly 6.8× faster and 7.8× fewer bytes in this sample). App construction and bootstrap serialization still run on every request in both modes. Cache hits bypass VM acquisition and app construction entirely (~11 µs, ~6.9 KB, 40 allocs); a pooled cache miss adds cache bookkeeping (~10 µs / ~3 KB over an uncached pooled render in these samples). At the 1,000-item page size, React rendering and hydration payload work dominate: both modes allocate ~98–100 MB per page, fresh is ~1.5 MB / ~18k allocs higher, and wall time is within shared-host noise (pooled median ~1% lower here). Do not promise a fixed speedup or extrapolate these noisy samples; the large-page delta is bounded by VM init/eval (~2 ms) against a ~300 ms render. The earlier [1000-item profile](docs/profiling-1000-items.md) remains the reference for stage timings and CPU/allocation hotspots.
+
 ## 1000-item page profile
 
 A separate repeatable workload and profiling workflow for a React 19 1000-item

@@ -19,6 +19,7 @@
 package asynccontext
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -40,6 +41,10 @@ type frame map[storageID]goja.Value
 type vmState struct {
 	nextID  storageID
 	current frame
+	// streamFrame retains the most recent run-scoped frame so host-driven lazy
+	// stream pulls/cancellation within the same run can be resumed under the
+	// request scope. It is cleared on run start/end/reset/dispose.
+	streamFrame frame
 }
 
 func (s *vmState) Capture() any {
@@ -47,6 +52,14 @@ func (s *vmState) Capture() any {
 		return nil
 	}
 	return s.current
+}
+
+// CaptureStreamContext implements runtime.StreamContextProvider.
+func (s *vmState) CaptureStreamContext() any {
+	if len(s.streamFrame) == 0 {
+		return nil
+	}
+	return s.streamFrame
 }
 
 func (s *vmState) Restore(snapshot any) func() {
@@ -63,6 +76,11 @@ func (s *vmState) Restore(snapshot any) func() {
 
 func (s *vmState) clear() {
 	s.current = nil
+	s.streamFrame = nil
+}
+
+func (s *vmState) clearStream() {
+	s.streamFrame = nil
 }
 
 func (s *vmState) with(key storageID, val goja.Value) frame {
@@ -122,6 +140,10 @@ func Attach(v *runtime.VM) (*goja.Object, error) {
 		return nil, fmt.Errorf("pbssr/asynccontext: register provider: %w", err)
 	}
 
+	v.OnRunStart(func(context.Context) error {
+		state.clearStream()
+		return nil
+	})
 	v.OnRunEnd(state.clear)
 	v.OnReset(state.clear)
 	v.OnDispose(state.clear)
@@ -208,7 +230,9 @@ func buildConstructor(vm *goja.Runtime, state *vmState) (*goja.Object, error) {
 		}
 
 		prev := state.current
-		state.current = state.with(key, storeVal)
+		next := state.with(key, storeVal)
+		state.current = next
+		state.streamFrame = next
 		defer func() {
 			state.current = prev
 		}()

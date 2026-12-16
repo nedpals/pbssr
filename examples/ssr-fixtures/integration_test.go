@@ -38,6 +38,7 @@ var requiredBundles = []string{
 	"dist/web-platform.cjs",
 	"dist/react-document-modes.cjs",
 	"dist/items-1000.cjs",
+	"dist/items-1000-app.cjs",
 	"dist/items-1000-preact.cjs",
 	"dist/items-1000-plain.cjs",
 	"dist/items-1000-stream.cjs",

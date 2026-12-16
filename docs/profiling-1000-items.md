@@ -429,6 +429,55 @@ Notes:
   `mem-*.pprof`); profiles include bundle compile/VM warmup overhead, so use
   `-benchmem` for per-op rates and the profiles for relative hotspots.
 
+## Request-scoped application factory (2026-12-16)
+
+`examples/ssr-fixtures/src/items-1000-app.tsx` adds a matched request-scoped app
+factory fixture: `createApp(initial)` builds a fresh store, router and query
+client per request, exposes locale/route/query markers in the rendered page, and
+uses the same `handleItemsRequest` fetch/render/serialize pipeline as the
+baseline React fixture. It is built to `dist/items-1000-app.cjs` by
+`examples/ssr-fixtures/build.mjs` and exercised by
+`examples/ssr-fixtures/request_scope_test.go` (parity test plus fresh/pooled
+benchmarks).
+
+Run from `pbssr/` and `pbssr/examples/ssr-fixtures/`:
+
+```sh
+cd pbssr
+go test -run '^$' -bench '^BenchmarkRequestScoped' -benchmem -benchtime=500ms -count=3 .
+cd examples/ssr-fixtures
+go test -run '^$' -bench '^BenchmarkItems1000RequestScoped(Fresh|Pooled)$' -benchmem -benchtime=500ms -count=3 .
+```
+
+Measured on 2026-12-16 on Apple M3 (8 physical/logical CPUs), Darwin 23.6.0, Go
+`go1.27.0` (module toolchain, darwin/arm64), with the shared host heavily loaded
+(load averages 31.43, 21.23, 13.11). Medians of three runs:
+
+| Benchmark | Median ns/op (range, b.N) | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkRequestScopedFactoryFresh` | 1,692,528 (1,691,606–2,147,263; 328–408) | 890,193 | 11,445 |
+| `BenchmarkRequestScopedFactoryPooled` | 250,571 (221,275–261,673; 2,396–3,854) | 114,218 | 1,725 |
+| `BenchmarkRequestScopedSerializeFresh` | 2,555,141 (2,178,212–3,524,364; 201–380) | 1,050,772 | 14,378 |
+| `BenchmarkRequestScopedSerializePooled` | 603,877 (566,698–805,662; 1,224–1,453) | 267,144 | 4,639 |
+| `BenchmarkRequestScopedCacheHit` | 11,001 (8,009–11,668; 51,321–66,220) | 6,870 | 40 |
+| `BenchmarkRequestScopedCacheMissFresh` | 1,991,932 (1,518,755–2,118,719; 301–370) | 893,267 | 11,475 |
+| `BenchmarkRequestScopedCacheMissPooled` | 261,389 (256,474–319,225; 1,712–3,170) | 117,453 | 1,755 |
+| `BenchmarkRequestScopedColdInit` | 1,941,508 (1,654,067–1,991,368; 316–387) | 855,301 | 11,264 |
+| `BenchmarkItems1000RequestScopedFresh` | 307,513,646 (291,992,729–318,567,666; 2) | 99,814,200 | 2,149,159 |
+| `BenchmarkItems1000RequestScopedPooled` | 304,683,834 (297,791,938–313,153,333; 2) | 98,328,764 | 2,131,082 |
+
+The minimal factory still pays app construction, prepared-context snapshotting
+and response reading in both modes; pooled execution saves VM init/eval and
+roughly 776 KB / 9.7k allocations per minimal render. The cache-hit path skips
+VM acquisition and app construction completely. The 1,000-item page is
+dominated by React render and payload allocation (~98–100 MB per page), so the
+fresh/pooled wall delta is within shared-host noise despite pooled saving
+~1.5 MB / ~18k allocations; `BenchmarkRequestScopedColdInit` shows compile +
+VM init + bundle eval is about 1.9 ms, far below a ~300 ms large-page render.
+These are local noisy samples; no fixed speedup is promised. The existing
+1,000-item fixture stage/profile workflow above remains the reference for
+render-pipeline hotspot analysis.
+
 ## Bottleneck findings
 
 1. **React `renderToString` inside Goja is the wall-clock and allocation

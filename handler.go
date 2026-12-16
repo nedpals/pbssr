@@ -125,6 +125,13 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				input.Origin = opts.Origin
 			}
 		}
+		prepared, prepErr := prepareFetchOptions(input)
+		if prepErr != nil {
+			RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+			fail(prepErr, false, "invalid_request_context", 0, false)
+			return
+		}
+		input = prepared
 		decision := evaluateRequestPrivacy(req, input, w.Header())
 		decision.ApplyResponseHeaders(w.Header())
 		if opts.Stream {

@@ -559,7 +559,11 @@ func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, erro
 	if err != nil {
 		return nil, err
 	}
-	decision := EvaluateRequestPrivacy(req, opts)
+	resolved, err = prepareResolvedFetchOptions(resolved)
+	if err != nil {
+		return nil, err
+	}
+	decision := EvaluateRequestPrivacy(req, resolved.FetchOptions)
 	if canProceedToFetch(req) {
 		s.rendererForRequest(req).emitIsolationDecision(req, decision)
 	}
@@ -949,6 +953,9 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 		opts.Context = cloned
 	}
 
+	// Template injection and header forwarding may change mutable inputs after
+	// an earlier snapshot; let the execution path prepare the final snapshot.
+	opts.prepared = nil
 	return opts, nil
 }
 
@@ -1011,6 +1018,8 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	if w != nil {
 		hostHeaders = w.Header()
 	}
+	// Privacy classification precedes Site template injection and option resolution
+	// so even early failure paths retain Cache-Control: private, no-store.
 	decision := evaluateRequestPrivacy(req, opts, hostHeaders)
 	decision.ApplyResponseHeaders(hostHeaders)
 	resolved, err := s.resolveFetchOptions(req, opts)
@@ -1019,6 +1028,11 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	}
 	resolved.FetchOptions, err = s.PreparePageOptions(req, resolved.FetchOptions)
 	if err != nil {
+		return nil, false, err
+	}
+	resolved, err = prepareResolvedFetchOptions(resolved)
+	if err != nil {
+		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(hostHeaders)
 		return nil, false, err
 	}
 	if canProceedToFetch(req) {

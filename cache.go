@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -30,11 +29,11 @@ const (
 type CacheStatus string
 
 const (
-	CacheHit          CacheStatus = "HIT"
-	CacheStale        CacheStatus = "STALE"
-	CacheMiss         CacheStatus = "MISS"
-	CacheCoalesced    CacheStatus = "COALESCED"
-	CacheBypass CacheStatus = "BYPASS"
+	CacheHit       CacheStatus = "HIT"
+	CacheStale     CacheStatus = "STALE"
+	CacheMiss      CacheStatus = "MISS"
+	CacheCoalesced CacheStatus = "COALESCED"
+	CacheBypass    CacheStatus = "BYPASS"
 )
 
 // CacheConfig configures a ResponseCache.
@@ -91,7 +90,12 @@ func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return requestCacheKey(req, resolved, EvaluateRequestPrivacy(req, opts))
+	resolved, err = prepareResolvedFetchOptions(resolved)
+	if err != nil {
+		return "", false
+	}
+	key, ok := requestCacheKey(req, resolved, EvaluateRequestPrivacy(req, resolved.callbackOptions()))
+	return key, ok
 }
 
 func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool) {
@@ -376,6 +380,11 @@ func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
 // Key returns the complete key for Invalidate, including the custom variant.
 // Use prepared options for Site pages.
 func (c *ResponseCache) Key(req *http.Request, opts FetchOptions) (string, bool) {
+	prepared, err := prepareFetchOptions(opts)
+	if err != nil {
+		return "", false
+	}
+	opts = prepared
 	var proxy *TrustedProxyPolicy
 	if c.renderer != nil {
 		if c.renderer.checkFetchHeaders(req, opts) != nil {
@@ -387,7 +396,11 @@ func (c *ResponseCache) Key(req *http.Request, opts FetchOptions) (string, bool)
 	if err != nil {
 		return "", false
 	}
-	return c.key(req, resolved, EvaluateRequestPrivacy(req, opts))
+	resolved, err = prepareResolvedFetchOptions(resolved)
+	if err != nil {
+		return "", false
+	}
+	return c.key(req, resolved, EvaluateRequestPrivacy(req, resolved.callbackOptions()))
 }
 
 // Observer returns the configured cache decision observer, if any.
@@ -415,7 +428,7 @@ func (c *ResponseCache) keyWithReason(req *http.Request, opts resolvedFetchOptio
 	if !ok || c.cfg.KeyFunc == nil {
 		return key, ok, reason
 	}
-	variant, ok := c.cfg.KeyFunc(req.Clone(req.Context()), opts.FetchOptions)
+	variant, ok := c.cfg.KeyFunc(req.Clone(req.Context()), opts.callbackOptions())
 	if !ok || variant == "" {
 		return "", false, "key_func_rejected"
 	}
@@ -431,7 +444,11 @@ func (c *ResponseCache) Fetch(req *http.Request, opts FetchOptions) (*http.Respo
 
 // FetchWithStatus behaves like Fetch and also returns the CacheStatus for the request.
 func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*http.Response, CacheStatus, error) {
-	return c.fetchWithStatus(req, opts, EvaluateRequestPrivacy(req, opts))
+	prepared, err := prepareFetchOptions(opts)
+	if err != nil {
+		return nil, "", err
+	}
+	return c.fetchWithStatus(req, prepared, EvaluateRequestPrivacy(req, prepared))
 }
 
 func (c *ResponseCache) fetchWithStatus(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
@@ -455,6 +472,11 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 	if c.closed.Load() {
 		return nil, "", ErrClosed
 	}
+	var err error
+	opts, err = prepareResolvedFetchOptions(opts)
+	if err != nil {
+		return nil, "", err
+	}
 	key, cacheable, bypassReason := c.keyWithReason(req, opts, decision)
 	if !cacheable {
 		c.bypasses.Add(1)
@@ -470,16 +492,11 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 
 	// Background work can outlive the caller. Keep only immutable inputs
 	// used by the buffered GET/HEAD renderer, never host headers or context values.
+	// The prepared Context snapshot already happened once in
+	// prepareResolvedFetchOptions, before key selection or stale return.
 	opts.HostResponseHeaders = nil
 	opts.RequestHeaders = nil
 	opts.SubrequestHeaders = nil
-	if opts.Context != nil {
-		raw, err := json.Marshal(opts.Context)
-		if err != nil {
-			return nil, "", err
-		}
-		opts.Context = json.RawMessage(raw)
-	}
 	// Source checks and validation may run host code. Never hold mu here.
 	revision, err := c.renderer.rt.CheckedRevision(req.Context())
 	if err != nil {

@@ -17,73 +17,185 @@ func responseStream(vm *goja.Runtime, response *goja.Object) *goja.Object {
 	return nil
 }
 
-// Cleanup is best effort. A producer can return an unsettled cancel promise,
-// so do not wait for it or let cleanup replace the original error.
-func tryStreamMethod(vm *goja.Runtime, obj *goja.Object, name string, args ...goja.Value) {
-	_ = vm.Try(func() {
-		if fn, ok := goja.AssertFunction(obj.Get(name)); ok {
-			_, _ = fn(obj, args...)
-		}
+// streamLifecycleState is the explicit lifecycle of a response stream read.
+// A stream starts open, becomes reading once a reader exists, and ends in
+// exactly one terminal state: completed, failed, or canceled.
+type streamLifecycleState uint8
+
+const (
+	streamStateOpen streamLifecycleState = iota
+	streamStateReading
+	streamStateCompleted
+	streamStateFailed
+	streamStateCanceled
+)
+
+// responseStreamScope keeps the request's async context active around lazy
+// stream callbacks (getReader, read, cancel, releaseLock) for one VM run. It
+// is owned by the VM goroutine and never retained after the run.
+type responseStreamScope struct {
+	v     *runtime.VM
+	token runtime.AsyncContextToken
+	state streamLifecycleState
+}
+
+func newResponseStreamScope(v *runtime.VM) *responseStreamScope {
+	return &responseStreamScope{
+		v:     v,
+		token: v.CaptureStreamAsyncContext(),
+		state: streamStateOpen,
+	}
+}
+
+func (s *responseStreamScope) beginReading() {
+	if s.state == streamStateOpen {
+		s.state = streamStateReading
+	}
+}
+
+func (s *responseStreamScope) complete() {
+	if s.state == streamStateReading {
+		s.state = streamStateCompleted
+	}
+}
+
+func (s *responseStreamScope) markFailed() {
+	if s.state == streamStateReading {
+		s.state = streamStateFailed
+	}
+}
+
+func (s *responseStreamScope) call(fn func() (goja.Value, error)) (goja.Value, error) {
+	release := s.v.RestoreStreamAsyncContext(s.token)
+	defer release()
+	return fn()
+}
+
+func (s *responseStreamScope) invoke(obj *goja.Object, name string, args ...goja.Value) (goja.Value, error) {
+	if obj == nil {
+		return nil, fmt.Errorf("pbssr: stream has no %s method", name)
+	}
+	fn, ok := goja.AssertFunction(obj.Get(name))
+	if !ok {
+		return nil, fmt.Errorf("pbssr: stream has no %s method", name)
+	}
+	return s.call(func() (goja.Value, error) {
+		return fn(obj, args...)
 	})
 }
 
+// tryInvoke is best effort cleanup: a producer can return an unsettled cancel
+// promise, so do not wait for it or let cleanup replace the original error.
+func (s *responseStreamScope) tryInvoke(obj *goja.Object, name string, args ...goja.Value) {
+	if obj == nil {
+		return
+	}
+	_ = s.v.Goja().Try(func() {
+		_, _ = s.invoke(obj, name, args...)
+	})
+}
+
+// cleanup performs the state transition for an open/reading stream and
+// releases the reader lock. It is idempotent.
+func (s *responseStreamScope) cleanup(stream, reader *goja.Object, err error) {
+	switch s.state {
+	case streamStateOpen:
+		s.state = streamStateCanceled
+		if stream != nil {
+			s.tryInvoke(stream, "cancel", s.v.Goja().ToValue("response stream failed"))
+		}
+		if reader != nil {
+			s.tryInvoke(reader, "releaseLock")
+		}
+	case streamStateReading, streamStateFailed:
+		s.state = streamStateCanceled
+		reason := "response stream failed"
+		if err != nil {
+			reason = err.Error()
+		}
+		target := reader
+		if target == nil {
+			target = stream
+		}
+		s.tryInvoke(target, "cancel", s.v.Goja().ToValue(reason))
+		if reader != nil {
+			s.tryInvoke(reader, "releaseLock")
+		}
+	case streamStateCompleted:
+		if reader != nil {
+			s.tryInvoke(reader, "releaseLock")
+		}
+	case streamStateCanceled:
+	}
+}
+
 // readResponseStream checks each chunk before copying it into a buffer or
-// handing it to an HTTP writer. The reader stays owned by the current VM run.
+// handing it to an HTTP writer. The reader stays owned by the current VM run
+// and its request scope stays active across every lazy pull until completion,
+// error, panic, timeout, or cancellation.
 func readResponseStream(v *runtime.VM, response, stream *goja.Object, getReader goja.Callable, maxBytes int64, dst io.Writer) (err error) {
 	vm := v.Goja()
-	cancelTarget := stream
-	finished := false
+	scope := newResponseStreamScope(v)
+	var reader *goja.Object
 	defer func() {
-		if !finished {
-			reason := "response stream failed"
-			if err != nil {
-				reason = err.Error()
-			}
-			tryStreamMethod(vm, cancelTarget, "cancel", vm.ToValue(reason))
-		}
-		if cancelTarget != stream {
-			tryStreamMethod(vm, cancelTarget, "releaseLock")
-		}
+		scope.cleanup(stream, reader, err)
 	}()
 
 	if used := response.Get("bodyUsed"); used != nil && used.ToBoolean() {
 		return errors.New("pbssr: response body has already been read")
 	}
-	readerVal, err := getReader(stream)
+	readerVal, err := scope.call(func() (goja.Value, error) {
+		return getReader(stream)
+	})
 	if err != nil {
 		return fmt.Errorf("pbssr: get stream reader: %w", err)
 	}
-	reader, ok := readerVal.(*goja.Object)
+	var ok bool
+	reader, ok = readerVal.(*goja.Object)
 	if !ok {
 		return errors.New("pbssr: invalid stream reader")
 	}
-	cancelTarget = reader
-	read, ok := goja.AssertFunction(reader.Get("read"))
-	if !ok {
-		return errors.New("pbssr: stream reader has no read method")
+	scope.beginReading()
+	var read goja.Callable
+	if _, err := scope.call(func() (goja.Value, error) {
+		var found bool
+		read, found = goja.AssertFunction(reader.Get("read"))
+		if !found {
+			return nil, errors.New("pbssr: stream reader has no read method")
+		}
+		return nil, nil
+	}); err != nil {
+		scope.markFailed()
+		return err
 	}
 	_ = response.Set("bodyUsed", true)
 
 	left := byteLimit(maxBytes)
 	for {
-		step, err := read(reader)
+		step, err := scope.call(func() (goja.Value, error) {
+			return read(reader)
+		})
 		if err != nil {
+			scope.markFailed()
 			return fmt.Errorf("pbssr: read stream chunk: %w", err)
 		}
 		step, err = v.Await(step)
 		if err != nil {
+			scope.markFailed()
 			return fmt.Errorf("pbssr: await stream chunk: %w", err)
 		}
 		result, ok := step.(*goja.Object)
 		if !ok {
+			scope.markFailed()
 			return errors.New("pbssr: invalid stream read result")
 		}
 		if done := result.Get("done"); done != nil && done.ToBoolean() {
-			finished = true
+			scope.complete()
 			return nil
 		}
 		if chunk := result.Get("value"); presentJSValue(chunk) {
 			if err := writeResponseChunk(vm, dst, &left, chunk); err != nil {
+				scope.markFailed()
 				return err
 			}
 		}

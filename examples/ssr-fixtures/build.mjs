@@ -211,6 +211,11 @@ const entries = [
     jsx: 'automatic',
   },
   {
+    entryPoints: ['src/items-1000-app.tsx'],
+    outfile: 'dist/items-1000-app.cjs',
+    jsx: 'automatic',
+  },
+  {
     entryPoints: ['src/items-1000-preact.tsx'],
     outfile: 'dist/items-1000-preact.cjs',
     jsx: 'automatic',

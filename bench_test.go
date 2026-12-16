@@ -3,11 +3,13 @@ package pbssr
 import (
 	"context"
 	"github.com/nedpals/playground/pbssr/fetch"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	goruntime "runtime"
 	"testing"
+	"time"
 
 	"github.com/nedpals/playground/pbssr/runtime"
 )
@@ -559,6 +561,260 @@ globalThis.__PB_SSR__ = {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
 		rw := &discardFlushWriter{header: make(http.Header)}
 		if err := r.ServeFetch(rw, req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+var requestScopedSSRBundle = []byte(`
+const moduleDefinition = Object.freeze({ version: 1 });
+function createStore(initial) {
+  let state = { count: 0, locale: initial.locale || "en" };
+  return {
+    increment() { state.count += 1; },
+    get(key) { return state[key]; },
+    snapshot() { return { count: state.count, locale: state.locale }; },
+  };
+}
+function createRouter(store, initial) {
+  return {
+    path: initial.path || "/bench",
+    locate() { return this.path + ":" + store.get("locale"); },
+  };
+}
+function createQueryClient() {
+  const cache = new Map();
+  return {
+    set(key, value) { cache.set(key, value); },
+    get(key) { return cache.get(key); },
+  };
+}
+function createApp(initial) {
+  const store = createStore(initial);
+  const router = createRouter(store, initial);
+  const query = createQueryClient();
+  return { store, router, query };
+}
+globalThis.__PB_SSR__ = {
+  async fetch(request, context) {
+    const app = createApp(context);
+    app.store.increment();
+    app.query.set("route", app.router.locate());
+    const url = new URL(request.url);
+    if (url.pathname === "/serialize") {
+      const payload = {
+        version: moduleDefinition.version,
+        route: app.query.get("route"),
+        count: app.store.get("count"),
+        locale: app.store.get("locale"),
+        items: context.items || [],
+      };
+      const encoded = JSON.stringify(payload)
+        .replace(/</g, "\\u003c")
+        .replace(/>/g, "\\u003e")
+        .replace(/&/g, "\\u0026");
+      return new Response(encoded, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60" },
+      });
+    }
+    const html = '<!doctype html><html><body><div id="app">' +
+      app.router.locate() + ':' + app.store.get("count") + '</div></body></html>';
+    return new Response(html, {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60" },
+    });
+  },
+};`)
+
+func requestScopedBenchContext(withItems bool) map[string]any {
+	initial := map[string]any{"locale": "en", "path": "/bench"}
+	ctx := map[string]any{
+		"locale":  "en",
+		"path":    "/bench",
+		"initial": initial,
+	}
+	if withItems {
+		items := make([]map[string]any, 64)
+		for i := range items {
+			items[i] = map[string]any{"id": i + 1, "title": fmt.Sprintf("Item %03d", i+1), "tag": "fixture"}
+		}
+		ctx["items"] = items
+	}
+	return ctx
+}
+
+func runRequestScopedFetch(b *testing.B, r *Renderer, target string, opts FetchOptions) {
+	b.Helper()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		res, err := r.Fetch(req, opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		n, readErr := io.Copy(io.Discard, res.Body)
+		closeErr := res.Body.Close()
+		if readErr != nil || closeErr != nil || res.StatusCode != http.StatusOK || n == 0 {
+			b.Fatalf("request-scoped fetch: status=%d bytes=%d readErr=%v closeErr=%v", res.StatusCode, n, readErr, closeErr)
+		}
+	}
+}
+
+func newRequestScopedBenchRenderer(isolation IsolationPolicy) *Renderer {
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle:   runtime.BundleBytes("", requestScopedSSRBundle).WithDevReload(),
+			PoolSize: 4,
+		},
+	})
+	if isolation == IsolationFresh {
+		_ = r.Validate(context.Background())
+	} else {
+		_ = r.Warmup(context.Background(), 4)
+	}
+	return r
+}
+
+func BenchmarkRequestScopedFactoryFresh(b *testing.B) {
+	r := newRequestScopedBenchRenderer(IsolationFresh)
+	defer r.Close()
+	opts := FetchOptions{
+		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationFresh},
+		Context:         requestScopedBenchContext(false),
+		ContextIsPublic: true,
+		CachePartition:  "request-scoped",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	runRequestScopedFetch(b, r, "/bench", opts)
+}
+
+func BenchmarkRequestScopedFactoryPooled(b *testing.B) {
+	r := newRequestScopedBenchRenderer(IsolationAllowPooled)
+	defer r.Close()
+	opts := FetchOptions{
+		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
+		Context:         requestScopedBenchContext(false),
+		ContextIsPublic: true,
+		CachePartition:  "request-scoped",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	runRequestScopedFetch(b, r, "/bench", opts)
+}
+
+func BenchmarkRequestScopedSerializeFresh(b *testing.B) {
+	r := newRequestScopedBenchRenderer(IsolationFresh)
+	defer r.Close()
+	opts := FetchOptions{
+		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationFresh},
+		Context:         requestScopedBenchContext(true),
+		ContextIsPublic: true,
+		CachePartition:  "request-scoped-serialization",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	runRequestScopedFetch(b, r, "/serialize", opts)
+}
+
+func BenchmarkRequestScopedSerializePooled(b *testing.B) {
+	r := newRequestScopedBenchRenderer(IsolationAllowPooled)
+	defer r.Close()
+	opts := FetchOptions{
+		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
+		Context:         requestScopedBenchContext(true),
+		ContextIsPublic: true,
+		CachePartition:  "request-scoped-serialization",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	runRequestScopedFetch(b, r, "/serialize", opts)
+}
+
+func BenchmarkRequestScopedCacheHit(b *testing.B) {
+	r := newRequestScopedBenchRenderer(IsolationFresh)
+	defer r.Close()
+	cache := NewResponseCache(r, CacheConfig{TTL: time.Hour})
+	defer cache.Close()
+	opts := FetchOptions{
+		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationFresh, Cache: CachePolicyAuto},
+		Context:         requestScopedBenchContext(false),
+		ContextIsPublic: true,
+		CachePartition:  "request-scoped-cache",
+	}
+	// Prime the shared entry outside the timed loop.
+	res, status, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "https://example.test/cache-hit", nil), opts)
+	if err != nil || status != CacheMiss {
+		b.Fatalf("prime cache: %s %v", status, err)
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+	_ = res.Body.Close()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, status, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "https://example.test/cache-hit", nil), opts)
+		if err != nil || status != CacheHit {
+			b.Fatalf("cache hit: %s %v", status, err)
+		}
+		n, readErr := io.Copy(io.Discard, res.Body)
+		closeErr := res.Body.Close()
+		if readErr != nil || closeErr != nil || n == 0 {
+			b.Fatalf("cache hit read: bytes=%d readErr=%v closeErr=%v", n, readErr, closeErr)
+		}
+	}
+}
+
+func benchmarkRequestScopedCacheMiss(b *testing.B, isolation IsolationPolicy) {
+	r := newRequestScopedBenchRenderer(isolation)
+	defer r.Close()
+	cache := NewResponseCache(r, CacheConfig{TTL: time.Hour, MaxEntries: 4096})
+	defer cache.Close()
+	opts := FetchOptions{
+		Policy:          RenderPolicy{Visibility: Public, Isolation: isolation, Cache: CachePolicyAuto},
+		Context:         requestScopedBenchContext(false),
+		ContextIsPublic: true,
+		CachePartition:  "request-scoped-miss",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		target := fmt.Sprintf("https://example.test/cache-miss/%d", i)
+		res, status, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, target, nil), opts)
+		if err != nil || status != CacheMiss {
+			b.Fatalf("cache miss: %s %v", status, err)
+		}
+		n, readErr := io.Copy(io.Discard, res.Body)
+		closeErr := res.Body.Close()
+		if readErr != nil || closeErr != nil || n == 0 {
+			b.Fatalf("cache miss read: bytes=%d readErr=%v closeErr=%v", n, readErr, closeErr)
+		}
+	}
+}
+
+func BenchmarkRequestScopedCacheMissFresh(b *testing.B) {
+	benchmarkRequestScopedCacheMiss(b, IsolationFresh)
+}
+
+func BenchmarkRequestScopedCacheMissPooled(b *testing.B) {
+	benchmarkRequestScopedCacheMiss(b, IsolationAllowPooled)
+}
+
+// BenchmarkRequestScopedColdInit measures compiling the request-scoped bundle
+// and initializing/evaluating a fresh VM without rendering a request.
+func BenchmarkRequestScopedColdInit(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r := New(Config{
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("", requestScopedSSRBundle).WithDevReload(),
+			},
+		})
+		if err := r.Validate(context.Background()); err != nil {
+			_ = r.Close()
+			b.Fatal(err)
+		}
+		if err := r.Close(); err != nil {
 			b.Fatal(err)
 		}
 	}

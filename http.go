@@ -3,6 +3,7 @@ package pbssr
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,104 @@ type FetchOptions struct {
 	// CachePartition names the cache variant for a public render. Public renders
 	// with application Context need a partition for shared cache eligibility.
 	CachePartition string
+
+	// prepared holds the immutable input snapshot once an execution is
+	// prepared. Internal only; callers never set it.
+	prepared *preparedFetchInput
+}
+
+// maxRequestContextBytes bounds the once-per-execution JSON snapshot of
+// FetchOptions.Context.
+const maxRequestContextBytes int64 = 1 << 20
+
+// ErrRequestContextTooLarge indicates that the serialized FetchOptions.Context
+// exceeded the bounded per-execution snapshot limit.
+var ErrRequestContextTooLarge = errors.New("pbssr: request context too large")
+
+// preparedFetchInput is the immutable snapshot of Go-selected request inputs
+// used for rendering. Headers are cloned into FetchOptions and Context is
+// serialized once to bounded JSON before any VM acquisition, cache key
+// decision or background refresh.
+type preparedFetchInput struct {
+	contextJSON []byte
+	hasContext  bool
+}
+
+func cloneFetchHeaders(headers http.Header) http.Header {
+	if headers == nil {
+		return nil
+	}
+	return headers.Clone()
+}
+
+func marshalFetchContext(ctx any) ([]byte, error) {
+	raw, err := json.Marshal(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pbssr: encode request context: %w", err)
+	}
+	if int64(len(raw)) > maxRequestContextBytes {
+		return nil, fmt.Errorf("pbssr: encode request context: %w", ErrRequestContextTooLarge)
+	}
+	return raw, nil
+}
+
+// prepareFetchOptions snapshots caller-owned mutable inputs once. It is
+// idempotent so the exact same snapshot serves privacy evaluation, cache key
+// selection, rendering and SWR background refresh.
+func prepareFetchOptions(opts FetchOptions) (FetchOptions, error) {
+	if opts.prepared != nil {
+		return opts, nil
+	}
+	opts.HostResponseHeaders = cloneFetchHeaders(opts.HostResponseHeaders)
+	opts.RequestHeaders = cloneFetchHeaders(opts.RequestHeaders)
+	opts.SubrequestHeaders = cloneFetchHeaders(opts.SubrequestHeaders)
+	snap := &preparedFetchInput{}
+	if opts.Context != nil {
+		raw, err := marshalFetchContext(opts.Context)
+		if err != nil {
+			return FetchOptions{}, err
+		}
+		snap.contextJSON = raw
+		snap.hasContext = true
+		// Expose the snapshot as immutable JSON to host callbacks such as
+		// CacheConfig.KeyFunc. Rendering reads prepared.contextJSON directly.
+		opts.Context = json.RawMessage(raw)
+	}
+	opts.prepared = snap
+	return opts, nil
+}
+
+// prepareResolvedFetchOptions snapshots caller-owned mutable inputs once. It is
+// idempotent so the exact same snapshot serves cache key selection, rendering
+// and SWR background refresh.
+func prepareResolvedFetchOptions(resolved resolvedFetchOptions) (resolvedFetchOptions, error) {
+	if resolved.prepared != nil {
+		return resolved, nil
+	}
+	if resolved.FetchOptions.prepared != nil {
+		resolved.prepared = resolved.FetchOptions.prepared
+		return resolved, nil
+	}
+	opts, err := prepareFetchOptions(resolved.FetchOptions)
+	if err != nil {
+		return resolvedFetchOptions{}, err
+	}
+	resolved.FetchOptions = opts
+	resolved.prepared = opts.prepared
+	return resolved, nil
+}
+
+// callbackOptions returns a defensive copy for host callbacks. Mutating it
+// cannot change the prepared snapshot used for rendering or refresh.
+func (resolved resolvedFetchOptions) callbackOptions() FetchOptions {
+	opts := resolved.FetchOptions
+	if resolved.prepared != nil && resolved.prepared.hasContext {
+		opts.Context = json.RawMessage(bytes.Clone(resolved.prepared.contextJSON))
+	}
+	opts.HostResponseHeaders = cloneFetchHeaders(opts.HostResponseHeaders)
+	opts.RequestHeaders = cloneFetchHeaders(opts.RequestHeaders)
+	opts.SubrequestHeaders = cloneFetchHeaders(opts.SubrequestHeaders)
+	return opts
 }
 
 func isSupportedDocumentMethod(method string) bool {
@@ -139,7 +238,12 @@ func (r *Renderer) prepareFetch(req *http.Request, location url.URL) (*url.URL, 
 // Fetch calls the bundle's fetch(Request, context) entry and returns a buffered
 // HTTP response. The caller owns its response body.
 func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Response, error) {
-	return r.fetch(req, options, EvaluateRequestPrivacy(req, options))
+	prepared, err := prepareFetchOptions(options)
+	if err != nil {
+		r.emitIsolationDenied(req, "invalid_request_context", 0)
+		return nil, err
+	}
+	return r.fetch(req, prepared, EvaluateRequestPrivacy(req, prepared))
 }
 
 func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
@@ -154,6 +258,11 @@ func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision Reque
 }
 
 func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+	var err error
+	resolved, err = prepareResolvedFetchOptions(resolved)
+	if err != nil {
+		return nil, err
+	}
 	location, reqBody, err := r.prepareFetch(req, resolved.origin)
 	if err != nil {
 		return nil, err
@@ -172,7 +281,7 @@ func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOption
 
 	var out *http.Response
 	err = r.rt.Run(runCtx, runtime.RunOptions{AllowPooledVM: !decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
-		resp, err := r.fetchFromVM(v, location, req, options, reqBody)
+		resp, err := r.fetchFromVM(v, location, req, options, resolved.prepared, reqBody)
 		if err != nil {
 			return err
 		}
@@ -192,7 +301,13 @@ func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options 
 	if w == nil {
 		return errors.New("pbssr: ServeFetch requires a non-nil ResponseWriter")
 	}
-	return r.serveFetch(w, req, options, evaluateRequestPrivacy(req, options, w.Header()))
+	prepared, err := prepareFetchOptions(options)
+	if err != nil {
+		r.emitIsolationDenied(req, "invalid_request_context", 0)
+		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+		return err
+	}
+	return r.serveFetch(w, req, prepared, evaluateRequestPrivacy(req, prepared, w.Header()))
 }
 
 func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options FetchOptions, decision RequestPrivacyDecision) error {
@@ -212,6 +327,11 @@ func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options 
 
 func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) error {
 	decision.ApplyResponseHeaders(w.Header())
+	var err error
+	resolved, err = prepareResolvedFetchOptions(resolved)
+	if err != nil {
+		return err
+	}
 	location, reqBody, err := r.prepareFetch(req, resolved.origin)
 	if err != nil {
 		return err
@@ -229,15 +349,19 @@ func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, 
 	})
 
 	return r.rt.Run(runCtx, runtime.RunOptions{AllowPooledVM: !decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
-		return r.serveFetchFromVM(v, location, w, req, options, reqBody)
+		return r.serveFetchFromVM(v, location, w, req, options, resolved.prepared, reqBody)
 	})
 }
 
-func (r *Renderer) invokeFetchEntry(v *runtime.VM, location *url.URL, req *http.Request, options FetchOptions, reqBody []byte) (*goja.Object, int, http.Header, error) {
+func (r *Renderer) invokeFetchEntry(v *runtime.VM, location *url.URL, req *http.Request, options FetchOptions, input *preparedFetchInput, reqBody []byte) (*goja.Object, int, http.Header, error) {
 	vm := v.Goja()
-	data, err := runtime.ParseJSON(vm, options.Context)
-	if err != nil {
-		return nil, 0, nil, fmt.Errorf("pbssr: encode request context: %w", err)
+	data := goja.Null()
+	if input != nil && input.hasContext {
+		parsed, err := runtime.ParseJSON(vm, json.RawMessage(input.contextJSON))
+		if err != nil {
+			return nil, 0, nil, fmt.Errorf("pbssr: encode request context: %w", err)
+		}
+		data = parsed
 	}
 	init := vm.NewObject()
 	_ = init.Set("method", req.Method)
@@ -299,7 +423,8 @@ func (r *Renderer) invokeFetchEntry(v *runtime.VM, location *url.URL, req *http.
 		if !accepted {
 			_ = vm.Try(func() {
 				if stream := responseStream(vm, response); stream != nil {
-					tryStreamMethod(vm, stream, "cancel", vm.ToValue("invalid response metadata"))
+					scope := newResponseStreamScope(v)
+					scope.tryInvoke(stream, "cancel", vm.ToValue("invalid response metadata"))
 				}
 			})
 		}
@@ -355,8 +480,8 @@ func readResponseBytes(v *runtime.VM, response *goja.Object, maxRespBytes int64)
 	return bytes.Clone(rawBytes), nil
 }
 
-func (r *Renderer) fetchFromVM(v *runtime.VM, location *url.URL, req *http.Request, options FetchOptions, reqBody []byte) (*http.Response, error) {
-	response, code, header, err := r.invokeFetchEntry(v, location, req, options, reqBody)
+func (r *Renderer) fetchFromVM(v *runtime.VM, location *url.URL, req *http.Request, options FetchOptions, input *preparedFetchInput, reqBody []byte) (*http.Response, error) {
+	response, code, header, err := r.invokeFetchEntry(v, location, req, options, input, reqBody)
 	if err != nil {
 		return nil, err
 	}
@@ -384,8 +509,8 @@ func (r *Renderer) fetchFromVM(v *runtime.VM, location *url.URL, req *http.Reque
 	return out, nil
 }
 
-func (r *Renderer) serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, req *http.Request, options FetchOptions, reqBody []byte) error {
-	response, code, header, err := r.invokeFetchEntry(v, location, req, options, reqBody)
+func (r *Renderer) serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, req *http.Request, options FetchOptions, input *preparedFetchInput, reqBody []byte) error {
+	response, code, header, err := r.invokeFetchEntry(v, location, req, options, input, reqBody)
 	if err != nil {
 		return err
 	}

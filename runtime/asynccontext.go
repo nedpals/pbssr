@@ -33,6 +33,21 @@ type AsyncContextProvider interface {
 	Restore(snapshot any) (release func())
 }
 
+// StreamContextProvider is an optional extension implemented by providers that
+// can expose a request-scoped context for host-driven lazy work, such as
+// ReadableStream pulls and cancellation. The host restores the captured context
+// only while invoking those lazy callbacks during the same VM run; it is
+// propagation, never an isolation boundary.
+type StreamContextProvider interface {
+	CaptureStreamContext() any
+}
+
+// AsyncContextToken is an opaque, generation-bound async context snapshot.
+// Tokens become inert after their VM run ends, resets, is recycled or disposed.
+type AsyncContextToken struct {
+	snapshot asyncSnapshot
+}
+
 // asyncSnapshot pairs a provider snapshot with the VM run generation that
 // created it so stale snapshots from prior, canceled, or retired runs are
 // discarded rather than resurrected.
@@ -133,6 +148,41 @@ func (v *VM) restoreAsyncContext(snap asyncSnapshot) func() {
 	var value any
 	if snap.gen != 0 && snap.gen == v.runGen && (v.activeCtx == nil || v.activeCtx.Err() == nil) {
 		value = snap.value
+	}
+	release := v.asyncProvider.Restore(value)
+	if release == nil {
+		return noopAsyncRelease
+	}
+	return release
+}
+
+// CaptureStreamAsyncContext captures the provider's request-scoped streaming
+// context (or the current context when no stream extension is installed). The
+// token is tagged with the active run generation.
+func (v *VM) CaptureStreamAsyncContext() AsyncContextToken {
+	if v == nil || v.asyncProvider == nil || v.phase == vmPhaseDisposed {
+		return AsyncContextToken{}
+	}
+	if provider, ok := v.asyncProvider.(StreamContextProvider); ok {
+		if value := provider.CaptureStreamContext(); value != nil {
+			return AsyncContextToken{snapshot: asyncSnapshot{gen: v.runGen, value: value}}
+		}
+	}
+	return AsyncContextToken{snapshot: v.captureAsyncContext()}
+}
+
+// RestoreStreamAsyncContext restores a token while invoking lazy stream
+// callbacks on the VM owner. A generation mismatch after run end, reset,
+// recycle or disposal makes the token inert. Cancellation of the active run
+// does not suppress cleanup callbacks (such as stream cancellation) within
+// that same run.
+func (v *VM) RestoreStreamAsyncContext(token AsyncContextToken) func() {
+	if v == nil || v.asyncProvider == nil || v.phase != vmPhaseRunning {
+		return noopAsyncRelease
+	}
+	var value any
+	if token.snapshot.gen != 0 && token.snapshot.gen == v.runGen {
+		value = token.snapshot.value
 	}
 	release := v.asyncProvider.Restore(value)
 	if release == nil {

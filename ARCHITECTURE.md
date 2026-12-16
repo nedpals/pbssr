@@ -33,6 +33,45 @@ After the bundle loads, `initVM` records the enumerable keys on `globalThis`. Be
 
 `pbssr.ResponseCache` adds bounded LRU/TTL caching, singleflight coalescing for concurrent misses on the same key, and Stale-While-Revalidate background refreshes without external dependencies.
 
+### Ownership and lifetime layers
+
+Keep these six lifetimes separate; sharing one must not imply sharing another:
+
+1. **Compilation:** bundle source bytes become a validated Goja program for a configured global name. Compilation is keyed by source digest and contains no request data. A reload or changed source can produce a new candidate; only a validated candidate publishes.
+2. **VM / build generation:** each published runtime revision owns a bounded pool of initialized Goja VMs. A pooled VM retains its module-scope closures and JS heap across runs; run cleanup clears execution timers/tasks/storage and removes stray enumerable globals, which is not heap isolation. Reload, supersede, recycle, idle expiry and close discard or drain VMs from the old generation. Active owners finish on their original revision and dispose their VM on return.
+3. **Request / app instance:** every actual render prepares independent, bounded, JSON-compatible inputs and creates its own application objects inside `fetch()` (for example `createApp(initial)` creating a store, router and query client). The request scope covers the VM run, active/sub contexts, lazy response stream pulls, execution-scoped timers/async tasks and optional ALS propagation until response consumption finishes or the request cancels. A cache hit skips VM acquisition and app construction completely.
+4. **Backend / data cache:** databases, PocketBase records, remote APIs and application caches owned by the host. PBSSR does not discover dependencies or invalidate them automatically; the host changes/forwards data and explicitly invalidates response cache keys, partitions or prefixes when public data changes.
+5. **Shared response cache:** each renderer/site owns its `ResponseCache`. Entries, in-flight work and SWR refreshes are scoped to the canonical key (method, resolved origin, URL/path/query, `CachePartition`, `KeyFunc` variant, `Accept-Encoding` values) and the runtime publication revision. Hits bypass VM acquisition and rendering. The prepared input snapshot used for key/privacy decisions is the same snapshot used for miss rendering and permitted SWR refresh. Only audited public GET/HEAD responses that pass mandatory privacy, status, Vary, Set-Cookie and size checks are shared.
+6. **Browser state:** the client has its own JavaScript heap and may keep its own app instance, stores and router. Host-only `FetchOptions.Context` is the second argument to the JavaScript `fetch(request, context)` entry and is never automatically injected into HTML or browser bootstrap. Applications explicitly choose what becomes browser-visible bootstrap data.
+
+### Prepared request inputs and request-owned stream scope
+
+`FetchOptions.Context` is snapshotted to bounded JSON (currently 1 MiB) once per prepared execution, and mutable header sets are cloned in the same step. Caller maps/structs can therefore be mutated after preparation without racing with rendering or a background SWR refresh. Invalid or unrepresentable values (channels, functions, NaN, cycles, unsupported types) fail closed before VM acquisition, cache lookup or rendering rather than silently dropping context or changing privacy/cacheability. Cache `KeyFunc` callbacks receive a defensive copy of the serialized snapshot as `json.RawMessage`; rendering and refresh read the immutable snapshot directly. Standard Fetch `Request` semantics are preserved for method, canonical URL, optionally selected request headers and body. Incoming headers remain opt-in and host-only context stays separate from explicit browser bootstrap.
+
+`ServeFetch` and buffered `Fetch` read lazy `ReadableStream` pulls while the VM run is still active. The stream reader has explicit `open` → `reading` → `completed`/`failed` → `canceled` transitions; cleanup cancels best effort on stream error, overflow, writer failure, panic, timeout or disconnect, releases the reader lock, and ends with the run. Lazy pulls and cancel callbacks therefore execute with the run's `activeCtx`/`subCtx`, execution-scoped timers and `DispatchAsync` slots available. When the run ends, all unawaited timers are dropped, derived contexts are canceled and queued worker completions are discarded; no request-owned JS callback survives into the next pooled run. There is no `waitUntil` or detached JS task facility: Go workers must honor their context and own resources the request no longer needs, while returned completions are owner-only and optional.
+
+Optional ALS (`pbssr/asynccontext`, or `nodejs.New(nodejs.Options{EnableAsyncLocalStorage: true})`) propagates a run-scoped store through Goja Promise jobs, timers, host callbacks and `TryDispatchAsync` completions with generation-tagged snapshots. The `StreamContextProvider` extension also lets the runtime restore the most recent run-scoped frame around host-driven lazy stream pulls and cancellation within the same run; it is cleared at run start/end, reset, recycle and dispose, so expired tokens are inert and stale request access does not survive into another run. ALS remains context propagation only, not an authorization or heap-isolation boundary.
+
+### Safe module-scope definitions and request-scoped objects
+
+Safe at module scope: immutable function definitions, frozen constants, shared framework/library definitions, compiled template functions and dependency imports. Request-specific state belongs in objects created per execution in the entry handler, for example:
+
+```ts
+export function createApp(initial: InitialState) {
+  const authStore = createStore<AuthState>(() => ({ user: initial.user }));
+  const queryClient = new QueryClient();
+  const router = createAppRouter({ authStore, queryClient, initial });
+  return { authStore, queryClient, router };
+}
+
+export default async function fetch(request: Request, context: RenderContext) {
+  const app = createApp(context.initial);
+  return renderApplication(request, app);
+}
+```
+
+Do not keep request data, auth/session objects, per-tenant caches or mutable request counters in module-scope `let`/objects/arrays, on `globalThis`, or in third-party/native extensions that retain inputs or results. Clearing globals or using ALS is not a reset helper or a sandbox. The negative-control test in `request_scope_test.go` deliberately keeps a mutable singleton: fresh VMs reset it per request, while pooled VMs observe its increment and previous seed across runs. This is why `IsolationAllowPooled` is opt-in only for audited public, stateless or request-scoped bundles, and why authenticated/private requests always run fresh and are never shared.
+
 ### VM ownership and lifecycle
 
 A VM has one owner at a time. Register hooks in `Module.InitVM` and keep state specific to that VM in the hook closures. Modules can initialize different VMs concurrently. PBSSR calls hooks outside pool locks. Only the owner may use Goja or VM methods. A `DispatchAsync` worker must use Go data and return any Goja work as a completion for the owner.
@@ -105,7 +144,7 @@ Go code must cooperate with cancellation. Initialization and disposal hooks have
 
 The Fetch module lives in `pbssr/fetch`. `fetch.go` handles JS bindings and async dispatch. `target.go` validates and normalizes the HTTP(S) target before `transport.go` checks the route or destination policy on each hop. In-process dispatch requires `AllowFetch` and a handler. Outbound dispatch requires `AllowOutboundFetch` and the built-in transport in `outbound.go` checks resolved addresses at connection time. A custom `http.RoundTripper` owns the connection checks. Origin changes discard application headers and context values. `VM.Await` runs a single-threaded Goja multiplexer across due zero-delay and delayed timers, repeating intervals, ready `asyncDone` completions, and `activeCtx.Done()`, using one lazily allocated/reset Go deadline timer for the nearest heap deadline. `Promise.all([fetch('/a'), fetch('/b'), fetch('/c')])` therefore executes subrequests concurrently in Go while Goja itself is touched only on one goroutine. The per-run `SubContext()` signals cancellation to remaining subrequests.
 
-`Renderer.Fetch` handles `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` with bounded request bodies (`MaxRequestBodyBytes`, default 1 MiB) and response bodies (`MaxResponseBodyBytes`), reading raw bytes so binary payloads and buffered `ReadableStream` responses stay intact. `Renderer.ServeFetch` streams `ReadableStream` responses directly to an `http.ResponseWriter` chunk by chunk, calling `http.Flusher.Flush()` after each chunk. React 19 `renderToReadableStream` flushes its initial `<Suspense>` shell to the client before slow async subrequests finish.
+`Renderer.Fetch` handles `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` with bounded request bodies (`MaxRequestBodyBytes`, default 1 MiB) and response bodies (`MaxResponseBodyBytes`), reading raw bytes so binary payloads and buffered `ReadableStream` responses stay intact. `Renderer.ServeFetch` streams `ReadableStream` responses directly to an `http.ResponseWriter` chunk by chunk, calling `http.Flusher.Flush()` after each chunk. React 19 `renderToReadableStream` flushes its initial `<Suspense>` shell to the client before slow async subrequests finish. Both buffered and streaming readers stay inside the active VM run across lazy pulls; the stream scope and ALS restore behavior are described in [Prepared request inputs and request-owned stream scope](#prepared-request-inputs-and-request-owned-stream-scope).
 
 ### Web platform, Go-backed `Intl`, and `crypto.subtle`
 
@@ -150,7 +189,7 @@ exposes `$ssr.fetch`, `$ssr.isSubrequest`, and `$ssr.stats` in `pb_hooks` VMs.
 
 Goja is a pure-Go ECMAScript interpreter without a JIT compiler. Several constraints remain inherent to the engine and bundle model:
 
-- Module-scoped JS singletons on pooled VMs: `reset()` clears Web Storage and timers and attempts to remove new enumerable globals, but JS module-scoped closures (`let cache = ...` or a shared store created at module load time) persist across pooled renders. Create request state inside `fetch()`. Audit bundle dependencies and data loaded from APIs before you enable VM reuse.
+- Module-scoped JS singletons on pooled VMs: `reset()` clears Web Storage and timers and attempts to remove new enumerable globals, but JS module-scoped closures (`let cache = ...` or a shared store created at module load time) persist across pooled renders. Create request state inside `fetch()` via an app factory as shown above; see the negative-control test in `request_scope_test.go`. Audit bundle dependencies and data loaded from APIs before you enable VM reuse.
 - Memory scales linearly with `PoolSize`: Each pooled `*goja.Runtime` holds its own JS heap for the bundle (~1.45 MiB per VM for the minimal React 19 fixture, and higher for large router/editor bundles). Size `PoolSize` and `MaxConcurrent` to container RAM and configure `MaxRendersPerVM` and `MaxIdleTime`.
 - Execution-scoped timers, not a persistent event loop: `setTimeout` positive delays, `setInterval`, and `setImmediate` are scheduled only while a run is active and are bounded by `RenderTimeout`, `MaxPendingTimers` (active zero-delay/delayed/interval timers), and the cumulative `MaxTimerTicks` budget (`runtime.ErrTimerTickLimit`). Unawaited timers (such as a 5-minute background cache timer) are discarded at run end and never extend a completed render, while awaited timers remain eligible during the execution and stream pulls. Positive-delay and interval timers created during `InitVM`/`Warmup` are dropped; zero-delay initialization callbacks may run in the first request. There are no Node timer handle APIs (`ref`/`unref`), detached JS tasks/`waitUntil`, per-timer goroutines, or public clock injection hooks.
 - Direct `$app` cancellation: Subrequests through `fetch()` receive the render `context.Context` and must honor cancellation when `RenderTimeout` expires. Direct `$app` queries bound via `pocketbase.BindJSVM` run synchronously in Go until the query returns because PocketBase's `core.App` query helpers do not accept a per-call context.

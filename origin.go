@@ -56,6 +56,10 @@ func NewTrustedProxyPolicy(peers []netip.Addr, origins []string) (*TrustedProxyP
 type resolvedFetchOptions struct {
 	FetchOptions
 	origin url.URL
+	// prepared is a single immutable snapshot of mutable inputs (headers and
+	// serialized Context) created once per prepared execution. It is shared by
+	// cache key selection, miss rendering and permitted background refresh.
+	prepared *preparedFetchInput
 }
 
 func resolveFetchOptions(req *http.Request, opts FetchOptions, proxy *TrustedProxyPolicy) (resolvedFetchOptions, error) {
