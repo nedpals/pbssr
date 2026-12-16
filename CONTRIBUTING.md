@@ -17,7 +17,7 @@ The Go runtime and the npm package live side by side under `pbssr/`:
 - `pbssr/nodejs/`: separate Go sub-module wrapping `goja_nodejs`.
 - `pbssr/examples/vanilla/`: zero-bundler Go + JS starter app.
 - `pbssr/examples/routing/`: two-page React + Vite app with shared route definitions, per-route data, 404 status, and client navigation.
-- `pbssr/examples/ssr-fixtures/`: bundled React 19, Preact, Vue 3, Svelte 5 (sync and async), and Solid 1 integration tests.
+- `pbssr/examples/ssr-fixtures/`: bundled React 19, Preact, Vue 3, Svelte 5 (sync and async), and Solid 1 (sync, async, and streaming) integration tests.
 - `pbssr/examples/email-delivery/`: pinned external module with offline stdlib MIME, `go-mail`, PocketBase, and Resend delivery examples.
 
 Keep the core `pbssr` Go module free of PocketBase, `goja_nodejs`, provider mail SDKs, and CGO dependencies. Optional integrations belong in their own sub-modules, external examples, or npm subpaths.
@@ -55,9 +55,10 @@ pnpm install --frozen-lockfile && pnpm run build
 PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -race -run '^TestDocumentBrowser$' -v
 ```
 
-The Svelte 5 sync/async and Solid 1 browser fixture checks hydration, head and CSS
-markers, CSP nonces, and interactions in Chromium. It uses the fixture package's
-Playwright dependency and runs separately from the default fixture test suite.
+The Svelte 5 sync/async and Solid 1 sync/async/streaming browser fixture checks
+hydration, head and CSS markers, CSP nonces, and interactions in Chromium. It uses
+the fixture package's Playwright dependency and runs separately from the default
+fixture test suite.
 
 ```sh
 cd pbssr/examples/ssr-fixtures

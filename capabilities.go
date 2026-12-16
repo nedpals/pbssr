@@ -221,7 +221,7 @@ func CapabilitiesForConfig(cfg EffectiveConfig) CapabilityReport {
 			{ID: "web.crypto", Status: CapabilityPartial, Notes: "crypto.getRandomValues, crypto.randomUUID, and subtle SHA-1/256/384/512 digest + raw HMAC importKey/sign/verify only; not full Web Crypto"},
 			{ID: "web.crypto.subtle", Status: CapabilityPartial, Notes: "SHA-1/256/384/512 digest and raw HMAC importKey/sign/verify only; not full Web Crypto"},
 			{ID: "web.intl", Status: CapabilityPartial, Notes: "Go-backed Intl with Gregorian/Latin formatting and IANA timezones; not full ECMA-402/CLDR parity"},
-			{ID: "web.timers", Status: CapabilityPartial, Notes: "queueMicrotask, setImmediate, and zero-delay setTimeout drain only; positive delays and repeating intervals are not wall-clock scheduled"},
+			{ID: "web.timers", Status: CapabilityPartial, Notes: "execution-scoped setTimeout/setInterval/setImmediate and MessageChannel with bounded positive delays, clearing, and cumulative tick limits; no persistent event loop or Node timer handles"},
 			{ID: "web.storage", Status: CapabilityPartial, Notes: "per-request in-memory localStorage and sessionStorage cleared between pooled runs; not persistent browser storage"},
 			{ID: "web.performance", Status: CapabilityPartial, Notes: "performance.now, timeOrigin, and bounded User Timing marks/measures only; not full Performance API"},
 

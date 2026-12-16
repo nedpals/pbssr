@@ -353,6 +353,10 @@ These are current `pbssr.Config` defaults. See the [security model](docs/securit
 | `PoolSize` | `MaxConcurrent` | Max idle initialized VMs kept warm across GC cycles |
 | `MaxRendersPerVM` | `500` | Recycles pooled VMs to bound JS module-cache heap growth |
 | `MaxIdleTime` | `5m` | Evicts idle VMs on subsequent acquisition |
+| `MaxPendingAsync` | `32` | Max unsettled `DispatchAsync` tasks per run |
+| `MaxAsyncWorkers` | `256` | Max concurrent runtime async worker slots |
+| `MaxPendingTimers` | `4096` | Max active execution-scoped timers (zero-delay, delayed, and intervals) per VM; overflow throws a JS `TypeError` |
+| `MaxTimerTicks` | `4096` | Cumulative timer callbacks per execution; exceeding returns `runtime.ErrTimerTickLimit` |
 | `MaxFetchCount` | `32` | Max `fetch()` calls per render |
 | `MaxConcurrentFetches` | `4` | Active JS fetch calls per render, including uploads |
 | `MaxTotalFetchBytes` | `32 MiB` | Combined JS fetch request and response bodies per render |
@@ -575,8 +579,21 @@ Import the optional `github.com/nedpals/playground/pbssr/fetch/fetchtest` packag
 | --- | --- |
 | Fetch and URL | `fetch` (including `ReadableStream` request bodies), `Request` (`redirect`, `clone()`), `Response` (`clone()`, `json()`, `redirect()`, `error()`, `bytes()`, `formData()`), `Headers` (`getSetCookie()`), `URL` (`canParse()`, `parse()`), `URLSearchParams`, `FormData` (URL-encoded and binary-preserving multipart), `Blob`, `File` |
 | Web Streams | `ReadableStream` (`from()`, `tee()`, `pipeTo()`, `pipeThrough()`, `for await...of` via `Symbol.asyncIterator`), `WritableStream`, `TransformStream`, `TextEncoderStream` (split UTF-16 surrogate pairs), `TextDecoderStream` (streaming UTF-8, `fatal`, `ignoreBOM`) |
-| Core platform | `TextEncoder`, `TextDecoder`, `AbortController`, `AbortSignal`, `Event`, `CustomEvent`, `EventTarget`, `DOMException`, `MessageChannel`, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, `performance.now()`, `console`, per-request `localStorage` and `sessionStorage` |
+| Core platform | `TextEncoder`, `TextDecoder`, `AbortController`, `AbortSignal` (including `AbortSignal.timeout(ms)`), `Event`, `CustomEvent`, `EventTarget`, `DOMException`, `MessageChannel`, `structuredClone`, `queueMicrotask`, `atob`/`btoa`, `performance.now()`, `console`, per-request `localStorage` and `sessionStorage` |
+| Timers | Execution-scoped `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `setImmediate`, `clearImmediate` with callback arguments, positive delays, repeating intervals, clearing, and bounded budgets |
 | Go-backed `Intl` and `crypto` | `Intl.DateTimeFormat` (real IANA `timeZone` via `time.LoadLocation`), `Intl.NumberFormat`, `Intl.Collator`, `Intl.PluralRules`, `Intl.ListFormat`, `Intl.Locale`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (`digest` SHA-1/256/384/512, HMAC `importKey`/`sign`/`verify`) |
+
+### Execution-scoped timers
+
+PBSSR timers are owned by the active VM execution, not a persistent process event loop:
+
+- **Scheduling and ordering:** Zero-delay timers (`setTimeout(fn, 0)`, `setImmediate`, and `MessageChannel` delivery) use a FIFO queue. Positive-delay timers and intervals use a min-heap ordered by `(dueTime, insertionSeq)`, so equal deadlines fire in insertion order. `VM.Await` multiplexes ready host completions (`DispatchAsync`), due timers, zero-delay work, and run cancellation without busy waiting; timers scheduled by a stream producer stay eligible while the stream is consumed inside the execution scope.
+- **Delay conversion:** `NaN`, `±Infinity`, and nonpositive delays become `0`. Finite delays greater than `2147483647` ms clamp to `2147483647` ms. Non-function handlers return `0` without evaluating string code, and callback arguments are forwarded.
+- **Intervals and clearing:** `setInterval` re-arms at `now + interval` after each callback finishes (no catch-up bursts) only if the interval was not cleared during the callback and the execution is still active. `clearTimeout`, `clearInterval`, and `clearImmediate` accept timer IDs and free pending capacity immediately.
+- **Lifetime and initialization:** Positive-delay and interval timers created during `InitVM`, `Validate`, or `Warmup` are returned as IDs without retaining callbacks; existing zero-delay initialization timers may run during the first request. Run end, cancellation, validation, failed warmup, reload, disposal, and shutdown clear all remaining timers. A completed render never waits for unrelated pending timers, and pooled runs never observe expired timers from prior runs.
+- **Budgets and errors:** `MaxPendingTimers` (default `4096`) bounds active zero-delay, delayed, and interval timers together; overflow throws a JS `TypeError` (`pbssr: pending timer limit reached`). `MaxTimerTicks` (default `4096`) is a cumulative per-execution callback budget across all timer kinds; exhaustion returns `runtime.ErrTimerTickLimit` (`pbssr: timer tick limit reached`). `VM.DrainZeroTimers(settled)` remains available for extension compatibility and respects the cumulative budget.
+- **Abort and async context:** `AbortSignal.timeout(ms)` uses the positive-delay timer and cancellation propagates to in-flight `fetch()` subrequests. Optional `pbssr/asynccontext` snapshots are captured per timer/interval across delayed callbacks and independent Promise branches using generation expiry.
+- **Non-goals:** No persistent event loop process, detached JS tasks/`waitUntil`, Node timer handle APIs (`ref`/`unref`), per-timer goroutines, or public injectable clock API. Host Go services own detached background work; timers remain bounded by `RenderTimeout`, `MaxPendingTimers`, and `MaxTimerTicks`. Timers do not relax fresh/private VM isolation.
 
 ### Optional `pbssr/nodejs` module and custom extensions
 
@@ -620,7 +637,7 @@ rt := runtime.New(runtime.Config{
 ```
 
 - **Supported surface:** `new AsyncLocalStorage()`, `als.run(store, callback, ...args)`, and `als.getStore()` backed by immutable copy-on-write frames so concurrent `Promise.all` branches and independent `AsyncLocalStorage` instances do not interfere.
-- **Propagated async boundaries:** Goja Promises / `async`/`await` / `queueMicrotask` (via the single runtime-owned Goja `AsyncContextTracker` adapter), zero-delay timers (`setTimeout`, `setInterval`, `setImmediate`), `MessageChannel` (`postMessage` delivery), and `VM.TryDispatchAsync` / `VM.DispatchAsync` completions (which automatically covers `pbssr/fetch` subrequests and async extensions).
+- **Propagated async boundaries:** Goja Promises / `async`/`await` / `queueMicrotask` (via the single runtime-owned Goja `AsyncContextTracker` adapter), execution-scoped timers (`setTimeout` including positive delays, `setInterval`, `setImmediate`), `MessageChannel` (`postMessage` delivery), and `VM.TryDispatchAsync` / `VM.DispatchAsync` completions (which automatically covers `pbssr/fetch` subrequests and async extensions).
 - **Provider seam and duplicate rejection:** Custom modules can register a single `runtime.AsyncContextProvider` (`Capture() any`, `Restore(snapshot any) (release func())`) per VM via `vm.SetAsyncContextProvider(provider)`. Duplicate registration returns `runtime.ErrDuplicateAsyncContextProvider` without overwriting the existing provider. Calling `nodejs.Init` (the raw `*goja.Runtime` escape hatch) with `EnableAsyncLocalStorage: true` fails explicitly with `nodejs.ErrAsyncLocalStorageRequiresModule` because it lacks `*runtime.VM` lifecycle hooks.
 - **Generation expiry:** Every captured snapshot is tagged with the active VM run generation. Snapshots from bundle initialization, prior pooled runs, canceled runs, recycled VMs, or shut-down runtimes are discarded and cannot resurrect expired request state.
 - **Unsupported Node `async_hooks` APIs:** `enterWith`, `exit`, `disable`, `AsyncLocalStorage.bind`, `AsyncLocalStorage.snapshot`, `AsyncResource`, `createHook`, `executionAsyncId`, `triggerAsyncId`, and `asyncWrapProviders` are intentionally omitted rather than partially stubbed.
@@ -1030,7 +1047,7 @@ Because fast `vite dev` (`dev.mode: 'node'`) runs your server entry in Node whil
 | JS engine | V8 with JIT compilation | Pure-Go ECMAScript interpreter (no JIT) |
 | Syntax target | Native Node ESM (ES2022+) | Compiled ES2020 IIFE bundle |
 | Node built-ins | Full Node standard library | Disabled by default; `Buffer`, `util`, and `url` require `pbssr/nodejs` |
-| Timers | Real wall-clock `setTimeout` and `setInterval` | Microtasks and `delay <= 0` drain; `delay > 0` timers are ignored |
+| Timers | Real wall-clock `setTimeout` and `setInterval` on a persistent event loop | Execution-scoped `setTimeout`/`setInterval` with positive delays and clamping inside the render/stream execution; budgets (`MaxPendingTimers`, `MaxTimerTicks`), timeout, cancellation, and run end clear pending timers; no persistent event loop or Node `ref`/`unref` handles |
 | `Intl` / CLDR | Full ICU data from Node | Go-backed `Intl` with common locales and English month/weekday fallback |
 | `fetch` routing | Resolves root-relative URLs to Vite `server.proxy` over loopback | Explicit route and handler for in-process Fetch. Outbound Fetch requires a destination grant and the built-in transport checks IP addresses when it connects |
 | Error behavior | Logs error and falls back to the SPA shell | HTTP errors by default, with `OnError` and opt-in page fallback |

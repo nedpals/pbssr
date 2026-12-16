@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -224,55 +225,101 @@ func installPerformanceAPI(vm *goja.Runtime, v *VM) {
 	_ = vm.Set("performance", perfObj)
 }
 
-// installTimers registers non-blocking timer globals backed by per-run
-// state on v (reset between runs). MessageChannel/MessagePort are
-// installed by shims/events.js on top of setTimeout.
+const maxTimerDelayMillis = 2147483647
+
+// timerDelayDuration applies timer delay conversion: NaN, ±Infinity, and
+// non-positive values become 0; finite values above math.MaxInt32 ms clamp to
+// math.MaxInt32 ms instead of overflowing; fractional milliseconds truncate.
+func timerDelayDuration(val goja.Value) time.Duration {
+	f := val.ToFloat()
+	if math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+		return 0
+	}
+	if f > maxTimerDelayMillis {
+		return time.Duration(maxTimerDelayMillis) * time.Millisecond
+	}
+	ms := int64(f)
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// installTimers registers execution-scoped timer globals backed by VM state
+// (cleared at run start/end boundaries and disposal). MessageChannel/MessagePort
+// are installed by shims/events.js on top of setTimeout.
 func installTimers(vm *goja.Runtime, v *VM) {
-	schedule := func(call goja.FunctionCall, immediate bool) goja.Value {
+	type timerKind uint8
+	const (
+		kindTimeout timerKind = iota
+		kindInterval
+		kindImmediate
+	)
+
+	schedule := func(call goja.FunctionCall, kind timerKind) goja.Value {
 		fn, ok := goja.AssertFunction(call.Argument(0))
 		if !ok {
 			return vm.ToValue(0)
 		}
-		firstArg := 1
-		var delay int64
-		if !immediate {
-			firstArg = 2
-			delay = call.Argument(1).ToInteger()
+		firstArg := 2
+		var delay time.Duration
+		if kind == kindImmediate {
+			firstArg = 1
+		} else {
+			delay = timerDelayDuration(call.Argument(1))
 		}
 		v.nextTimerID++
 		id := v.nextTimerID
-		// Preserve bundle initialization timers for the first run. Positive
-		// delays and cleanup hooks never need to retain a JS callback.
-		if delay > 0 || v.disposed || (v.activeCtx != nil && !v.InRun()) {
+		var keep bool
+		switch v.phase {
+		case vmPhaseRunning:
+			keep = true
+		case vmPhaseInit:
+			// Preserve existing zero-delay initialization callbacks for the
+			// first run, but never retain positive-delay or interval timers
+			// during initVM/Validate/Warmup.
+			keep = kind != kindInterval && delay == 0
+		case vmPhaseIdle, vmPhaseDisposed:
+			keep = false
+		}
+		if !keep {
 			return vm.ToValue(id)
 		}
-		if len(v.timers) >= v.maxPendingTimers {
+		if len(v.timers) >= v.pendingTimerLimit() {
 			panic(vm.NewTypeError("pbssr: pending timer limit reached"))
 		}
-		entry := timerEntry{
-			id:       id,
-			fn:       fn,
-			asyncCtx: v.captureAsyncContext(),
+		entry := &timerEntry{
+			id:        id,
+			fn:        fn,
+			asyncCtx:  v.captureAsyncContext(),
+			interval:  kind == kindInterval,
+			delay:     delay,
+			heapIndex: -1,
 		}
 		if len(call.Arguments) > firstArg {
 			entry.args = append([]goja.Value(nil), call.Arguments[firstArg:]...)
 		}
-		v.timers[id] = v.zeroTimers.PushBack(entry)
+		v.timers[id] = entry
+		if delay <= 0 {
+			v.pushZeroTimer(entry)
+		} else {
+			entry.due = v.clock.now().Add(delay)
+			v.pushTimerHeap(entry)
+		}
 		return vm.ToValue(id)
 	}
-	setTimer := func(call goja.FunctionCall) goja.Value { return schedule(call, false) }
-	setImmediate := func(call goja.FunctionCall) goja.Value { return schedule(call, true) }
+
+	setTimeout := func(call goja.FunctionCall) goja.Value { return schedule(call, kindTimeout) }
+	setInterval := func(call goja.FunctionCall) goja.Value { return schedule(call, kindInterval) }
+	setImmediate := func(call goja.FunctionCall) goja.Value { return schedule(call, kindImmediate) }
 	clearTimer := func(call goja.FunctionCall) goja.Value {
 		id := call.Argument(0).ToInteger()
-		if elem := v.timers[id]; elem != nil {
-			v.zeroTimers.Remove(elem)
-			delete(v.timers, id)
-		}
+		v.cancelTimer(id)
 		return goja.Undefined()
 	}
-	_ = vm.Set("setTimeout", setTimer)
+	_ = vm.Set("setTimeout", setTimeout)
 	_ = vm.Set("clearTimeout", clearTimer)
-	_ = vm.Set("setInterval", setTimer)
+	_ = vm.Set("setInterval", setInterval)
 	_ = vm.Set("clearInterval", clearTimer)
 	_ = vm.Set("setImmediate", setImmediate)
 	_ = vm.Set("clearImmediate", clearTimer)

@@ -97,7 +97,7 @@ func (v *VM) SetAsyncContextProvider(provider AsyncContextProvider) error {
 	if v == nil || v.vm == nil {
 		return errors.New("pbssr: nil VM")
 	}
-	if v.disposed {
+	if v.phase == vmPhaseDisposed {
 		return ErrDisposedVM
 	}
 	if provider == nil {
@@ -114,7 +114,7 @@ func (v *VM) SetAsyncContextProvider(provider AsyncContextProvider) error {
 }
 
 func (v *VM) captureAsyncContext() asyncSnapshot {
-	if v == nil || v.asyncProvider == nil || v.disposed {
+	if v == nil || v.asyncProvider == nil || v.phase == vmPhaseDisposed {
 		return asyncSnapshot{}
 	}
 	if v.activeCtx != nil && v.activeCtx.Err() != nil {
@@ -127,7 +127,7 @@ func (v *VM) captureAsyncContext() asyncSnapshot {
 }
 
 func (v *VM) restoreAsyncContext(snap asyncSnapshot) func() {
-	if v == nil || v.asyncProvider == nil || v.disposed {
+	if v == nil || v.asyncProvider == nil || v.phase == vmPhaseDisposed {
 		return noopAsyncRelease
 	}
 	var value any

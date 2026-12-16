@@ -73,10 +73,12 @@ type Config struct {
 	// MaxAsyncWorkers bounds workers across this runtime, including canceled
 	// work until it exits. Nonpositive defaults to 256.
 	MaxAsyncWorkers int
-	// MaxPendingTimers bounds queued zero-delay timers. Nonpositive defaults to 4096.
+	// MaxPendingTimers bounds active execution-scoped timers (zero-delay, delayed,
+	// and intervals). Nonpositive defaults to 4096.
 	MaxPendingTimers int
-	// MaxTimerTicks limits zero-delay timer ticks drained while awaiting a promise.
-	// Zero defaults to 4096.
+	// MaxTimerTicks limits cumulative timer callbacks per execution (zero-delay,
+	// delayed, and interval). Zero defaults to 4096. Exhaustion returns
+	// ErrTimerTickLimit.
 	MaxTimerTicks int
 	// ExposeWindow aliases globalThis.window to globalThis for browser-assumed bundles.
 	// False by default so universal frameworks detect SSR via `typeof window === 'undefined'`.
@@ -141,6 +143,7 @@ type Runtime struct {
 	checks     chan struct{}
 	slots      chan struct{}
 	workers    chan struct{}
+	clock      timerClock
 
 	closing      chan struct{}
 	drained      chan struct{}
@@ -189,7 +192,7 @@ func (cfg Config) Normalized() Config {
 		cfg.MaxAsyncWorkers = 256
 	}
 	if cfg.MaxPendingTimers <= 0 {
-		cfg.MaxPendingTimers = 4096
+		cfg.MaxPendingTimers = defaultMaxPendingTimers
 	}
 	if cfg.MaxRendersPerVM == 0 {
 		cfg.MaxRendersPerVM = defaultMaxRendersPerVM
@@ -223,6 +226,7 @@ func NewWithEntryCheck(cfg Config, check func(*goja.Object, string) error) *Runt
 		abort: abort, cancelActive: cancel,
 		workers: make(chan struct{}, cfg.MaxAsyncWorkers),
 		checks:  make(chan struct{}, 1),
+		clock:   realTimerClock{},
 	}
 	if cfg.MaxConcurrent > 0 {
 		r.slots = make(chan struct{}, cfg.MaxConcurrent)
@@ -710,6 +714,7 @@ func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
 		return fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
 	}
 	v.entry = globalObj.ToObject(gojaVM)
+	v.phase = vmPhaseIdle
 	v.created = true
 	r.vmCreations.Add(1)
 	return nil

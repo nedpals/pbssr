@@ -147,6 +147,10 @@ if (typeof AbortSignal === 'undefined') {
     }
     _abort(reason) {
       if (this.aborted) return;
+      if (this._timeoutID !== undefined && this._timeoutID !== null) {
+        clearTimeout(this._timeoutID);
+        this._timeoutID = null;
+      }
       this.aborted = true;
       this.reason = reason !== undefined ? reason : new DOMException('The operation was aborted.', 'AbortError');
       const evt = new Event('abort');
@@ -164,7 +168,10 @@ if (typeof AbortSignal === 'undefined') {
       const s = new AbortSignal();
       const delay = Number(ms);
       const err = new DOMException('The operation timed out.', 'TimeoutError');
-      setTimeout(() => s._abort(err), Number.isFinite(delay) && delay > 0 ? delay : 0);
+      s._timeoutID = setTimeout(() => {
+        s._timeoutID = null;
+        s._abort(err);
+      }, Number.isFinite(delay) && delay > 0 ? delay : 0);
       return s;
     }
     static any(signals) {

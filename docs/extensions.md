@@ -74,8 +74,8 @@ Register per-VM hooks inside `InitVM(v *runtime.VM)`:
 | Hook | Order across modules | When it runs |
 | --- | --- | --- |
 | `v.OnRunStart(func(context.Context) error)` | Forward (registration order) | At the start of each run after the run context and async queue are installed. First error or panic skips remaining starts and the run callback. |
-| `v.OnRunEnd(func())` | Reverse (LIFO) | On every run exit after pending async tasks are canceled and zero-delay timers are cleared—even if `OnRunStart` failed partway or the run panicked. Must tolerate skipped starts. |
-| `v.OnReset(func())` | Reverse (LIFO) | Only on successful pooled runs eligible for reuse, immediately before clearing `localStorage`, `sessionStorage`, and stray globals. |
+| `v.OnRunEnd(func())` | Reverse (LIFO) | On every run exit after pending async tasks are canceled and all execution-scoped timers (zero-delay, delayed, and intervals) are cleared—even if `OnRunStart` failed partway or the run panicked. Must tolerate skipped starts. |
+| `v.OnReset(func())` | Reverse (LIFO) | Only on successful pooled runs eligible for reuse, immediately before clearing `localStorage`, `sessionStorage`, stray globals, and any residual timers. |
 | `v.OnDispose(func())` | Reverse (LIFO) | Exactly once when a VM is discarded: failed initialization, fresh runs, errors, timeouts, `MaxRendersPerVM` recycling, `MaxIdleTime` eviction, reload retirement, or `Close`/`Shutdown`. |
 
 ### Failure cleanup rules
@@ -89,6 +89,34 @@ Register per-VM hooks inside `InitVM(v *runtime.VM)`:
   leaves the previously published revision and idle pool intact.
 - Cleanup panics in `OnRunEnd`, `OnReset`, or `OnDispose` are recovered per hook so
   remaining peer hooks still execute, and the affected VM is retired.
+
+### Execution-scoped timers and scheduling
+
+JavaScript timers (`setTimeout`, `setInterval`, `setImmediate`, and
+`MessageChannel`) are owned by the active VM execution, not a persistent Node-like
+event loop:
+
+- Timer callbacks run only on the owning goroutine inside `VM.Await` (or
+  `VM.DrainZeroTimers` for zero-delay drain compatibility). Delayed timers and
+  intervals are multiplexed with `TryDispatchAsync` completions and context
+  cancellation; callbacks never run on worker goroutines.
+- During `InitVM`/`Warmup`/`Validate` (outside an active run), zero-delay
+  initialization callbacks may be retained for the first request, but
+  positive-delay and interval timers return an ID without retaining callbacks.
+  Cleanup hooks should not schedule timers.
+- `MaxPendingTimers` bounds active zero-delay, delayed, and interval timers
+  together; `MaxTimerTicks` is a cumulative per-execution callback budget and
+  exhaustion returns `runtime.ErrTimerTickLimit`. Clearing a timer frees pending
+  capacity immediately; active intervals hold one slot until cleared or the run
+  ends.
+- Run end, cancellation, timeout, reload, retirement, and disposal clear all
+  timers before `OnRunEnd`/`OnDispose` hooks. `AbortSignal.timeout(ms)` uses the
+  same scheduler and its listeners must still guard against expired runs.
+- Extensions that need detached background work must own it in Go (for example a
+  host service or a well-bounded `TryDispatchAsync` worker) rather than relying on
+  unawaited JS timers. Do not add per-timer goroutines, timer handle `ref`/`unref`
+  APIs, `waitUntil`, or a public clock API to core config; deterministic tests use
+  the runtime's internal clock seam.
 
 ## 4. Async admission (`TryDispatchAsync`, bounds, cancellation, stale completions)
 
@@ -139,7 +167,10 @@ Key guarantees and author obligations:
   touch the VM or contaminate a later run.
 - **AbortSignal cleanup:** If you attach an `AbortSignal` listener on the VM owner,
   guard it against `subCtx.Err() != nil` and detach it in `v.OnRunEnd(...)` so a
-  retained signal from a previous run cannot fire later.
+  retained signal from a previous run cannot fire later. `AbortSignal.timeout(ms)`
+  schedules an execution-scoped positive-delay timer; in-flight Fetch subrequests
+  are canceled through their task context when it fires, and the timeout timer is
+  discarded at run end if the operation completes normally.
 
 ## 5. Native privileges and security boundaries
 

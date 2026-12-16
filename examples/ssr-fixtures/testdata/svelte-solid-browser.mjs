@@ -35,6 +35,28 @@ const cases = [
     buttonColor: 'rgb(30, 120, 200)',
     solidHydration: true,
   },
+  {
+    name: 'solid',
+    url: process.argv[3],
+    path: '/async',
+    title: 'Browser async inside Goja',
+    asyncContent: 'async data for Browser',
+    nonce: 'pbssr-solid-nonce',
+    color: 'rgb(70, 80, 90)',
+    buttonColor: 'rgb(30, 120, 200)',
+    solidHydration: true,
+  },
+  {
+    name: 'solid',
+    url: process.argv[3],
+    path: '/stream',
+    title: 'Browser async inside Goja',
+    asyncContent: 'async data for Browser',
+    nonce: 'pbssr-solid-nonce',
+    color: 'rgb(70, 80, 90)',
+    buttonColor: 'rgb(30, 120, 200)',
+    solidHydration: true,
+  },
 ];
 
 const browser = await chromium.launch();
@@ -57,6 +79,12 @@ try {
       `default-src 'self'; script-src 'self' 'nonce-${current.nonce}'; style-src 'self'; base-uri 'none'; object-src 'none'`,
       `${current.name}: content-security-policy`,
     );
+    if (current.asyncContent) {
+      await page.waitForFunction(
+        (expected) => document.getElementById('async-content')?.textContent === expected,
+        current.asyncContent,
+      );
+    }
 
     const state = await page.evaluate(({ solidHydration }) => {
       const main = document.querySelector('main[data-framework]');

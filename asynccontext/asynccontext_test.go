@@ -207,6 +207,78 @@ func TestMessageChannelPostMessageAndTimers(t *testing.T) {
 	}
 }
 
+func TestDelayedTimersAndIntervalsPreserveAsyncLocalStorage(t *testing.T) {
+	rt := runtime.New(runtime.Config{
+		RenderTimeout: 2 * time.Second,
+		Bundle: runtime.BundleBytes("als-delayed.cjs", []byte(`
+			const als = new AsyncLocalStorage();
+			globalThis.__PB_SSR__ = {
+				async run() {
+					const [delayed, nested, interval, branch] = await Promise.all([
+						als.run({ id: 'delayed' }, () => new Promise(resolve => {
+							setTimeout(() => resolve(als.getStore() && als.getStore().id), 5);
+						})),
+						als.run({ id: 'nested-outer' }, () => new Promise(resolve => {
+							setTimeout(() => {
+								als.run({ id: 'nested-inner' }, () => {
+									setTimeout(() => resolve(als.getStore() && als.getStore().id), 3);
+								});
+							}, 3);
+						})),
+						als.run({ id: 'interval' }, () => new Promise(resolve => {
+							const seen = [];
+							let id;
+							id = setInterval(() => {
+								seen.push(als.getStore() && als.getStore().id);
+								if (seen.length === 2) {
+									clearInterval(id);
+									resolve(seen.join(','));
+								}
+							}, 4);
+						})),
+						als.run({ id: 'branch' }, async () => {
+							const before = als.getStore() && als.getStore().id;
+							await new Promise(resolve => setTimeout(resolve, 2));
+							const after = als.getStore() && als.getStore().id;
+							return before + '->' + after;
+						}),
+					]);
+					return {
+						delayed,
+						nested,
+						interval,
+						branch,
+						outside: als.getStore() === undefined ? 'undefined' : 'leaked',
+					};
+				},
+			};
+		`)),
+		Modules: []runtime.Module{asynccontext.New()},
+	})
+	defer rt.Close()
+
+	type result struct {
+		Delayed  string `json:"delayed"`
+		Nested   string `json:"nested"`
+		Interval string `json:"interval"`
+		Branch   string `json:"branch"`
+		Outside  string `json:"outside"`
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got, err := runtime.Call[result](rt, ctx, "run")
+	if err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	if got.Delayed != "delayed" ||
+		got.Nested != "nested-inner" ||
+		got.Interval != "interval,interval" ||
+		got.Branch != "branch->branch" ||
+		got.Outside != "undefined" {
+		t.Fatalf("unexpected ALS results: %+v", got)
+	}
+}
+
 func TestGenerationExpiryPooledReuseCancellationRecycleAndRace(t *testing.T) {
 	t.Run("pooled VM reuse discards expired promise snapshot from prior run", func(t *testing.T) {
 		rt := runtime.New(runtime.Config{

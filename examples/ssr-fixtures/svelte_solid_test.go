@@ -242,6 +242,100 @@ func TestSolidSyncSSRInGoja(t *testing.T) {
 	requireAsset(t, server.URL, cssURL, "text/css", "rgb(30, 120, 200)")
 }
 
+func TestSolidAsyncSSRInGoja(t *testing.T) {
+	ensureBuilt(t)
+	server := newFixtureSite(t, "solid")
+
+	resp, err := http.Get(server.URL + "/async?label=Goja+Async&count=4")
+	if err != nil {
+		t.Fatalf("GET /async: %v", err)
+	}
+	body := string(readBody(t, resp))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, body)
+	}
+	for _, want := range []string{
+		"<title>Goja Async async inside Goja</title>",
+		`data-framework="solid"`,
+		`data-request-url="/async?label=Goja+Async&amp;count=4"`,
+		`data-async="true"`,
+		`id="async-content"`,
+		"async data for Goja Async</p>",
+		`id="__PB_SSR_DATA__" type="application/json" nonce="pbssr-solid-nonce"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in async HTML:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{
+		"Loading async data...",
+		"<!--pbssr-head-->",
+		"<!--/pbssr-head-->",
+		"<!--ssr-outlet-->",
+		"Solid fallback",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("async HTML contains unexpected %q:\n%s", forbidden, body)
+		}
+	}
+	scriptURL := fixtureAssetURL(t, body, `src="(/assets/index-[\w-]+\.js)"`)
+	cssURL := fixtureAssetURL(t, body, `href="(/assets/index-[\w-]+\.css)"`)
+	requireAsset(t, server.URL, scriptURL, "javascript", "AsyncApp")
+	requireAsset(t, server.URL, cssURL, "text/css", "rgb(30, 120, 200)")
+}
+
+func TestSolidStreamingSSRInGoja(t *testing.T) {
+	ensureBuilt(t)
+	site, err := pbssr.NewSite(pbssr.SiteConfig{
+		PublicDir: "dist/solid",
+		Origin:    "http://example.test",
+		Stream:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewSite(solid stream): %v", err)
+	}
+	t.Cleanup(func() { _ = site.Close() })
+	server := httptest.NewServer(site)
+	t.Cleanup(server.Close)
+
+	resp, err := http.Get(server.URL + "/stream?label=Goja+Stream&count=6")
+	if err != nil {
+		t.Fatalf("GET /stream: %v", err)
+	}
+	body := string(readBody(t, resp))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, body)
+	}
+	for _, want := range []string{
+		"<title>Goja Stream async inside Goja</title>",
+		`data-framework="solid"`,
+		`data-request-url="/stream?label=Goja+Stream&amp;count=6"`,
+		`data-async="true"`,
+		`<template id="pl-`,
+		"$df(",
+		">async data for Goja Stream</p>",
+		`id="__PB_SSR_DATA__" type="application/json" nonce="pbssr-solid-nonce"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in streaming HTML:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{
+		"<!--pbssr-head-->",
+		"<!--/pbssr-head-->",
+		"<!--ssr-outlet-->",
+		"Solid fallback",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("streaming HTML contains unexpected %q:\n%s", forbidden, body)
+		}
+	}
+	scriptURL := fixtureAssetURL(t, body, `src="(/assets/index-[\w-]+\.js)"`)
+	cssURL := fixtureAssetURL(t, body, `href="(/assets/index-[\w-]+\.css)"`)
+	requireAsset(t, server.URL, scriptURL, "javascript", "AsyncApp")
+	requireAsset(t, server.URL, cssURL, "text/css", "rgb(30, 120, 200)")
+}
+
 func TestSvelteSolidFixtureBundleConditions(t *testing.T) {
 	ensureBuilt(t)
 

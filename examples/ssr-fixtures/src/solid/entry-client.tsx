@@ -1,6 +1,7 @@
 import { hydrate, render } from 'solid-js/web';
 import { mountDocument } from '../../../../js/client.js';
 import App, { type SolidProps } from './App';
+import AsyncApp from './AsyncApp';
 import './app.css';
 
 function parse(raw: string): SolidProps | undefined {
@@ -22,11 +23,13 @@ function parse(raw: string): SolidProps | undefined {
 }
 
 const fallback: SolidProps = { label: 'Solid', initialCount: 0, requestUrl: '/' };
+const asyncRoute = location.pathname === '/async' || location.pathname === '/stream';
+const RootComponent = asyncRoute ? AsyncApp : App;
 
 void mountDocument<SolidProps, unknown>({
   parse,
-  hydrate: (root, bootstrap) => hydrate(() => <App {...(bootstrap ?? fallback)} />, root),
-  render: (root) => render(() => <App {...fallback} />, root),
+  hydrate: (root, bootstrap) => hydrate(() => <RootComponent {...(bootstrap ?? fallback)} />, root),
+  render: (root) => render(() => <RootComponent {...fallback} />, root),
 }).catch((error: unknown) => {
   console.error('pbssr Solid mount failed', error);
 });

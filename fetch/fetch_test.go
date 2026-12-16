@@ -488,6 +488,91 @@ func TestAbortControllerCancelsBlockedFetch(t *testing.T) {
 	}
 }
 
+func TestAbortSignalTimeoutCancelsInFlightFetch(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+	})
+
+	rt := newTestRuntime(t, `
+		globalThis.__PB_SSR__ = {
+			async timeoutInFlight() {
+				try {
+					await fetch('/slow', { signal: AbortSignal.timeout(200) });
+					return 'unexpected-success';
+				} catch (e) {
+					return e.name + ':' + e.message + ':' + e.code;
+				}
+			}
+		};
+	`, fetch.Config{AllowFetch: allowFixtureRoutes("GET /slow"), Handler: handler})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	out, err := runtime.Call[string](rt, ctx, "timeoutInFlight")
+	if err != nil {
+		t.Fatalf("timeoutInFlight failed: %v", err)
+	}
+	if out != "TimeoutError:The operation timed out.:23" {
+		t.Fatalf("unexpected abort reason %q", out)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("timeoutInFlight took too long: %v", time.Since(start))
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler request never started")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("host fetch subrequest was not canceled when AbortSignal.timeout fired")
+	}
+}
+
+func TestAbortSignalTimeoutNormalCompletionClearsTimer(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("fast"))
+	})
+
+	rt := newTestRuntime(t, `
+		let saved;
+		globalThis.__PB_SSR__ = {
+			async normal() {
+				saved = AbortSignal.timeout(5000);
+				const res = await fetch('/fast', { signal: saved });
+				return (await res.text()) + ':' + saved.aborted;
+			},
+			state() {
+				return saved ? String(saved.aborted) : 'none';
+			}
+		};
+	`, fetch.Config{AllowFetch: allowFixtureRoutes("GET /fast"), Handler: handler}, runtime.Config{
+		PoolSize:      1,
+		MaxConcurrent: 1,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	out, err := runtime.CallWithOptions[string](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, "normal")
+	if err != nil {
+		t.Fatalf("normal fetch failed: %v", err)
+	}
+	if out != "fast:false" {
+		t.Fatalf("normal fetch = %q, want fast:false", out)
+	}
+	state, err := runtime.CallWithOptions[string](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, "state")
+	if err != nil || state != "false" {
+		t.Fatalf("state = %q, %v, want false", state, err)
+	}
+}
+
 func TestHeadersFormDataRequestResponseBodies(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

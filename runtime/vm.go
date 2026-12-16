@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"container/heap"
 	"container/list"
 	"context"
 	"encoding/json"
@@ -13,13 +14,107 @@ import (
 	"github.com/dop251/goja"
 )
 
-const defaultMaxTimerTicks = 4096
+const (
+	defaultMaxTimerTicks    = 4096
+	defaultMaxPendingTimers = 4096
+)
+
+// ErrTimerTickLimit is returned when one execution exhausts its cumulative
+// timer callback budget (Config.MaxTimerTicks).
+var ErrTimerTickLimit = errors.New("pbssr: timer tick limit reached")
+
+// waitTimer is the small timer-handle seam behind the scheduler's single
+// reusable deadline timer. Production uses one lazily allocated *time.Timer
+// wrapped here; tests inject a deterministic clock without sleeps.
+type waitTimer interface {
+	C() <-chan time.Time
+	Stop() bool
+	Reset(d time.Duration) bool
+}
+
+type realWaitTimer struct {
+	timer *time.Timer
+}
+
+func (t *realWaitTimer) C() <-chan time.Time        { return t.timer.C }
+func (t *realWaitTimer) Stop() bool                 { return t.timer.Stop() }
+func (t *realWaitTimer) Reset(d time.Duration) bool { return t.timer.Reset(d) }
+
+type timerClock interface {
+	now() time.Time
+	newTimer(d time.Duration) waitTimer
+}
+
+type realTimerClock struct{}
+
+func (realTimerClock) now() time.Time { return time.Now() }
+func (realTimerClock) newTimer(d time.Duration) waitTimer {
+	return &realWaitTimer{timer: time.NewTimer(d)}
+}
+
+type vmPhase uint8
+
+const (
+	vmPhaseInit vmPhase = iota
+	vmPhaseIdle
+	vmPhaseRunning
+	vmPhaseDisposed
+)
+
+type timerState uint8
+
+const (
+	timerQueuedZero timerState = iota
+	timerQueuedHeap
+	timerRunning
+	timerCanceled
+	timerDone
+)
 
 type timerEntry struct {
 	id       int64
 	fn       goja.Callable
 	args     []goja.Value
 	asyncCtx asyncSnapshot
+
+	state     timerState
+	interval  bool
+	delay     time.Duration
+	due       time.Time
+	seq       uint64
+	heapIndex int
+	zeroElem  *list.Element
+}
+
+// timerHeap orders delayed callbacks by (dueTime, insertionSeq) so equal
+// deadlines fire deterministically in scheduling order.
+type timerHeap []*timerEntry
+
+func (h timerHeap) Len() int { return len(h) }
+func (h timerHeap) Less(i, j int) bool {
+	if h[i].due.Equal(h[j].due) {
+		return h[i].seq < h[j].seq
+	}
+	return h[i].due.Before(h[j].due)
+}
+func (h timerHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].heapIndex = i
+	h[j].heapIndex = j
+}
+func (h *timerHeap) Push(x any) {
+	entry := x.(*timerEntry)
+	entry.heapIndex = len(*h)
+	*h = append(*h, entry)
+}
+func (h *timerHeap) Pop() any {
+	old := *h
+	n := len(old)
+	entry := old[n-1]
+	old[n-1] = nil
+	entry.heapIndex = -1
+	*h = old[:n-1]
+	return entry
 }
 
 // VM wraps a single pooled Goja runtime and its per-run Web platform state.
@@ -49,10 +144,15 @@ type VM struct {
 	endCallbacks     []func()
 	resetCallbacks   []func()
 	disposeCallbacks []func()
-	disposed         bool
+	phase            vmPhase
+	clock            timerClock
 	nextTimerID      int64
+	nextTimerSeq     uint64
+	timerTicks       int
+	waitTimer        waitTimer
 	zeroTimers       list.List
-	timers           map[int64]*list.Element
+	timerHeap        timerHeap
+	timers           map[int64]*timerEntry
 	localStorage     map[string]string
 	sessionStorage   map[string]string
 	baselineGlobals  map[string]struct{}
@@ -64,19 +164,24 @@ type VM struct {
 
 func (r *Runtime) newVMState() *VM {
 	cfg := r.cfg
+	clock := r.clock
+	if clock == nil {
+		clock = realTimerClock{}
+	}
 	return &VM{
 		vm:                   goja.New(),
 		activity:             &r.activity,
 		workers:              r.workers,
 		maxPendingAsync:      cfg.MaxPendingAsync,
 		runGen:               1,
-		start:                time.Now(),
+		start:                clock.now(),
 		maxTimerTicks:        cfg.MaxTimerTicks,
 		maxPendingTimers:     cfg.MaxPendingTimers,
 		exposeWindow:         cfg.ExposeWindow,
 		disableGlobalCleanup: cfg.DisableGlobalCleanup,
 		logger:               cfg.Logger,
-		timers:               make(map[int64]*list.Element),
+		clock:                clock,
+		timers:               make(map[int64]*timerEntry),
 		localStorage:         make(map[string]string),
 		sessionStorage:       make(map[string]string),
 	}
@@ -164,7 +269,7 @@ func cleanupHooks(phase string, hooks []func()) (err error) {
 
 // Only the exclusive owner can dispose a VM, including a detached idle VM.
 func (v *VM) dispose() error {
-	if v.disposed {
+	if v.phase == vmPhaseDisposed {
 		return nil
 	}
 	v.invalidateAsyncContext()
@@ -173,8 +278,9 @@ func (v *VM) dispose() error {
 	}
 	v.asyncProvider = nil
 	v.asyncTracker = nil
-	v.disposed = true
+	v.phase = vmPhaseDisposed
 	v.clearTimers()
+	v.waitTimer = nil
 	hooks := v.disposeCallbacks
 	v.startCallbacks, v.endCallbacks, v.resetCallbacks, v.disposeCallbacks = nil, nil, nil, nil
 	return cleanupHooks("dispose", hooks)
@@ -205,6 +311,8 @@ func (v *VM) cleanGlobals() {
 
 func (v *VM) beginRun(ctx context.Context) {
 	v.runGen++
+	v.timerTicks = 0
+	v.phase = vmPhaseRunning
 	v.activeCtx = ctx
 	v.subCtx, v.cancelSubs = context.WithCancel(ctx)
 	v.asyncDone = &asyncRun{pending: make(map[*asyncTask]struct{}), wake: make(chan struct{}, 1)}
@@ -222,9 +330,13 @@ func (v *VM) run(ctx context.Context, fn func(context.Context, *VM) error) (err 
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("pbssr: panic during render: %v", rec)
 		}
+		if v.phase == vmPhaseRunning {
+			v.phase = vmPhaseIdle
+		}
 		v.invalidateAsyncContext()
 		v.cancelPendingAsync()
 		v.clearTimers()
+		v.timerTicks = 0
 		if cleanupErr := cleanupHooks("run end", v.endCallbacks); cleanupErr != nil {
 			err = errors.Join(err, cleanupErr)
 		}
@@ -251,28 +363,193 @@ func (v *VM) reset() error {
 	clear(v.localStorage)
 	clear(v.sessionStorage)
 	v.cleanGlobals()
+	v.clearTimers()
 	return nil
 }
 
 // InRun reports whether the VM is currently inside an active Runtime.Run invocation.
 func (v *VM) InRun() bool {
-	return v.asyncDone != nil
+	return v.phase == vmPhaseRunning
+}
+
+func (v *VM) timerTickLimit() int {
+	if v.maxTimerTicks <= 0 {
+		return defaultMaxTimerTicks
+	}
+	return v.maxTimerTicks
+}
+
+func (v *VM) pendingTimerLimit() int {
+	if v.maxPendingTimers <= 0 {
+		return defaultMaxPendingTimers
+	}
+	return v.maxPendingTimers
+}
+
+func (v *VM) stopWaitTimer() {
+	if v.waitTimer == nil {
+		return
+	}
+	if !v.waitTimer.Stop() {
+		select {
+		case <-v.waitTimer.C():
+		default:
+		}
+	}
+}
+
+func (v *VM) armWaitTimer(d time.Duration) <-chan time.Time {
+	if v.waitTimer == nil {
+		v.waitTimer = v.clock.newTimer(d)
+		return v.waitTimer.C()
+	}
+	v.stopWaitTimer()
+	v.waitTimer.Reset(d)
+	return v.waitTimer.C()
+}
+
+func (e *timerEntry) releaseRefs() {
+	e.fn = nil
+	e.args = nil
+	e.asyncCtx = asyncSnapshot{}
+	e.zeroElem = nil
+	e.heapIndex = -1
 }
 
 func (v *VM) clearTimers() {
+	v.stopWaitTimer()
 	v.zeroTimers.Init()
+	for i := range v.timerHeap {
+		v.timerHeap[i] = nil
+	}
+	v.timerHeap = v.timerHeap[:0]
+	for _, entry := range v.timers {
+		entry.state = timerCanceled
+		entry.releaseRefs()
+	}
 	clear(v.timers)
+	v.timerTicks = 0
+}
+
+func (v *VM) cancelTimer(id int64) {
+	entry := v.timers[id]
+	if entry == nil {
+		return
+	}
+	delete(v.timers, id)
+	switch entry.state {
+	case timerQueuedZero:
+		if entry.zeroElem != nil {
+			v.zeroTimers.Remove(entry.zeroElem)
+		}
+		entry.state = timerCanceled
+		entry.releaseRefs()
+	case timerQueuedHeap:
+		if entry.heapIndex >= 0 {
+			heap.Remove(&v.timerHeap, entry.heapIndex)
+		}
+		entry.state = timerCanceled
+		entry.releaseRefs()
+	case timerRunning:
+		// Suppress interval re-arming once the active callback returns.
+		entry.state = timerCanceled
+	default:
+		entry.state = timerCanceled
+		entry.releaseRefs()
+	}
+}
+
+func (v *VM) pushTimerHeap(entry *timerEntry) {
+	entry.state = timerQueuedHeap
+	entry.zeroElem = nil
+	entry.seq = v.nextTimerSeq
+	v.nextTimerSeq++
+	heap.Push(&v.timerHeap, entry)
+}
+
+func (v *VM) pushZeroTimer(entry *timerEntry) {
+	entry.state = timerQueuedZero
+	entry.heapIndex = -1
+	entry.zeroElem = v.zeroTimers.PushBack(entry)
+}
+
+func (v *VM) fireEntry(entry *timerEntry) error {
+	entry.state = timerRunning
+	v.timerTicks++
+	var callErr error
+	func() {
+		release := v.restoreAsyncContext(entry.asyncCtx)
+		defer release()
+		_, callErr = entry.fn(goja.Undefined(), entry.args...)
+	}()
+
+	canRearm := entry.interval &&
+		entry.state == timerRunning &&
+		callErr == nil &&
+		v.phase == vmPhaseRunning &&
+		(v.activeCtx == nil || v.activeCtx.Err() == nil)
+	if !canRearm {
+		if entry.state == timerRunning {
+			entry.state = timerDone
+		}
+		if v.timers[entry.id] == entry {
+			delete(v.timers, entry.id)
+		}
+		entry.releaseRefs()
+		return callErr
+	}
+	if entry.delay <= 0 {
+		v.pushZeroTimer(entry)
+	} else {
+		entry.due = v.clock.now().Add(entry.delay)
+		v.pushTimerHeap(entry)
+	}
+	return nil
+}
+
+func (v *VM) fireNextZeroTimer() (bool, error) {
+	if v.zeroTimers.Len() == 0 {
+		return false, nil
+	}
+	if v.timerTicks >= v.timerTickLimit() {
+		return false, ErrTimerTickLimit
+	}
+	elem := v.zeroTimers.Front()
+	entry := elem.Value.(*timerEntry)
+	v.zeroTimers.Remove(elem)
+	entry.zeroElem = nil
+	if !entry.interval && v.timers[entry.id] == entry {
+		delete(v.timers, entry.id)
+	}
+	if err := v.fireEntry(entry); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func (v *VM) fireNextDueTimer(now time.Time) (bool, error) {
+	if len(v.timerHeap) == 0 || v.timerHeap[0].due.After(now) {
+		return false, nil
+	}
+	if v.timerTicks >= v.timerTickLimit() {
+		return false, ErrTimerTickLimit
+	}
+	entry := heap.Pop(&v.timerHeap).(*timerEntry)
+	if !entry.interval && v.timers[entry.id] == entry {
+		delete(v.timers, entry.id)
+	}
+	if err := v.fireEntry(entry); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // DrainZeroTimers drains queued zero-delay timers (setTimeout(..., 0),
 // setImmediate, MessageChannel) until the queue empties, settled returns true,
-// the active context cancels, or MaxTimerTicks is reached.
+// or the active context cancels. MaxTimerTicks is a cumulative per-execution
+// callback budget; exceeding it returns ErrTimerTickLimit.
 func (v *VM) DrainZeroTimers(settled func() bool) error {
-	limit := v.maxTimerTicks
-	if limit <= 0 {
-		limit = defaultMaxTimerTicks
-	}
-	for runs := 0; v.zeroTimers.Len() > 0 && runs < limit; runs++ {
+	for v.zeroTimers.Len() > 0 {
 		if settled != nil && settled() {
 			return nil
 		}
@@ -281,23 +558,28 @@ func (v *VM) DrainZeroTimers(settled func() bool) error {
 				return err
 			}
 		}
-		entry := v.zeroTimers.Remove(v.zeroTimers.Front()).(timerEntry)
-		delete(v.timers, entry.id)
-		var callErr error
-		func() {
-			release := v.restoreAsyncContext(entry.asyncCtx)
-			defer release()
-			_, callErr = entry.fn(goja.Undefined(), entry.args...)
-		}()
-		if callErr != nil {
-			return callErr
+		if _, err := v.fireNextZeroTimer(); err != nil {
+			return err
+		}
+		if settled != nil && settled() {
+			return nil
 		}
 	}
 	return nil
 }
 
-// Await settles a Goja Promise or thenable by multiplexing zero-delay timers,
-// background async completions (DispatchAsync), and active context cancellation.
+func awaitTimerError(v *VM, err error) error {
+	if errors.Is(err, ErrTimerTickLimit) {
+		return err
+	}
+	return fmt.Errorf("pbssr: timer error: %w", jsException(v.vm, err))
+}
+
+// Await settles a Goja Promise or thenable by multiplexing due zero-delay and
+// delayed timers, repeating intervals, background async completions
+// (DispatchAsync), and active context cancellation. Completion dequeue is
+// non-blocking; the owner waits on the single reusable deadline timer, the
+// host completion wake channel, or context cancellation.
 func (v *VM) Await(val goja.Value) (goja.Value, error) {
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
 		return val, nil
@@ -328,29 +610,118 @@ func (v *VM) Await(val goja.Value) (goja.Value, error) {
 	}
 
 	if promise != nil {
+		defer v.stopWaitTimer()
+		settled := func() bool { return promise.State() != goja.PromiseStatePending }
+		preferDelayed := false
 		for promise.State() == goja.PromiseStatePending {
 			if v.activeCtx != nil {
 				if err := v.activeCtx.Err(); err != nil {
 					return nil, err
 				}
 			}
-			if v.zeroTimers.Len() > 0 {
-				if err := v.DrainZeroTimers(func() bool {
-					return promise.State() != goja.PromiseStatePending
-				}); err != nil {
-					return nil, fmt.Errorf("pbssr: timer error: %w", jsException(v.vm, err))
+
+			progressed := false
+
+			zeroReady := v.zeroTimers.Len() > 0
+			now := time.Time{}
+			delayedReady := false
+			if len(v.timerHeap) > 0 {
+				now = v.clock.now()
+				delayedReady = !v.timerHeap[0].due.After(now)
+			}
+			if zeroReady || delayedReady {
+				fireDelayed := delayedReady
+				if zeroReady && delayedReady {
+					fireDelayed = preferDelayed
 				}
-				if promise.State() != goja.PromiseStatePending {
-					break
+				if fireDelayed {
+					preferDelayed = false
+				} else {
+					preferDelayed = true
+				}
+				var fired bool
+				var err error
+				if fireDelayed {
+					fired, err = v.fireNextDueTimer(now)
+				} else {
+					fired, err = v.fireNextZeroTimer()
+				}
+				if err != nil {
+					return nil, awaitTimerError(v, err)
+				}
+				if fired {
+					progressed = true
+					if settled() {
+						break
+					}
 				}
 			}
-			if v.asyncDone != nil && len(v.asyncDone.pending) > 0 {
-				if err := v.asyncDone.completeNext(v.activeCtx, v); err != nil {
+
+			if v.asyncDone != nil {
+				done, err := v.asyncDone.tryCompleteNext(v.activeCtx, v)
+				if err != nil {
 					return nil, err
 				}
+				if done {
+					progressed = true
+					if settled() {
+						break
+					}
+				}
+			}
+
+			if settled() {
+				break
+			}
+			if v.activeCtx != nil {
+				if err := v.activeCtx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			if progressed {
 				continue
 			}
-			break
+
+			hasTimers := len(v.timerHeap) > 0
+			hasHost := v.asyncDone != nil && len(v.asyncDone.pending) > 0
+			if !hasTimers && !hasHost {
+				if v.zeroTimers.Len() > 0 {
+					continue
+				}
+				break
+			}
+
+			var timerC <-chan time.Time
+			if hasTimers {
+				wait := v.timerHeap[0].due.Sub(v.clock.now())
+				if wait < 0 {
+					wait = 0
+				}
+				timerC = v.armWaitTimer(wait)
+			}
+			var wake <-chan struct{}
+			if hasHost {
+				wake = v.asyncDone.wake
+			}
+			var ctxDone <-chan struct{}
+			if v.activeCtx != nil {
+				ctxDone = v.activeCtx.Done()
+			}
+
+			select {
+			case <-ctxDone:
+				v.stopWaitTimer()
+				if v.activeCtx != nil {
+					if err := v.activeCtx.Err(); err != nil {
+						return nil, err
+					}
+				}
+				return nil, context.Canceled
+			case <-wake:
+				v.stopWaitTimer()
+			case <-timerC:
+				v.stopWaitTimer()
+			}
 		}
 		if v.activeCtx != nil {
 			if err := v.activeCtx.Err(); err != nil {

@@ -144,37 +144,62 @@ func (r *asyncRun) close() {
 	r.mu.Unlock()
 }
 
-func (r *asyncRun) completeNext(ctx context.Context, v *VM) error {
-	for {
-		r.mu.Lock()
-		if len(r.ready) > 0 {
-			result := r.ready[0]
-			r.ready[0] = asyncResult{}
-			r.ready = r.ready[1:]
-			r.mu.Unlock()
+// tryCompleteNext performs one non-blocking owner-side dequeue of a ready
+// completion. It reports whether a completion was consumed. Callers multiplex
+// due timers and context cancellation between calls before blocking on wake.
+func (r *asyncRun) tryCompleteNext(ctx context.Context, v *VM) (bool, error) {
+	r.mu.Lock()
+	if len(r.ready) == 0 {
+		r.mu.Unlock()
+		return false, nil
+	}
+	result := r.ready[0]
+	r.ready[0] = asyncResult{}
+	r.ready = r.ready[1:]
+	r.mu.Unlock()
 
-			snap := result.task.asyncCtx
-			r.finish(result.task)
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if result.panicked != nil {
-				panic(result.panicked)
-			}
-			if result.complete != nil {
-				func() {
-					release := v.restoreAsyncContext(snap)
-					defer release()
-					result.complete()
-				}()
-			}
+	snap := result.task.asyncCtx
+	r.finish(result.task)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+	}
+	if result.panicked != nil {
+		panic(result.panicked)
+	}
+	if result.complete != nil {
+		func() {
+			release := v.restoreAsyncContext(snap)
+			defer release()
+			result.complete()
+		}()
+	}
+	return true, nil
+}
+
+// completeNext waits until one completion is processed or ctx is canceled.
+// Await uses tryCompleteNext directly so it can interleave timers fairly.
+func (r *asyncRun) completeNext(ctx context.Context, v *VM) error {
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	for {
+		done, err := r.tryCompleteNext(ctx, v)
+		if err != nil {
+			return err
+		}
+		if done {
 			return nil
 		}
-		r.mu.Unlock()
 		select {
 		case <-r.wake:
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-ctxDone:
+			if ctx != nil {
+				return ctx.Err()
+			}
+			return nil
 		}
 	}
 }
