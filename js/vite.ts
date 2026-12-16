@@ -132,7 +132,9 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
   let layout: ValidatedTargetLayout | undefined;
   type BuildPhase =
     | { kind: 'idle' }
+    | { kind: 'clientWritten' }
     | { kind: 'primaryStaged'; target: ResolvedPbSsrTarget; staging: TargetStaging }
+    | { kind: 'primaryWritten'; target: ResolvedPbSsrTarget; staging: TargetStaging }
     | { kind: 'publishing' };
   let buildPhase: BuildPhase = { kind: 'idle' };
   let nodeDevSupport: NodeDevSupport | undefined;
@@ -147,7 +149,7 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
   };
 
   const cleanupPrimaryStaging = (): void => {
-    if (buildPhase.kind !== 'primaryStaged') return;
+    if (buildPhase.kind !== 'primaryStaged' && buildPhase.kind !== 'primaryWritten') return;
     try {
       fs.rmSync(buildPhase.staging.stageDir, { recursive: true, force: true });
     } catch {
@@ -284,11 +286,31 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
     buildEnd(error) {
       if (error) {
         cleanupPrimaryStaging();
+        buildPhase = { kind: 'idle' };
+      }
+    },
+    writeBundle() {
+      if (!resolvedConfig || resolvedConfig.command !== 'build' || skipInTest) {
+        return;
+      }
+      if (ssrTarget) {
+        if (!resolvedConfig.build.ssr && buildPhase.kind === 'idle') {
+          buildPhase = { kind: 'clientWritten' };
+        }
+        return;
+      }
+      if (buildPhase.kind === 'primaryStaged') {
+        buildPhase = {
+          kind: 'primaryWritten',
+          target: buildPhase.target,
+          staging: buildPhase.staging,
+        };
       }
     },
     async closeBundle(error) {
       if (error) {
         cleanupPrimaryStaging();
+        buildPhase = { kind: 'idle' };
         return;
       }
       if (!resolvedConfig || resolvedConfig.command !== 'build' || buildPhase.kind === 'publishing') {
@@ -299,6 +321,7 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
       }
       if (skipInTest) {
         cleanupPrimaryStaging();
+        buildPhase = { kind: 'idle' };
         return;
       }
 
@@ -307,6 +330,9 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
       }
 
       if (ssrTarget) {
+        if (buildPhase.kind !== 'clientWritten') {
+          return;
+        }
         buildPhase = { kind: 'publishing' };
         try {
           await buildAndPublishAllTargets({
@@ -320,7 +346,10 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
         return;
       }
 
-      if (!primaryNonSsrTarget || buildPhase.kind !== 'primaryStaged') return;
+      if (!primaryNonSsrTarget || buildPhase.kind !== 'primaryWritten') {
+        cleanupPrimaryStaging();
+        return;
+      }
       const primary = { target: buildPhase.target, staging: buildPhase.staging };
       buildPhase = { kind: 'publishing' };
       try {
