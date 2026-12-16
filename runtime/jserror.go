@@ -59,7 +59,7 @@ func goCause(value goja.Value) error {
 func jsError(vm *goja.Runtime, value goja.Value, readCause bool) *JSError {
 	obj, ok := value.(*goja.Object)
 	if !ok {
-		return &JSError{Message: FormatJSValue(value)}
+		return &JSError{Message: formatJSValue(value)}
 	}
 
 	if err := goCause(obj); err != nil {

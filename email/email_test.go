@@ -79,7 +79,7 @@ func writeEmailBundle(t *testing.T, dir, body string) string {
 
 func TestRenderSyncAsyncAndNoFetch(t *testing.T) {
 	r := email.New(email.Config{
-		BundleBytes: []byte(sampleEmailBundle),
+		Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(sampleEmailBundle))},
 	})
 	defer r.Close()
 
@@ -115,7 +115,7 @@ func TestRenderSyncAsyncAndNoFetch(t *testing.T) {
 
 func TestRenderErrors(t *testing.T) {
 	r := email.New(email.Config{
-		BundleBytes: []byte(sampleEmailBundle),
+		Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(sampleEmailBundle))},
 	})
 	defer r.Close()
 	ctx := context.Background()
@@ -143,7 +143,7 @@ func TestRenderErrors(t *testing.T) {
 
 func TestRenderTimeoutAndClose(t *testing.T) {
 	r := email.New(email.Config{
-		BundleBytes: []byte(sampleEmailBundle),
+		Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(sampleEmailBundle))},
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
@@ -166,7 +166,7 @@ func TestRenderTimeoutAndClose(t *testing.T) {
 
 func TestTemplatesListAndFreshVMNoIdlePool(t *testing.T) {
 	r := email.New(email.Config{
-		BundleBytes: []byte(sampleEmailBundle),
+		Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(sampleEmailBundle))},
 	})
 	defer r.Close()
 
@@ -244,8 +244,7 @@ func TestFSAndEmbedLoading(t *testing.T) {
 	}
 
 	r2 := email.New(email.Config{
-		FS:         embeddedEmailFS,
-		BundlePath: "testdata/bundle/server/entry-email.cjs",
+		Runtime: runtime.Config{Bundle: runtime.BundleFS(embeddedEmailFS, "testdata/bundle/server/entry-email.cjs")},
 	})
 	defer r2.Close()
 	if err := r2.Validate(ctx); err != nil {
@@ -364,7 +363,10 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 	  },
 	  list() { const result = previous; previous = "from list"; return [{name: result}]; }
 	};`
-	r := email.New(email.Config{BundleBytes: []byte(bundle), Runtime: runtime.Config{PoolSize: 1}})
+	r := email.New(email.Config{Runtime: runtime.Config{
+		Bundle:   runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
+		PoolSize: 1,
+	}})
 	defer r.Close()
 	ctx := context.Background()
 	if err := r.Runtime().Warmup(ctx, 1); err != nil {
@@ -420,7 +422,7 @@ func TestViteEmailBundle(t *testing.T) {
 
 func TestValidateEmailEntry(t *testing.T) {
 	files := fstest.MapFS{}
-	r := email.New(email.Config{FS: files, GlobalName: "Mail"})
+	r := email.New(email.Config{FS: files, Runtime: runtime.Config{GlobalName: "Mail"}})
 	defer r.Close()
 	if err := r.Validate(t.Context()); !errors.Is(err, email.ErrBundleNotFound) {
 		t.Fatal(err)
@@ -458,8 +460,8 @@ func TestEmailExplicitBundle(t *testing.T) {
 			source = source.WithDevReload()
 		}
 		r := email.New(email.Config{
-			Runtime:    runtime.Config{Bundle: source, GlobalName: "ignored"},
-			GlobalName: "__PB_EMAIL__", Dev: !reload, BundleBytes: []byte("invalid("),
+			Runtime: runtime.Config{Bundle: source, GlobalName: "__PB_EMAIL__"},
+			Dev:     !reload,
 		})
 		defer r.Close()
 		if err := r.Validate(t.Context()); err != nil {
@@ -500,8 +502,9 @@ func TestEmailRejectsInvalidPublication(t *testing.T) {
 			files := fstest.MapFS{"entry": {Data: []byte(good)}}
 			var starts, disposed atomic.Int32
 			var r *email.Renderer
-			r = email.New(email.Config{GlobalName: "Mail", Runtime: runtime.Config{
-				Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
+			r = email.New(email.Config{Runtime: runtime.Config{
+				GlobalName: "Mail",
+				Bundle:     runtime.BundleFS(files, "entry").WithDevReload(),
 				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 					v.OnRunStart(func(context.Context) error { starts.Add(1); return nil })
 					v.OnDispose(func() {
@@ -551,8 +554,9 @@ func TestEmailRejectsInvalidPublication(t *testing.T) {
 func TestEmailRenderOnlyBundleRejected(t *testing.T) {
 	const renderOnly = `var Mail = { render(name) { return { html: "<p:" + name + "</p>" }; } }`
 	files := fstest.MapFS{"entry": {Data: []byte(renderOnly)}}
-	r := email.New(email.Config{GlobalName: "Mail", Runtime: runtime.Config{
-		Bundle: runtime.BundleFS(files, "entry"),
+	r := email.New(email.Config{Runtime: runtime.Config{
+		GlobalName: "Mail",
+		Bundle:     runtime.BundleFS(files, "entry"),
 	}})
 	defer r.Close()
 	ctx := t.Context()
@@ -583,8 +587,10 @@ func TestEmailImplicitPublicationShapes(t *testing.T) {
 					var Mail = ` + shape
 				}
 				r := email.New(email.Config{
-					GlobalName: "Mail",
-					Runtime:    runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(src))},
+					Runtime: runtime.Config{
+						GlobalName: "Mail",
+						Bundle:     runtime.BundleBytes("entry-email.cjs", []byte(src)),
+					},
 				})
 				defer r.Close()
 				ctx := t.Context()
@@ -637,7 +643,7 @@ func TestTemplateTypedRender(t *testing.T) {
 	blankName := email.NewTemplate[welcomeProps]("   ")
 
 	r := email.New(email.Config{
-		BundleBytes: []byte(sampleEmailBundle),
+		Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(sampleEmailBundle))},
 	})
 	defer r.Close()
 	ctx := t.Context()
@@ -732,8 +738,8 @@ func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
 	secretTpl := email.NewTemplate[secretProps]("secret")
 
 	r := email.New(email.Config{
-		BundleBytes: []byte(bundle),
 		Runtime: runtime.Config{
+			Bundle:         runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
 			MaxConcurrent:  4,
 			PoolSize:       2,
 			AcquireTimeout: 5 * time.Second,
@@ -803,7 +809,7 @@ func TestValidateTemplates(t *testing.T) {
 			render() { throw new Error("unexpected render"); },
 			list() { throw new Error("unexpected list"); }
 		};`
-		r := email.New(email.Config{BundleBytes: []byte(bundle)})
+		r := email.New(email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(bundle))}})
 		defer r.Close()
 
 		if err := r.ValidateTemplates(ctx); err != nil {
@@ -827,7 +833,7 @@ func TestValidateTemplates(t *testing.T) {
 				];
 			}
 		};`
-		r := email.New(email.Config{BundleBytes: []byte(bundle)})
+		r := email.New(email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(bundle))}})
 		defer r.Close()
 
 		if err := r.ValidateTemplates(ctx, "welcome", "issue", "welcome"); err != nil {
@@ -880,7 +886,10 @@ func TestValidateTemplates(t *testing.T) {
 				return out;
 			}
 		};`
-		r := email.New(email.Config{BundleBytes: []byte(bundle), Runtime: runtime.Config{PoolSize: 1}})
+		r := email.New(email.Config{Runtime: runtime.Config{
+		Bundle:   runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
+		PoolSize: 1,
+	}})
 		defer r.Close()
 
 		if err := r.Runtime().Warmup(ctx, 1); err != nil {
@@ -902,13 +911,13 @@ func TestValidateTemplates(t *testing.T) {
 	})
 
 	t.Run("rejects broken exports, missing bundle, and closed renderer", func(t *testing.T) {
-		noRender := email.New(email.Config{BundleBytes: []byte(`globalThis.__PB_EMAIL__ = { list() { return [{name: "welcome"}]; } };`)})
+		noRender := email.New(email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = { list() { return [{name: "welcome"}]; } };`))}})
 		defer noRender.Close()
 		if err := noRender.ValidateTemplates(ctx, "welcome"); err == nil || !strings.Contains(err.Error(), "render") || noRender.Runtime().Revision() != 0 {
 			t.Fatalf("missing render export: got %v rev=%d", err, noRender.Runtime().Revision())
 		}
 
-		noList := email.New(email.Config{BundleBytes: []byte(`globalThis.__PB_EMAIL__ = { render() { return { html: "<p>ok</p>" }; } };`)})
+		noList := email.New(email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = { render() { return { html: "<p>ok</p>" }; } };`))}})
 		defer noList.Close()
 		if err := noList.ValidateTemplates(ctx, "welcome"); err == nil || !strings.Contains(err.Error(), "list") || noList.Runtime().Revision() != 0 {
 			t.Fatalf("missing list export: got %v rev=%d", err, noList.Runtime().Revision())
@@ -920,7 +929,7 @@ func TestValidateTemplates(t *testing.T) {
 			t.Fatalf("missing bundle: got %v, want ErrBundleNotFound", err)
 		}
 
-		closed := email.New(email.Config{BundleBytes: []byte(sampleEmailBundle)})
+		closed := email.New(email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(sampleEmailBundle))}})
 		if err := closed.Close(); err != nil {
 			t.Fatal(err)
 		}

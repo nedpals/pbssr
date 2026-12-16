@@ -11,6 +11,26 @@
 // eventloop creates and owns its own goja.Runtime and blocks on non-zero timers, which
 // conflicts with pbssr's VM pool and SSR render lifecycle. goja_nodejs/process exposes
 // the entire host os.Environ() into SSR JavaScript.
+//
+// # Ownership & Concurrency
+//
+// [New] defensively clones Options.Env and Options.NativeModules and constructs a
+// separate per-VM require.Registry during VM initialization (never an ambient global
+// registry). The returned [runtime.Module] is safe to share across concurrent VMs in
+// a [runtime.Runtime].
+//
+// # Zero-Value Behavior
+//
+// Zero-value [Options] enables safe Node compatibility modules (buffer, util, url),
+// keeps pbssr's sandboxed process.env (empty env) and Web Platform URL/console intact,
+// and blocks filesystem loading.
+//
+// # Failure Semantics
+//
+// Invalid native module names, duplicate registry installations on the same VM, or
+// conflicting global overrides fail VM initialization with sentinel errors such as
+// [ErrInvalidNativeModule], [ErrDuplicateRegistry], [ErrAsyncLocalStorageRequiresModule],
+// or [runtime.ErrGlobalConflict].
 package nodejs
 
 import (

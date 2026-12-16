@@ -18,9 +18,8 @@ var benchWelcomeTemplate = email.NewTemplate[benchWelcomeProps]("welcome")
 func newBenchEmailRenderer(b *testing.B, poolSize int) *email.Renderer {
 	b.Helper()
 	r := email.New(email.Config{
-		FS:         embeddedEmailFS,
-		BundlePath: "testdata/bundle/server/entry-email.cjs",
 		Runtime: runtime.Config{
+			Bundle:         runtime.BundleFS(embeddedEmailFS, "testdata/bundle/server/entry-email.cjs"),
 			MaxConcurrent:  poolSize,
 			PoolSize:       poolSize,
 			AcquireTimeout: 5 * time.Second,

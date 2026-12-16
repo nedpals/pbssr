@@ -16,7 +16,7 @@ browser at runtime**:
    `dist/server/email/entry-email.cjs` plus `dist/server/email/pbssr-manifest.json`.
    Node and the frontend toolchain are build-time prerequisites only.
 2. At runtime or in tests, `email.New(email.Config{Dir: "dist"})` (or
-   `FS`, `BundleBytes`, or `Runtime.Bundle`) reads the email manifest-driven entry,
+   `FS` or `Runtime.Bundle`) reads the email manifest-driven entry,
    global name, generation path, and `requires` validation, then loads that prebuilt
    bundle into a fresh Goja VM per render. No Node process or listening server is required.
 3. `Renderer.Render(ctx, name, props)` returns `email.Message{Subject, HTML,

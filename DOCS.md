@@ -352,9 +352,9 @@ Both packages are optional and never imported by production packages. Prefer pla
 
 ### Email sources
 
-Pass `email.Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(files, "server/email/entry-email.cjs")}}` for an explicit source. It wins over email source fields and keeps its own reload setting. Email's non-empty `GlobalName` overrides the manifest and `Runtime.GlobalName`, then defaults to `__PB_EMAIL__`.
+Pass `email.Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(files, "server/email/entry-email.cjs")}}` (or `BundleFile` / `BundleBytes`) for an explicit source. It overrides `Dir`, `FS`, and `Dev` and keeps its own bundle name, `GlobalName`, and reload setting. `Runtime.GlobalName` overrides the manifest global, then defaults to `__PB_EMAIL__`.
 
-Without `Runtime.Bundle`, `email.New` selects explicit `BundleBytes`, explicit `BundlePath`, then manifest-driven `FS` or `Dir` sources. Manifest-driven loading reads `server/email/pbssr-manifest.json` (requiring `kind: "email"`), uses its effective `generation.entry` (or stable `entry`), `global`, and validates `requires` capabilities before rendering. Invalid manifests or unsupported capabilities fail `Validate`, `Render`, `Templates`, and `ValidateTemplates`; explicit `Runtime.Bundle`, `BundleBytes`, and `BundlePath` overrides skip manifest-driven discovery.
+Without `Runtime.Bundle`, `email.New` uses manifest-driven `FS` or `Dir` sources. Manifest-driven loading reads `server/email/pbssr-manifest.json` (requiring `kind: "email"`), uses its effective `generation.entry` (or stable `entry`), `global`, and validates `requires` capabilities before rendering. Invalid manifests or unsupported capabilities fail `Validate`, `Render`, `Templates`, and `ValidateTemplates`; explicit `Runtime.Bundle` overrides skip manifest-driven discovery.
 
 When no manifest is present in `FS` or `Dir`, the fallback entry is `server/email/entry-email.cjs`. FS paths are confined to the supplied FS; disk sources use `BundleFile` with byte comparisons when `Dev` is true. When no source is configured, email has no bundle and `Render` returns `ErrBundleNotFound`. Email `Render`, `Templates`, and `ValidateTemplates` always use fresh VMs without Fetch by default.
 

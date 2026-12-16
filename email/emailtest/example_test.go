@@ -11,12 +11,14 @@ import (
 	"net/mail"
 	"net/textproto"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/nedpals/playground/pbssr/email"
 	"github.com/nedpals/playground/pbssr/email/emailtest"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 // TestExamplePrebuiltTestdataBundle demonstrates testing the real prebuilt
@@ -30,9 +32,11 @@ func TestExamplePrebuiltTestdataBundle(t *testing.T) {
 	}
 	welcomeTpl := email.NewTemplate[welcomeProps]("welcome")
 
-	t.Run("via prebuilt Dir", func(t *testing.T) {
+	t.Run("via prebuilt file", func(t *testing.T) {
 		t.Parallel()
-		r := emailtest.New(t, email.Config{Dir: "../testdata/bundle", BundlePath: "server/entry-email.cjs"})
+		r := emailtest.New(t, email.Config{
+			Runtime: runtime.Config{Bundle: runtime.BundleFile(filepath.Join("..", "testdata", "bundle", "server", "entry-email.cjs"))},
+		})
 		emailtest.RequireTemplates(t, r, welcomeTpl.Name)
 
 		msg := emailtest.Render(t, r, welcomeTpl, welcomeProps{Name: "Ada"})
@@ -45,7 +49,9 @@ func TestExamplePrebuiltTestdataBundle(t *testing.T) {
 
 	t.Run("via fs.FS", func(t *testing.T) {
 		t.Parallel()
-		r := emailtest.New(t, email.Config{FS: os.DirFS("../testdata/bundle"), BundlePath: "server/entry-email.cjs"})
+		r := emailtest.New(t, email.Config{
+			Runtime: runtime.Config{Bundle: runtime.BundleFS(os.DirFS("../testdata/bundle"), "server/entry-email.cjs")},
+		})
 		emailtest.RequireTemplates(t, r, welcomeTpl.Name)
 
 		msg := emailtest.Render(t, r, welcomeTpl, welcomeProps{Name: "Grace"})
@@ -134,7 +140,7 @@ func buildAlternativeMIME(from, to, subject string, msg email.Message) ([]byte, 
 func TestExampleOfflineMailerInteroperabilityBoundary(t *testing.T) {
 	t.Parallel()
 
-	r := emailtest.New(t, email.Config{BundleBytes: []byte(richEmailBundle)})
+	r := emailtest.New(t, email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(richEmailBundle))}})
 	emailtest.RequireTemplates(t, r, "invite", "no-subject")
 
 	sendNotification := func(ctx context.Context, mailer *fakeMailer, templateName string, props any, recipient, fallbackSubject string) error {

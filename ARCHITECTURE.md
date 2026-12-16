@@ -258,3 +258,32 @@ are a better future seam than extending Place App's manual router glue, but thei
 transitive Node/serialization dependencies must be validated first. See
 [FRAMEWORK-CONTRACTS.md](FRAMEWORK-CONTRACTS.md) for primary sources and the migration
 assessment. PBSSR does not claim drop-in Nitro, SvelteKit, or TanStack Start support.
+
+## Consumer maintainability scorecard (#243) & Go API surface audit (#234)
+
+### Consumer LOC & retained app-specific logic (`place-app` & `webdavao-site`)
+
+Both reference consumers now sit cleanly on the canonical `pbssr` Go and JS packages with no redundant SSR/client state glue or legacy bundle aliases:
+
+| Consumer | File | LOC | Role & retained app-specific logic |
+| --- | --- | --- | --- |
+| `place-app` | `place-app/web/src/entry-server.tsx` | 94 | Uses `pbssr/server` (`createHtmlResponse`, `extractTemplateAssets`); retains Place App auth sanitization, `headOnly` invite metadata rendering, and 403/404 permission masking. |
+| `place-app` | `place-app/web/src/main.tsx` | 29 | Uses `pbssr/react` (`mountReactDocument`); retains PWA install/service-worker registration, offline cache startup, and legacy auth migration. |
+| `place-app` | `place-app/web/src/entry-email.tsx` | 8 | Uses `pbssr/email` (`defineEmails`) for OTP and auth-alert templates. |
+| `place-app` | `place-app/server/frontend_pages.go` | 122 | Uses `pocketbase.Site.Handle`, `ServePage`, `ServeShell`; retains private `Cache-Control: no-store` / `Vary: Cookie` headers and route-specific page handlers. |
+| `place-app` | `place-app/server/auth_cookie.go` | 244 | App-owned PocketBase auth cookie signing/verification and SSR session hydration. |
+| `place-app` | `place-app/server/auth_pages.go` | 680 | App-owned OTP login/welcome flows and SSR auth form state. |
+| `place-app` | `place-app/server/mail.go` | 173 | Uses `pocketbase.NewMailer`, `email.NewTemplate[P]`, `ValidateTemplates`, and PocketBase OTP / AuthAlert hooks. |
+| `webdavao-site` | `webdavao-site/web/src/entry-server.tsx` | 33 | Uses `pbssr/server` (`createHtmlResponse`, `extractTemplateAssets`); retains `headOnly` metadata rendering. |
+| `webdavao-site` | `webdavao-site/web/src/main.tsx` | 19 | Uses `pbssr/react` (`mountReactDocument`) and `/index.html` canonicalization. |
+| `webdavao-site` | `webdavao-site/web/src/entry-email.tsx` | 10 | Uses `pbssr/email` (`defineEmails`) for newsletter issue, welcome, and submission-alert templates. |
+| `webdavao-site` | `webdavao-site/server/main.go` | 172 | Uses `pocketbase.RegisterSite` with `ResponseCache` + `InvalidateCollections`, plus newsletter/submission/OpenAjang/SEO routes. |
+| `webdavao-site` | `webdavao-site/server/email_renderer.go` | 287 | Uses `email.New`, `email.NewTemplate[P]`, `ValidateTemplates`, and WebDavao's typed email props and subject fallbacks. |
+| `webdavao-site` | `webdavao-site/server/site_api.go` | 703 | App-owned PocketBase newsletter/submission/feed HTTP API routes and query handlers. |
+
+### Go API audit decisions & deferrals (#234)
+
+- **Canonical `email.Config`:** Removed the four redundant flat bundle fields (`BundlePath`, `BundleBytes`, `BundleName`, `GlobalName`) from `pbssr/email.Config`. Explicit bundle overrides now flow exclusively through `Runtime: runtime.Config{Bundle: runtime.BundleFile/BundleFS/BundleBytes(...), GlobalName: ...}`; `Dir`, `FS`, and `Dev` remain solely for manifest-driven (`server/email/pbssr-manifest.json`) discovery and disk dev reload.
+- **Pruned internal helpers:** Unexported `runtime.FormatJSValue` (`formatJSValue`) and `fetch.ExtractHeadersInto` (`extractHeadersInto`), which had no external callers.
+- **Retained adapter seams:** Kept custom-adapter seams on `pbssr.Site` (`PreparePageOptions`, `RenderPageResponse`, `ResolveRequest`, `ShouldFallback`, `SitePath`, `StaticCacheControl`, `IsPrivatePath`, `ServeShellForRequest`, `TryServeFallbackShell`, `Shell`), `runtime.Module`/`ModuleFunc`, `CapabilityProvider`, `GlobalOverrideProvider`, `StreamContextProvider`, `AsyncContextProvider`, `runtime.NewWithEntryCheck`, and policy/decision observer helpers so separate Go modules (`pbssr/pocketbase`, custom HTTP frameworks, and extensions) can integrate without importing internal packages.
+- **Package GoDoc & compiling Examples:** Added package-level `doc.go` / header documentation covering ownership, concurrency, zero-value behavior, and failure semantics across all 7 production packages, plus compiling `Example*` tests in `pbssr/example_test.go`, `pbssr/runtime/example_test.go`, and `pbssr/email/example_test.go`.

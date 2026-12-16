@@ -17,12 +17,13 @@ func TestEmailShutdownConcurrentRepeatedAndDeadline(t *testing.T) {
 		canceled := make(chan struct{})
 		release := make(chan struct{})
 		r := email.New(email.Config{
-			BundleBytes: []byte(`
+			Runtime: runtime.Config{
+				Bundle: runtime.BundleBytes("entry-email.cjs", []byte(`
 				globalThis.__PB_EMAIL__ = {
 					render() { block(); return { html: "<p>x</p>" }; },
 					list() { return [{ name: "x" }]; }
-				};`),
-			Runtime: runtime.Config{Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
+				};`)),
+				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 				return v.Goja().Set("block", func() {
 					close(started)
 					<-v.Context().Done()

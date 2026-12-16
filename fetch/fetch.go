@@ -199,7 +199,7 @@ func parseFetchInput(vm *goja.Runtime, call goja.FunctionCall) *parsedFetchReque
 			if m := obj.Get("method"); m != nil && !goja.IsUndefined(m) {
 				req.method = strings.ToUpper(m.String())
 			}
-			ExtractHeadersInto(vm, obj.Get("headers"), req.headers)
+			extractHeadersInto(vm, obj.Get("headers"), req.headers)
 			req.signal = obj.Get("signal")
 			if red := obj.Get("redirect"); red != nil && !goja.IsUndefined(red) && !goja.IsNull(red) {
 				req.redirectMode = red.String()
@@ -223,7 +223,7 @@ func parseFetchInput(vm *goja.Runtime, call goja.FunctionCall) *parsedFetchReque
 		}
 		if h := initObj.Get("headers"); h != nil && !goja.IsUndefined(h) && !goja.IsNull(h) {
 			clear(req.headers)
-			ExtractHeadersInto(vm, h, req.headers)
+			extractHeadersInto(vm, h, req.headers)
 		}
 		if red := initObj.Get("redirect"); red != nil && !goja.IsUndefined(red) && !goja.IsNull(red) {
 			req.redirectMode = red.String()

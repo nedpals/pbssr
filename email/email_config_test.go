@@ -30,8 +30,10 @@ func TestEmailConfigValidationAndNoWarmup(t *testing.T) {
 	}
 
 	r := email.New(email.Config{
-		BundleBytes: []byte(sampleEmailBundle),
-		Runtime:     runtime.Config{MaxPendingTimers: -2},
+		Runtime: runtime.Config{
+			Bundle:           runtime.BundleBytes("entry-email.cjs", []byte(sampleEmailBundle)),
+			MaxPendingTimers: -2,
+		},
 	})
 	defer r.Close()
 	if err := r.ValidateConfig(); !errors.Is(err, email.ErrInvalidConfig) {

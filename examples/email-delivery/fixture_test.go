@@ -16,6 +16,7 @@ import (
 
 	"github.com/nedpals/playground/pbssr/email"
 	"github.com/nedpals/playground/pbssr/email/emailtest"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 type welcomeProps struct {
@@ -69,7 +70,9 @@ globalThis.__PB_EMAIL__ = {
 
 func newFixtureRenderer(t *testing.T) *email.Renderer {
 	t.Helper()
-	r := emailtest.New(t, email.Config{BundleBytes: []byte(fixtureBundle)})
+	r := emailtest.New(t, email.Config{
+		Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(fixtureBundle))},
+	})
 	emailtest.RequireTemplates(t, r, welcomeEmail.Name, "no-subject")
 	return r
 }

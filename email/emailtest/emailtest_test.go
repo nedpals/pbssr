@@ -184,8 +184,8 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 		fake := newFakeTB(t)
 
 		r := emailtest.New(fake, email.Config{
-			BundleBytes: []byte(richEmailBundle),
 			Runtime: runtime.Config{
+				Bundle:   runtime.BundleBytes("entry-email.cjs", []byte(richEmailBundle)),
 				PoolSize: 2,
 				Modules: []runtime.Module{
 					runtime.ModuleFunc(func(v *runtime.VM) error {
@@ -265,14 +265,14 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 	t.Run("New fails fast on invalid bundle and RequireTemplates catches missing names", func(t *testing.T) {
 		msg := expectFatal(t, func(fake *fakeTB) {
 			emailtest.New(fake, email.Config{
-				BundleBytes: []byte(`globalThis.__PB_EMAIL__ = {};`),
+				Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = {};`))},
 			})
 		})
 		if !strings.Contains(msg, "Validate") {
 			t.Fatalf("unexpected failure message: %q", msg)
 		}
 
-		r := emailtest.New(t, email.Config{BundleBytes: []byte(richEmailBundle)})
+		r := emailtest.New(t, email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(richEmailBundle))}})
 		missingMsg := expectFatal(t, func(fake *fakeTB) {
 			emailtest.RequireTemplates(fake, r, "invite", "does-not-exist")
 		})
@@ -285,7 +285,7 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 func TestInspectionAndAssertionHelpers(t *testing.T) {
 	t.Parallel()
 
-	r := emailtest.New(t, email.Config{BundleBytes: []byte(richEmailBundle)})
+	r := emailtest.New(t, email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(richEmailBundle))}})
 	emailtest.RequireTemplates(t, r, "invite", "no-subject")
 
 	type inviteProps struct {
@@ -368,7 +368,7 @@ func TestParallelSafetyNoSharedGlobalState(t *testing.T) {
 	for i := range 8 {
 		t.Run(fmt.Sprintf("tenant-%d", i), func(t *testing.T) {
 			t.Parallel()
-			r := emailtest.New(t, email.Config{BundleBytes: []byte(richEmailBundle)})
+			r := emailtest.New(t, email.Config{Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(richEmailBundle))}})
 			emailtest.RequireTemplates(t, r, "invite")
 
 			url := fmt.Sprintf("https://place.test/invite/u-%d", i)

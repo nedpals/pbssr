@@ -96,7 +96,7 @@ func checkHeadersAndBody(t *testing.T, vm *goja.Runtime, message string, blob []
 	}
 	obj := value.ToObject(vm)
 	headers := make(http.Header)
-	ExtractHeadersInto(vm, obj.Get("headers"), headers)
+	extractHeadersInto(vm, obj.Get("headers"), headers)
 	if got := headers.Get("X-Fixture"); got != header+", tail" {
 		t.Fatalf("combined header = %q", got)
 	}

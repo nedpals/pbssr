@@ -201,9 +201,9 @@ func (dst *requestBuffer) serializeFormData(vm *goja.Runtime, entriesVal goja.Va
 	return mw.FormDataContentType(), nil
 }
 
-// ExtractHeadersInto copies header entries from a JS Headers instance, array of
+// extractHeadersInto copies header entries from a JS Headers instance, array of
 // [name, value] pairs, or plain object into dst.
-func ExtractHeadersInto(vm *goja.Runtime, val goja.Value, dst http.Header) {
+func extractHeadersInto(vm *goja.Runtime, val goja.Value, dst http.Header) {
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
 		return
 	}

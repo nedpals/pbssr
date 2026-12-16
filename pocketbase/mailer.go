@@ -16,7 +16,7 @@ import (
 
 // MailerConfig configures a PocketBase-integrated email.Renderer adapter.
 type MailerConfig struct {
-	// PublicDir defaults to "./pb_public" when PublicFS is nil and Email has no explicit Dir/FS/BundlePath/BundleBytes.
+	// PublicDir defaults to "./pb_public" when PublicFS is nil and Email has no explicit Dir/FS/Runtime.Bundle.
 	PublicDir string
 	// PublicFS optionally supplies an embed.FS or other build filesystem instead of disk.
 	PublicFS fs.FS
@@ -38,12 +38,10 @@ type Mailer struct {
 func NewMailer(app core.App, cfg MailerConfig) *Mailer {
 	ecfg := cfg.Email
 
-	if cfg.PublicFS != nil && ecfg.FS == nil && len(ecfg.BundleBytes) == 0 && ecfg.Runtime.Bundle.IsZero() {
+	if cfg.PublicFS != nil && ecfg.FS == nil && ecfg.Runtime.Bundle.IsZero() {
 		ecfg.FS = cfg.PublicFS
 	} else if ecfg.Dir == "" &&
 		ecfg.FS == nil &&
-		ecfg.BundlePath == "" &&
-		len(ecfg.BundleBytes) == 0 &&
 		ecfg.Runtime.Bundle.IsZero() {
 		if cfg.PublicDir != "" {
 			ecfg.Dir = cfg.PublicDir
@@ -53,7 +51,7 @@ func NewMailer(app core.App, cfg MailerConfig) *Mailer {
 	}
 
 	if app != nil {
-		if cfg.PublicFS == nil && ecfg.FS == nil && len(ecfg.BundleBytes) == 0 && !ecfg.Dev {
+		if cfg.PublicFS == nil && ecfg.FS == nil && ecfg.Runtime.Bundle.IsZero() && !ecfg.Dev {
 			ecfg.Dev = app.IsDev()
 		}
 		if ecfg.Runtime.Logger == nil {

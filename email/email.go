@@ -20,7 +20,6 @@ import (
 
 const (
 	defaultBundlePath      = "server/email/entry-email.cjs"
-	defaultBundleName      = "entry-email.cjs"
 	defaultGlobalName      = "__PB_EMAIL__"
 	defaultMaxConcurrent   = 2
 	defaultPoolSize        = 2
@@ -146,25 +145,19 @@ type TemplateInfo struct {
 // Config configures a React Email / JS email Renderer backed by pbssr/runtime.
 type Config struct {
 	// Dir is the build directory containing server/email/pbssr-manifest.json
-	// (or the fallback server/email/entry-email.cjs) when FS, BundlePath, and BundleBytes are unset.
+	// (or the fallback server/email/entry-email.cjs) when FS and Runtime.Bundle are unset.
 	Dir string
 	// FS optionally supplies an fs.FS (such as embed.FS) from which the email
-	// manifest or BundlePath is read.
+	// manifest (or fallback server/email/entry-email.cjs) is read when Runtime.Bundle is unset.
 	FS fs.FS
-	// BundlePath explicitly overrides manifest-driven entry discovery (default
-	// "server/email/entry-email.cjs" relative to Dir or FS).
-	BundlePath string
-	// BundleBytes supplies an in-memory email bundle directly.
-	BundleBytes []byte
-	// BundleName is the virtual filename used in stack traces when BundleBytes is set (default "entry-email.cjs").
-	BundleName string
-	// GlobalName is the global object exposed by the IIFE email bundle (default "__PB_EMAIL__").
-	GlobalName string
-	// Dev checks disk entry bytes on use. Runtime.Bundle controls its own reload policy.
+	// Dev enables manifest-driven disk reload for Dir when Runtime.Bundle is unset.
+	// Explicit Runtime.Bundle sources control their own reload policy via WithDevReload().
 	Dev bool
-	// Runtime.Bundle overrides email source fields and keeps its own reload policy.
-	// GlobalName here wins over Runtime.GlobalName.
-	// Email-tuned defaults when zero: MaxConcurrent=2, PoolSize=2, MaxIdleTime=1m, MaxRendersPerVM=200, RenderTimeout=3s.
+	// Runtime configures the underlying pbssr/runtime.Runtime.
+	// When Runtime.Bundle is non-zero, it overrides Dir, FS, and Dev and keeps its own
+	// bundle name, GlobalName, and reload policy.
+	// Email-tuned defaults when zero: GlobalName="__PB_EMAIL__", MaxConcurrent=2,
+	// PoolSize=2, MaxIdleTime=1m, MaxRendersPerVM=200, RenderTimeout=3s.
 	// Runtime follows runtime.Config limit semantics: zero selects defaults,
 	// positive values are explicit bounds, and negative values require the
 	// documented sentinels (runtime.NoTimeout/Unlimited) or fail validation.
@@ -268,29 +261,12 @@ func validateEmailRequires(requires []string, exposeWindow bool, modules []runti
 	return nil
 }
 
-// Select an explicit Runtime.Bundle, else email Bytes, explicit BundlePath, or
-// manifest-driven FS/disk sources. Explicit overrides carry their own name,
-// global name, and reload mode and never consult the manifest.
+// Select an explicit Runtime.Bundle, else manifest-driven FS/disk sources.
+// Explicit Runtime.Bundle overrides carry their own name, global name, and reload
+// mode and never consult the manifest.
 func (cfg Config) bundleFor(targetManifest *manifest.BuildManifest, manifestErr error) runtime.Bundle {
 	if !cfg.Runtime.Bundle.IsZero() {
 		return cfg.Runtime.Bundle
-	}
-	if len(cfg.BundleBytes) != 0 {
-		return runtime.BundleBytes(cmp.Or(cfg.BundleName, defaultBundleName), cfg.BundleBytes)
-	}
-	if cfg.BundlePath != "" {
-		if cfg.FS != nil {
-			return runtime.BundleFS(cfg.FS, strings.TrimPrefix(filepath.ToSlash(cfg.BundlePath), "/"))
-		}
-		name := cfg.BundlePath
-		if cfg.Dir != "" && !filepath.IsAbs(name) {
-			name = filepath.Join(cfg.Dir, name)
-		}
-		b := runtime.BundleFile(name)
-		if cfg.Dev {
-			b = b.WithDevReload()
-		}
-		return b
 	}
 	if manifestErr != nil {
 		return runtime.Bundle{}
@@ -313,7 +289,7 @@ func (cfg Config) bundleFor(targetManifest *manifest.BuildManifest, manifestErr 
 }
 
 func loadManifest(cfg Config) (*manifest.BuildManifest, error) {
-	if !cfg.Runtime.Bundle.IsZero() || len(cfg.BundleBytes) != 0 || cfg.BundlePath != "" {
+	if !cfg.Runtime.Bundle.IsZero() {
 		return nil, nil
 	}
 	if cfg.FS != nil {
@@ -338,11 +314,11 @@ func New(cfg Config) *Renderer {
 	r := cfg.Runtime
 	targetManifest, manifestErr := loadManifest(cfg)
 	r.Bundle = cfg.bundleFor(targetManifest, manifestErr)
-	globalName := cfg.GlobalName
+	globalName := r.GlobalName
 	if globalName == "" && targetManifest != nil {
 		globalName = targetManifest.EffectiveGlobal()
 	}
-	r.GlobalName = cmp.Or(globalName, r.GlobalName, defaultGlobalName)
+	r.GlobalName = cmp.Or(globalName, defaultGlobalName)
 	r.MaxConcurrent = cmp.Or(r.MaxConcurrent, defaultMaxConcurrent)
 	r.PoolSize = cmp.Or(r.PoolSize, defaultPoolSize)
 	r.MaxIdleTime = cmp.Or(r.MaxIdleTime, defaultMaxIdleTime)
@@ -412,6 +388,9 @@ func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
 // ValidateConfig reports configuration validation errors captured by the
 // underlying runtime.
 func (r *Renderer) ValidateConfig() error {
+	if r == nil {
+		return errors.New("pbssr/email: nil renderer")
+	}
 	return r.rt.ValidateConfig()
 }
 
@@ -482,6 +461,9 @@ func (r *Renderer) ValidateTemplates(ctx context.Context, required ...string) er
 // Close closes the underlying runtime and starts draining idle VMs without
 // waiting for active work. Close is idempotent and safe under concurrent uses.
 func (r *Renderer) Close() error {
+	if r == nil {
+		return nil
+	}
 	return r.rt.Close()
 }
 
@@ -491,11 +473,17 @@ func (r *Renderer) Close() error {
 // call Shutdown again with a fresh context to wait for completion. Shutdown is
 // idempotent and safe under concurrent/repeated calls.
 func (r *Renderer) Shutdown(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
 	return r.rt.Shutdown(ctx)
 }
 
 // Stats returns a snapshot of the underlying runtime's counters and pool state.
 func (r *Renderer) Stats() runtime.Stats {
+	if r == nil {
+		return runtime.Stats{}
+	}
 	return r.rt.Stats()
 }
 
@@ -505,5 +493,8 @@ func (r *Renderer) Stats() runtime.Stats {
 // use runtime reuse semantics and do not inherit the fresh email render
 // guarantee.
 func (r *Renderer) Runtime() *runtime.Runtime {
+	if r == nil {
+		return nil
+	}
 	return r.rt
 }

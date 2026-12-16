@@ -9,6 +9,7 @@ import (
 	"github.com/nedpals/playground/pbssr/email"
 	"github.com/nedpals/playground/pbssr/email/emailtest"
 	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 	"github.com/pocketbase/pocketbase/tools/mailer"
@@ -25,7 +26,9 @@ func newPocketBaseMailer(t *testing.T) (*tests.TestApp, *pbadapter.Mailer) {
 	app.Settings().Meta.SenderName = "Davao Café"
 
 	m := pbadapter.NewMailer(app, pbadapter.MailerConfig{
-		Email: email.Config{BundleBytes: []byte(fixtureBundle)},
+		Email: email.Config{
+			Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(fixtureBundle))},
+		},
 	})
 	t.Cleanup(func() { _ = m.Close() })
 	return app, m

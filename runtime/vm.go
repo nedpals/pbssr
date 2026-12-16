@@ -868,8 +868,8 @@ func StringifyJSON(vm *goja.Runtime, val goja.Value) (json.RawMessage, error) {
 	return json.RawMessage(result.String()), nil
 }
 
-// FormatJSValue formats a Goja value (preferring stack/message on Error objects) for error messages.
-func FormatJSValue(v goja.Value) string {
+// formatJSValue formats a Goja value (preferring stack/message on Error objects) for error messages.
+func formatJSValue(v goja.Value) string {
 	if v == nil || goja.IsUndefined(v) {
 		return "undefined"
 	}

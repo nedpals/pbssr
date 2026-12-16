@@ -1,4 +1,3 @@
-// Package pocketbase integrates pbssr with PocketBase's router and Goja JSVM runtime.
 package pocketbase
 
 import (

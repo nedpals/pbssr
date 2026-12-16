@@ -724,11 +724,13 @@ func TestEndToEndRedactionAllDomains(t *testing.T) {
 
 	// 5. Email renderer sharing the same observer -> must not leak email props/recipient/body
 	em := email.New(email.Config{
-		BundleBytes: []byte(`globalThis.__PB_EMAIL__ = {
+		Runtime: pbruntime.Config{
+			Bundle: pbruntime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = {
 			render(name, props) { return { html: "<p>" + props.secret + "</p>", text: props.secret, subject: props.subject }; },
 			list() { return [{ name: "invite" }]; }
-		};`),
-		Runtime: pbruntime.Config{Observer: obs},
+		};`)),
+			Observer: obs,
+		},
 	})
 	defer em.Close()
 	if _, err := em.Render(context.Background(), "invite", map[string]any{

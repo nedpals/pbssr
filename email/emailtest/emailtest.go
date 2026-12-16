@@ -2,7 +2,7 @@
 // pbssr/email.Renderer execution without sending mail or mocking Goja.
 //
 // Helpers construct a real *email.Renderer from ordinary email.Config sources
-// (fs.FS, fstest.MapFS, embed.FS, BundleBytes, prebuilt Dir, or Runtime.Bundle),
+// (fs.FS, fstest.MapFS, embed.FS, prebuilt Dir, or Runtime.Bundle),
 // validate the email bundle up front, and register deterministic tb.Cleanup
 // shutdown so active renders and idle VMs drain before the test or subtest
 // returns.
@@ -26,7 +26,7 @@
 // # Build Prerequisites
 //
 // Consumer email tests run against prebuilt bundles (for example built with
-// pbssr({ email: true }) via `pnpm run build`) or in-memory fstest.MapFS/BundleBytes
+// pbssr({ email: true }) via `pnpm run build`) or in-memory fstest.MapFS/runtime.BundleBytes
 // fixtures with zero Node or network dependencies during `go test`.
 package emailtest
 

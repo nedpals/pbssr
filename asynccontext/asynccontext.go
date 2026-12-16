@@ -16,6 +16,17 @@
 // request-scoped values across async continuations. It is NOT a security
 // isolation boundary. Authenticated or private requests still require fresh VMs
 // (see docs/security-model.md).
+//
+// # Ownership, Concurrency & Zero-Value Behavior
+//
+// [New] returns a stateless [runtime.Module] safe to attach to any [runtime.Runtime].
+// Each initialized [runtime.VM] owns its own generation-tagged AsyncContextTracker
+// state cleared on run boundaries, reset, recycle, and disposal.
+//
+// # Failure Semantics
+//
+// Registering a second AsyncContextProvider on the same VM fails initialization
+// with [runtime.ErrDuplicateAsyncContextProvider].
 package asynccontext
 
 import (

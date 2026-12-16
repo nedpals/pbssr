@@ -85,7 +85,7 @@ func main() {
 }
 ```
 
-`//go:embed all:web/dist` includes the private target bundles, manifests, and source maps in the binary. `NewSite` reads `server/ssr/pbssr-manifest.json` and serves only client assets over HTTP. The same embedding pattern works with `runtime.BundleFS(distFS, "server/library/entry-library.cjs")` for runtime-only bundles and `email.Config{FS: distFS}` (manifest-driven from `server/email/pbssr-manifest.json`) or an explicit `BundlePath` override for email.
+`//go:embed all:web/dist` includes the private target bundles, manifests, and source maps in the binary. `NewSite` reads `server/ssr/pbssr-manifest.json` and serves only client assets over HTTP. The same embedding pattern works with `runtime.BundleFS(distFS, "server/library/entry-library.cjs")` for runtime-only bundles and `email.Config{FS: distFS}` (manifest-driven from `server/email/pbssr-manifest.json`) or `email.Config{Runtime: runtime.Config{Bundle: runtime.BundleFS(distFS, "server/email/entry-email.cjs")}}` for explicit email bundle selection.
 
 Build a CGO-free static binary that carries Go's timezone database for Go-backed `Intl` timezones on minimal images:
 

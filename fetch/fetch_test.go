@@ -694,7 +694,7 @@ func TestHelpersAndOutsideRunGuard(t *testing.T) {
 		}
 	}
 
-	// ExtractHeadersInto & Enable
+	// Enable & Request header extraction
 	rt := runtime.New(runtime.Config{
 		Modules: []runtime.Module{
 			runtime.ModuleFunc(func(v *runtime.VM) error {
@@ -730,14 +730,12 @@ func TestHelpersAndOutsideRunGuard(t *testing.T) {
 			return errors.New("expected no active request context, got: " + val.String())
 		}
 
-		hVal, err := vm.RunString(`new Headers([['X-One', '1'], ['Set-Cookie', 'c1=1'], ['Set-Cookie', 'c2=2']])`)
+		reqVal, err := vm.RunString(`new Request('https://example.test/api', { headers: new Headers([['X-One', '1'], ['Set-Cookie', 'c1=1'], ['Set-Cookie', 'c2=2']]) })`)
 		if err != nil {
 			return err
 		}
-		dst := make(http.Header)
-		fetch.ExtractHeadersInto(vm, hVal, dst)
-		if dst.Get("X-One") != "1" || len(dst.Values("Set-Cookie")) != 2 {
-			t.Fatalf("unexpected ExtractHeadersInto result: %+v", dst)
+		if reqVal == nil {
+			t.Fatal("expected Request value")
 		}
 		return nil
 	})

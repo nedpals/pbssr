@@ -11,6 +11,7 @@ import (
 
 	"github.com/nedpals/playground/pbssr/email"
 	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/nedpals/playground/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 )
@@ -45,10 +46,10 @@ func TestDefaultDiagnosticsRedactProductionPayloads(t *testing.T) {
 				t.Fatalf("unexpected SSR error response: %d %s", res.Code, res.Body.String())
 			}
 			mailer := pbadapter.NewMailer(app, pbadapter.MailerConfig{Email: email.Config{
-				BundleBytes: []byte(`globalThis.__PB_EMAIL__ = { render(name, props) {
+				Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(`globalThis.__PB_EMAIL__ = { render(name, props) {
 					console.error(props.token);
 					return { html: "<p>ok</p>", text: "ok" };
-				}, list() { return [{ name: "example" }]; } };`),
+				}, list() { return [{ name: "example" }]; } };`))},
 			}})
 			defer mailer.Close()
 			if _, err := mailer.Render(t.Context(), "example", map[string]string{"token": "synthetic-email-token"}); err != nil {
