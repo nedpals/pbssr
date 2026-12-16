@@ -107,6 +107,8 @@ mountReact<{ message: string }>((data) => (
 
 `defineReactServer` + `mountReact` is the canonical pair for fragment apps mounted into `<div id="root">`. Full-document apps that own `<html>` (or hydrate with a framework router) use the same server handler and `mountReactDocument` from `pbssr/react` with an explicit `shouldHydrate` check, shared `wrap`, and optional `beforeRender`/`onMounted` hooks. Omitting `bootstrap` is the safe default: no `__PB_SSR_DATA__` script is emitted. Applications with per-request state should create fresh store instances per server request and provide them through React context; keep only one browser store instance and restore sanitized handoff state before hydration.
 
+> **Optional zero-entry setup (`reactAdapter`):** If you prefer not to maintain `src/entry-server.tsx` and `src/main.tsx` for a fragment React app, pass `ssr: { adapter: reactAdapter({ app: './src/App.tsx', load: './src/load.server.ts' }) }` from `pbssr/vite`. It generates thin virtual entries around `defineReactServer` and `mountReact` without overriding `ssr.entry`, `ssr.clientEntry`, or existing `<script type="module" src="...">` tags in `index.html`. A `reveal` CLI command (post-v0.1 with `#144`) and Svelte/Solid adapters (post-v0.1) are intentionally deferred; ejecting is just creating `src/entry-server.tsx` / `src/main.tsx` as shown above.
+
 ```html
 <!-- web/index.html -->
 <!doctype html>

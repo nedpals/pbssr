@@ -12,14 +12,16 @@ import {
   createPolyfillPlugin,
   extractFetchHandler,
   filterInheritedPlugins,
-  resolveEntryPath,
   resolvePluginOptions,
   shouldHandleDevRequest,
   tryResolveEntryPath,
 } from './vite-internal.js';
 import {
   buildTargetManifestData,
+  createAdapterVirtualPlugin,
+  resolveTargetEntryPath,
   tryResolveEmailEntryPath,
+  tryResolveSsrEntry,
   type PbSsrDevOptions,
   type ResolvedPbSsrConfig,
   type ResolvedPbSsrTarget,
@@ -197,13 +199,13 @@ function shouldIgnoreWatchedPath(filePath: string, outDirAbs: string): boolean {
 }
 
 async function resolveSsrDevPlugins(target: ResolvedPbSsrTarget, config: ResolvedConfig): Promise<Plugin[]> {
-  if (target.pluginsFactory) {
-    return resolvePluginOptions(target.pluginsFactory());
-  }
-  if (target.freshPluginsFactory) {
-    return resolvePluginOptions(target.freshPluginsFactory());
-  }
-  return filterInheritedPlugins(config.plugins, target.excludePlugins);
+  const adapterPlugin = createAdapterVirtualPlugin(target, () => config.root);
+  const base = target.pluginsFactory
+    ? await resolvePluginOptions(target.pluginsFactory())
+    : target.freshPluginsFactory
+      ? await resolvePluginOptions(target.freshPluginsFactory())
+      : filterInheritedPlugins(config.plugins, target.excludePlugins);
+  return adapterPlugin ? [adapterPlugin, ...base] : base;
 }
 
 export async function configureNativeDevServer(
@@ -249,8 +251,7 @@ export async function configureNativeDevServer(
     const revision = state.revision;
     const started = Date.now();
     try {
-      const entryAbs = tryResolveEntryPath(config.root, target.entryOption);
-      const entry = entryAbs ?? resolveEntryPath(config.root, target.entryOption);
+      const entry = resolveTargetEntryPath(config.root, target);
       const ssrPlugins = await resolveSsrDevPlugins(target, options.getResolvedConfig() ?? config);
       const indexHtmlPath = path.join(config.root, 'index.html');
 
@@ -436,7 +437,7 @@ export async function configureSsrDevServer(
       return next();
     }
 
-    const entryAbs = tryResolveEntryPath(server.config.root, target.entryOption);
+    const entryAbs = tryResolveSsrEntry(server.config.root, target);
     const indexHtmlPath = path.join(server.config.root, 'index.html');
     if (!entryAbs || !fs.existsSync(indexHtmlPath)) {
       return next();

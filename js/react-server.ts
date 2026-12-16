@@ -67,6 +67,10 @@ export interface DefineReactServerOptions<Context = unknown, Data = unknown, Boo
   };
   /** When true, streams via renderReactPageStream; otherwise buffered renderReactPage. */
   stream?: boolean;
+  /** Optional root element ID for document rendering (forwarded to `createRequestHandler`). */
+  rootId?: string;
+  /** Optional bootstrap script element ID (forwarded to `createRequestHandler`). */
+  bootstrapId?: string;
   /** Optional React server render options. */
   reactOptions?: ServerOptions | RenderReactStreamOptions;
 }
@@ -85,6 +89,13 @@ function mergeHeadHtml(rendered: string | undefined, supplied: string | undefine
 export function defineReactServer<Context = unknown, Data = unknown, Bootstrap = unknown>(
   options: DefineReactServerOptions<Context, Data, Bootstrap>,
 ): RequestHandler<Context> {
+  const docOptions =
+    options.rootId !== undefined || options.bootstrapId !== undefined
+      ? {
+          ...(options.rootId !== undefined ? { rootId: options.rootId } : {}),
+          ...(options.bootstrapId !== undefined ? { bootstrapId: options.bootstrapId } : {}),
+        }
+      : undefined;
   return createRequestHandler<Context>(async (request, context) => {
     const loaded = options.load ? await options.load(request, context) : undefined;
     if (loaded instanceof Response) return loaded;
@@ -112,7 +123,7 @@ export function defineReactServer<Context = unknown, Data = unknown, Bootstrap =
       ...(headers !== undefined ? { headers } : {}),
       ...(meta.nonce !== undefined ? { nonce: meta.nonce } : {}),
     };
-  });
+  }, docOptions);
 }
 
 /** Render a React tree to a streaming HTML Response using React's Web Streams server renderer. */

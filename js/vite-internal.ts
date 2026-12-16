@@ -534,7 +534,9 @@ export function createImportBoundaryGuardPlugin(options: {
       recordCandidates(cleanId, resolvedId, importer);
       return null;
     },
-    load(id) {
+    load(id, opts?: { ssr?: boolean }) {
+      const envName = (this as { environment?: { name?: string } } | undefined)?.environment?.name;
+      if (role === 'client' && (opts?.ssr || envName === 'ssr')) return null;
       if (forbidden(id)) {
         fail(id, importerOf.get(normalize(id)));
       }
@@ -1024,7 +1026,14 @@ export async function buildGojaBundle(opts: BuildGojaBundleOptions): Promise<voi
     ? isRolldown
       ? { oxc: { jsx: { runtime: 'automatic' as const, development: nodeEnv === 'development' } } }
       : { esbuild: { jsx: 'automatic' as const, jsxDev: nodeEnv === 'development' } }
-    : {};
+    : opts.resolvedConfig.esbuild && typeof opts.resolvedConfig.esbuild === 'object'
+      ? {
+          esbuild: {
+            ...opts.resolvedConfig.esbuild,
+            ...(opts.resolvedConfig.esbuild.jsx === 'automatic' ? { jsxDev: nodeEnv === 'development' } : {}),
+          },
+        }
+      : {};
 
   await vite.build({
     configFile: false,

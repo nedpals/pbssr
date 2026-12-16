@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
-import type { PluginOption } from 'vite';
+import type { Plugin, PluginOption } from 'vite';
 import {
   type ClientStubEntry,
   type NativeModuleSpec,
@@ -14,6 +14,7 @@ import {
   normalizePolyfills,
   resolveEntryPath,
   tryResolveEntryFromCandidates,
+  tryResolveEntryPath,
   validateClientStubs,
 } from './vite-internal.js';
 import { PBSSR_GENERATIONS_DIR } from './build-generation.js';
@@ -57,6 +58,33 @@ export const DEFAULT_EMAIL_STUBS: Record<string, string> = {
 };
 
 export type PbSsrDevMode = 'node' | 'native';
+
+export const ADAPTER_SERVER_ENTRY_ID = 'virtual:pbssr/server-entry.ts';
+export const ADAPTER_SERVER_VIRTUAL_ID = '\0pbssr:server-entry.ts';
+export const ADAPTER_SERVER_DEV_URL = '/@pbssr/server-entry.ts';
+export const ADAPTER_CLIENT_ENTRY_URL = '/@pbssr/client-entry.ts';
+export const ADAPTER_CLIENT_VIRTUAL_ID = '\0pbssr:client-entry.ts';
+
+export interface PbSsrAdapterContext {
+  /** Absolute Vite project root directory. */
+  root: string;
+}
+
+export interface PbSsrAdapter {
+  /** Adapter identifier (for example `'react'`). */
+  readonly name: string;
+  /**
+   * Generate the virtual server entry module source (ESM) exporting a Fetch
+   * handler. Used only when no explicit `ssr.entry` or on-disk server entry exists.
+   */
+  serverEntry: (ctx: PbSsrAdapterContext) => string;
+  /**
+   * Optional virtual client entry module source (ESM) for browser hydration.
+   * Used only when `ssr.clientEntry` is unset and `index.html` has no
+   * `<script type="module" src="...">`.
+   */
+  clientEntry?: (ctx: PbSsrAdapterContext) => string;
+}
 
 export interface PbSsrNativeBuildEvent {
   /** Whether the native Goja SSR rebuild succeeded and was atomically published. */
@@ -166,6 +194,17 @@ export interface PbSsrTargetEntryOptions {
 export type PbSsrSsrTargetOptions = PbSsrCommonTargetOptions &
   PbSsrTargetEntryOptions & {
     /**
+     * Optional framework adapter supplying default virtual server/client entries
+     * when explicit `entry` / `clientEntry` or on-disk entries are omitted.
+     */
+    adapter?: PbSsrAdapter;
+    /**
+     * Explicit browser client entry path (relative to Vite root or absolute).
+     * Overrides the adapter's default client entry when `index.html` does not
+     * already include a `<script type="module" src="...">` tag.
+     */
+    clientEntry?: string;
+    /**
      * Factory returning fresh Vite/Rollup plugins exclusively for the Goja SSR build.
      * When omitted, non-excluded client plugins are inherited.
      */
@@ -209,6 +248,8 @@ export interface ResolvedPbSsrTarget {
   kind: PbSsrTargetKind;
   pluginName: string;
   entryOption?: string;
+  clientEntryOption?: string;
+  adapter?: PbSsrAdapter;
   outFile: string;
   globalName: string;
   manifestPath: string;
@@ -308,10 +349,62 @@ export function resolveLibraryEntryPath(root: string, entry?: string): string {
   );
 }
 
+export function tryResolveSsrEntry(root: string, target: ResolvedPbSsrTarget): string | undefined {
+  if (target.entryOption !== undefined) {
+    return tryResolveEntryPath(root, target.entryOption);
+  }
+  return tryResolveEntryPath(root, undefined) ?? (target.adapter ? ADAPTER_SERVER_DEV_URL : undefined);
+}
+
+export function createAdapterVirtualPlugin(
+  target: ResolvedPbSsrTarget,
+  getRoot: () => string,
+): Plugin | undefined {
+  const adapter = target.adapter;
+  if (!adapter) return undefined;
+  return {
+    name: 'pb-ssr-adapter-virtual',
+    enforce: 'pre',
+    resolveId(id) {
+      const cleanId = (id.split('?', 1)[0] ?? id).split(path.sep).join('/');
+      if (
+        cleanId === ADAPTER_SERVER_ENTRY_ID ||
+        cleanId === ADAPTER_SERVER_VIRTUAL_ID ||
+        cleanId === ADAPTER_SERVER_DEV_URL ||
+        cleanId.endsWith(`/${ADAPTER_SERVER_ENTRY_ID}`) ||
+        cleanId.endsWith(ADAPTER_SERVER_DEV_URL)
+      ) {
+        return ADAPTER_SERVER_VIRTUAL_ID;
+      }
+      if (
+        cleanId === ADAPTER_CLIENT_ENTRY_URL ||
+        cleanId === ADAPTER_CLIENT_VIRTUAL_ID ||
+        cleanId.endsWith(ADAPTER_CLIENT_ENTRY_URL)
+      ) {
+        return ADAPTER_CLIENT_VIRTUAL_ID;
+      }
+      return null;
+    },
+    load(id) {
+      if (id === ADAPTER_SERVER_VIRTUAL_ID) {
+        return adapter.serverEntry({ root: getRoot() });
+      }
+      if (id === ADAPTER_CLIENT_VIRTUAL_ID) {
+        return adapter.clientEntry ? adapter.clientEntry({ root: getRoot() }) : null;
+      }
+      return null;
+    },
+  };
+}
+
 export function resolveTargetEntryPath(root: string, target: ResolvedPbSsrTarget): string {
   switch (target.kind) {
-    case 'ssr':
-      return resolveEntryPath(root, target.entryOption);
+    case 'ssr': {
+      if (target.entryOption !== undefined) {
+        return resolveEntryPath(root, target.entryOption);
+      }
+      return tryResolveEntryPath(root, undefined) ?? (target.adapter ? ADAPTER_SERVER_ENTRY_ID : resolveEntryPath(root, undefined));
+    }
     case 'email':
       return resolveEmailEntryPath(root, target.entryOption);
     case 'library':
@@ -465,6 +558,8 @@ export function resolvePbSsrConfig(options: PbSsrPluginOptions = {}): ResolvedPb
     }
 
     const rawTarget = raw as PbSsrCommonTargetOptions & PbSsrTargetEntryOptions & {
+      adapter?: PbSsrAdapter;
+      clientEntry?: string;
       stubs?: Record<string, string>;
       preview?: string | false;
       plugins?: () => PluginOption | PluginOption[];
@@ -511,6 +606,37 @@ export function resolvePbSsrConfig(options: PbSsrPluginOptions = {}): ResolvedPb
     }
     if (typeof rawTarget.entry === 'string' && rawTarget.entry.trim() === '') {
       throw new Error(`pb-ssr: ${kind}.entry must be a non-empty string`);
+    }
+
+    let clientEntryOption: string | undefined;
+    if (hasOwn(rawTarget, 'clientEntry') && rawTarget.clientEntry !== undefined) {
+      if (kind !== 'ssr') {
+        throw new Error(`pbssr: ${kind}.clientEntry is only supported on the ssr target`);
+      }
+      if (typeof rawTarget.clientEntry !== 'string' || rawTarget.clientEntry.trim() === '') {
+        throw new Error('pbssr: ssr.clientEntry must be a non-empty string');
+      }
+      clientEntryOption = rawTarget.clientEntry;
+    }
+
+    let adapter: PbSsrAdapter | undefined;
+    if (hasOwn(rawTarget, 'adapter') && rawTarget.adapter !== undefined) {
+      if (kind !== 'ssr') {
+        throw new Error(`pbssr: ${kind}.adapter is only supported on the ssr target`);
+      }
+      const candidate = rawTarget.adapter as unknown;
+      if (
+        !candidate ||
+        typeof candidate !== 'object' ||
+        Array.isArray(candidate) ||
+        typeof (candidate as PbSsrAdapter).name !== 'string' ||
+        (candidate as PbSsrAdapter).name.trim() === '' ||
+        typeof (candidate as PbSsrAdapter).serverEntry !== 'function' ||
+        ((candidate as PbSsrAdapter).clientEntry !== undefined && typeof (candidate as PbSsrAdapter).clientEntry !== 'function')
+      ) {
+        throw new Error('pbssr: ssr.adapter must be an object with non-empty name, serverEntry(), and optional clientEntry()');
+      }
+      adapter = candidate as PbSsrAdapter;
     }
 
     const outFileRaw = rawTarget.outFile ?? defaultOutFileForKind(kind);
@@ -585,6 +711,8 @@ export function resolvePbSsrConfig(options: PbSsrPluginOptions = {}): ResolvedPb
       kind,
       pluginName,
       entryOption,
+      clientEntryOption,
+      adapter,
       outFile,
       globalName,
       manifestPath,

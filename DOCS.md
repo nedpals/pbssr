@@ -1265,6 +1265,35 @@ export default createRequestHandler(async () => ({
 - `mountReactDocument(options)` (`pbssr/react`): full-document client entry for framework-owned `<html>` trees (TanStack Router, full-document React layouts, and offline shells). `shouldHydrate()` explicitly selects mode; `hydrate()` and `render()` return the respective whole-document trees; `wrap(children)` shares `StrictMode`/providers around both; `beforeHydrate`/`beforeRender` prepare async work before the root is created; `onMounted({ hydrated })` fires once after commit (including under StrictMode) while preserving `StrictMode` effect replay and `useId` stability. It never strips `[data-pbssr-head]`, Vite assets, CSP nonces, framework `<head>`/`<body>` tags, or serialized hydration payloads, and never treats an empty shell or `headOnly` response as hydrated unless `shouldHydrate()` says so.
 - `mountDocument(options)` (`pbssr/client`): framework-agnostic version accepting `hydrate(root, bootstrap)` and `render(root)` callbacks for Vue, Preact, or custom renderers.
 
+### Optional `reactAdapter` (`pbssr/vite`)
+
+For simple fragment React apps that do not want to hand-write `entry-server.tsx` and `main.tsx`, `pbssr/vite` exports `reactAdapter(options)` implementing `PbSsrAdapter`:
+
+```ts
+import { pbssr, reactAdapter } from 'pbssr/vite';
+
+export default {
+  plugins: [
+    pbssr({
+      ssr: {
+        adapter: reactAdapter({
+          app: './src/App.tsx',
+          load: './src/load.server.ts', // optional; never enters the browser bundle
+        }),
+      },
+    }),
+  ],
+};
+```
+
+- **Thin composition:** `reactAdapter` generates virtual entries calling only `defineReactServer` (`pbssr/react-server`) and `mountReact` (`pbssr/react`), so ejecting is a direct copy of the equivalent entry files.
+- **No implicit data exposure:** `load` returns `{ data?, bootstrap?, head?, response? }` (or a `Response` short-circuit). Only an explicitly returned `bootstrap` value is serialized into HTML.
+- **Independent overrides & precedence:**
+  - Server entry: explicit `ssr.entry` > on-disk `src/entry-server.*` > `adapter.serverEntry`.
+  - Client entry: existing `<script type="module" src="...">` in `index.html` > explicit `ssr.clientEntry` > `adapter.clientEntry`.
+  - `email` and `library` targets never load browser/React adapter code.
+- **Deferred post-v0.1:** A `reveal` / eject CLI command (tracked for post-v0.1 alongside `#144`) and additional framework adapters (Svelte, Solid) are intentionally deferred so v0.1 stays focused on the core `PbSsrAdapter` contract and React fragment ergonomics.
+
 ## Selective SSR and PWA integration
 
 Applications often mix rendering modes across routes while sharing one build and service worker:

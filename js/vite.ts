@@ -12,6 +12,8 @@ import {
   usesRolldown,
 } from './vite-internal.js';
 import {
+  type PbSsrAdapter,
+  type PbSsrAdapterContext,
   type PbSsrCommonTargetOptions,
   type PbSsrDevMode,
   type PbSsrDevOptions,
@@ -24,6 +26,8 @@ import {
   type ResolvedPbSsrConfig,
   type ResolvedPbSsrTarget,
   type ValidatedTargetLayout,
+  ADAPTER_CLIENT_ENTRY_URL,
+  createAdapterVirtualPlugin,
   resolvePbSsrConfig,
   resolveTargetEntryPath,
   validateTargetLayout,
@@ -41,6 +45,7 @@ import {
   createNodeDevSupport,
 } from './vite-dev.js';
 
+export { reactAdapter, type ReactAdapterOptions } from './react-adapter.js';
 export { createFailFastStubSource, PBSSR_CLIENT_STUB_CALLED, PBSSR_NATIVE_MODULE_UNAVAILABLE };
 export type {
   ClientStubEntry as PbSsrClientStubEntry,
@@ -50,6 +55,8 @@ export type {
   PolyfillSpec as PbSsrPolyfillSpec,
 } from './vite-internal.js';
 export type {
+  PbSsrAdapter,
+  PbSsrAdapterContext,
   PbSsrCommonTargetOptions,
   PbSsrDevMode,
   PbSsrDevOptions,
@@ -60,6 +67,32 @@ export type {
   PbSsrSsrTargetOptions,
   PbSsrTargetKind,
 };
+
+function hasModuleEntryScript(html: string): boolean {
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, '');
+  const scriptTagRe = /<script\b([^>]*)>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptTagRe.exec(withoutComments)) !== null) {
+    const attrs = match[1] ?? '';
+    const hasModuleType = /\btype\s*=\s*(?:"module"|'module'|module)\b/i.test(attrs);
+    const hasSrc = /\bsrc\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)/i.test(attrs);
+    if (hasModuleType && hasSrc) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function injectModuleScript(html: string, src: string): string {
+  const tag = `<script type="module" src="${src}"></script>`;
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `  ${tag}\n</body>`);
+  }
+  if (/<\/html>/i.test(html)) {
+    return html.replace(/<\/html>/i, `${tag}\n</html>`);
+  }
+  return `${html}\n${tag}\n`;
+}
 
 function flattenSyncPlugins(input: PluginOption | PluginOption[]): Plugin[] {
   const out: Plugin[] = [];
@@ -197,6 +230,29 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
     configResolved(config) {
       resolvedConfig = config;
     },
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        if (!ssrTarget || skipInTest) return;
+        if (hasModuleEntryScript(html)) return;
+        const root = getRoot();
+        if (ssrTarget.clientEntryOption !== undefined) {
+          const clientAbs = path.resolve(root, ssrTarget.clientEntryOption);
+          if (!fs.existsSync(clientAbs)) {
+            throw new Error(`pbssr: ssr.clientEntry is missing: ${clientAbs}`);
+          }
+          const rel = path.relative(root, clientAbs).split(path.sep).join('/');
+          if (rel.startsWith('..') || path.isAbsolute(rel)) {
+            throw new Error(`pbssr: ssr.clientEntry must be inside Vite root (${root}), got ${clientAbs}`);
+          }
+          return injectModuleScript(html, `/${rel}`);
+        }
+        if (ssrTarget.adapter?.clientEntry) {
+          return injectModuleScript(html, ADAPTER_CLIENT_ENTRY_URL);
+        }
+        return;
+      },
+    },
     async resolveId(id, importer, opts) {
       if (!resolvedConfig || resolvedConfig.command !== 'serve') return null;
       if ((resolved.dev.mode ?? 'node') !== 'node') return null;
@@ -282,6 +338,10 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
 
   const plugins: Plugin[] = [];
   if (ssrTarget && !skipInTest) {
+    const adapterVirtualPlugin = createAdapterVirtualPlugin(ssrTarget, getRoot);
+    if (adapterVirtualPlugin) {
+      plugins.push(adapterVirtualPlugin);
+    }
     if (ssrTarget.enforceBoundaries) {
       plugins.push(createImportBoundaryGuardPlugin({ role: 'client' }));
       plugins.push(createBoundaryGuardPlugin('client', { nativeModules: new Set(ssrTarget.nativeModules.keys()) }));

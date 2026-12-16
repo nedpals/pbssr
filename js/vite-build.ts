@@ -10,6 +10,7 @@ import {
 } from './vite-internal.js';
 import {
   buildTargetManifestData,
+  createAdapterVirtualPlugin,
   type ResolvedPbSsrConfig,
   type ResolvedPbSsrTarget,
   type ValidatedTargetLayout,
@@ -67,9 +68,13 @@ export async function resolveTargetBuildPlugins(
   resolvedConfig: ResolvedConfig,
 ): Promise<Plugin[]> {
   if (target.kind === 'ssr') {
-    if (target.pluginsFactory) return resolvePluginOptions(target.pluginsFactory());
-    if (target.freshPluginsFactory) return resolvePluginOptions(target.freshPluginsFactory());
-    return filterInheritedPlugins(resolvedConfig.plugins, target.excludePlugins);
+    const adapterPlugin = createAdapterVirtualPlugin(target, () => resolvedConfig.root);
+    const base = target.pluginsFactory
+      ? await resolvePluginOptions(target.pluginsFactory())
+      : target.freshPluginsFactory
+        ? await resolvePluginOptions(target.freshPluginsFactory())
+        : filterInheritedPlugins(resolvedConfig.plugins, target.excludePlugins);
+    return adapterPlugin ? [adapterPlugin, ...base] : base;
   }
   if (target.freshPluginsFactory) {
     return resolvePluginOptions(target.freshPluginsFactory());
