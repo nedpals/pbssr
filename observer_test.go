@@ -616,7 +616,7 @@ func (f fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func TestEndToEndRedactionAllDomains(t *testing.T) {
 	secretDir := filepath.Join(t.TempDir(), "SENTINEL_FS_SECRET_DIR")
-	if err := os.MkdirAll(filepath.Join(secretDir, "server"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(secretDir, "server", "ssr"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(secretDir, "client"), 0o700); err != nil {
@@ -626,7 +626,7 @@ func TestEndToEndRedactionAllDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
-	if err := os.WriteFile(filepath.Join(secretDir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(secretDir, "server", "ssr", "pbssr-manifest.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ssrBundle := `globalThis.__PB_SSR__ = {

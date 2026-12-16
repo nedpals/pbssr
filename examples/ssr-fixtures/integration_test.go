@@ -42,9 +42,9 @@ var requiredBundles = []string{
 	"dist/items-1000-preact.cjs",
 	"dist/items-1000-plain.cjs",
 	"dist/items-1000-stream.cjs",
-	"dist/svelte/server/entry-server.cjs",
+	"dist/svelte/server/ssr/entry-server.cjs",
 	"dist/svelte/client/index.html",
-	"dist/solid/server/entry-server.cjs",
+	"dist/solid/server/ssr/entry-server.cjs",
 	"dist/solid/client/index.html",
 }
 

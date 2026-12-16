@@ -39,7 +39,7 @@ func TestVanillaApp(t *testing.T) {
 	if !strings.Contains(string(body), "&lt;script&gt;") || strings.Contains(string(body), payload) || !strings.Contains(string(body), "$&") {
 		t.Fatalf("HTML escaping failed: %s", body)
 	}
-	for path, want := range map[string]int{"/assets/style.css": 200, "/server/entry-server.js": 404, "/missing": 404} {
+	for path, want := range map[string]int{"/assets/style.css": 200, "/server/ssr/entry-server.js": 404, "/missing": 404} {
 		response, err := client.Get(server.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -81,24 +81,24 @@ func TestDevelopmentReloadsServerEntry(t *testing.T) {
 	if !strings.Contains(fetch().Body.String(), "without a framework") {
 		t.Fatal("initial render missing")
 	}
-	entry, err := os.ReadFile("web/server/entry-server.js")
+	entry, err := os.ReadFile("web/server/ssr/entry-server.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	updated := strings.ReplaceAll(string(entry), "without a framework", "with live Goja reload")
-	if err := os.WriteFile("web/server/entry-server.js", []byte(updated), 0600); err != nil {
+	if err := os.WriteFile("web/server/ssr/entry-server.js", []byte(updated), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(fetch().Body.String(), "with live Goja reload") {
 		t.Fatal("server bundle was not reloaded")
 	}
-	if err := os.WriteFile("web/server/entry-server.js", []byte("invalid javascript {"), 0600); err != nil {
+	if err := os.WriteFile("web/server/ssr/entry-server.js", []byte("invalid javascript {"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if got := fetch().Code; got != 500 {
 		t.Fatalf("invalid bundle status=%d", got)
 	}
-	if err := os.WriteFile("web/server/entry-server.js", entry, 0600); err != nil {
+	if err := os.WriteFile("web/server/ssr/entry-server.js", entry, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if got := fetch(); got.Code != 200 || !strings.Contains(got.Body.String(), "without a framework") {

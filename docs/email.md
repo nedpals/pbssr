@@ -11,12 +11,14 @@ SSR consumer testing.
 Email rendering needs **no Node process, SSR site, PocketBase instance, or
 browser at runtime**:
 
-1. At build time, bundle the email entry (for example with `pbssrEmail()` from
-   `pbssr/vite`) into `dist/server/entry-email.cjs` plus the email manifest.
+1. At build time, bundle the email entry (for example with `pbssr({ email: true })` or
+   `pbssr({ ssr: true, email: true })` from `pbssr/vite`) into
+   `dist/server/email/entry-email.cjs` plus `dist/server/email/pbssr-manifest.json`.
    Node and the frontend toolchain are build-time prerequisites only.
 2. At runtime or in tests, `email.New(email.Config{Dir: "dist"})` (or
-   `FS`, `BundleBytes`, or `Runtime.Bundle`) loads that prebuilt bundle into a
-   fresh Goja VM per render. No Node process or listening server is required.
+   `FS`, `BundleBytes`, or `Runtime.Bundle`) reads the email manifest-driven entry,
+   global name, generation path, and `requires` validation, then loads that prebuilt
+   bundle into a fresh Goja VM per render. No Node process or listening server is required.
 3. `Renderer.Render(ctx, name, props)` returns `email.Message{Subject, HTML,
    Text}`. `HTML` is non-empty on success; `Subject` and `Text` are optional
    depending on the template.

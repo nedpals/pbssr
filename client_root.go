@@ -32,7 +32,7 @@ func openClientRoot(buildDir, clientDir, entry string) (*os.Root, error) {
 	if client == build || !pathWithin(build, client) {
 		return nil, fmt.Errorf("client directory must resolve to a strict descendant of the build directory")
 	}
-	for _, name := range []string{entry, entry + ".map", BuildManifestPath} {
+	for _, name := range []string{entry, entry + ".map", SSRManifestPath, EmailManifestPath, LibraryManifestPath} {
 		private, err := resolveBuildPath(filepath.Join(buildDir, filepath.FromSlash(name)))
 		if err != nil {
 			return nil, fmt.Errorf("private build path %q: %w", name, err)

@@ -24,7 +24,7 @@ type libraryManifestJSON struct {
 // TestViteLibraryBundleCall demonstrates invoking a pure JS/TS library bundle
 // directly from Go via runtime.New + runtime.Call with no HTML, no client
 // assets, and no HTTP/SSR handler. When PBSSR_TEST_LIBRARY_DIR is set (by
-// js-test/vite.test.ts), it exercises the live Vite pbssrLibrary() build output.
+// js-test/vite.test.ts), it exercises the live Vite library target build output.
 func TestViteLibraryBundleCall(t *testing.T) {
 	ctx := t.Context()
 
@@ -37,7 +37,7 @@ func TestViteLibraryBundleCall(t *testing.T) {
 	}
 
 	if distDir := os.Getenv("PBSSR_TEST_LIBRARY_DIR"); distDir != "" {
-		raw, err := os.ReadFile(filepath.Join(distDir, "server", "pbssr-manifest.json"))
+		raw, err := os.ReadFile(filepath.Join(distDir, "server", "library", "pbssr-manifest.json"))
 		if err != nil {
 			t.Fatalf("read library manifest: %v", err)
 		}
@@ -82,7 +82,7 @@ func TestViteLibraryBundleCall(t *testing.T) {
 		if !errors.As(err, &jsErr) {
 			t.Fatalf("expected JSError from failWithSourceMap, got %v", err)
 		}
-		if !strings.Contains(jsErr.Stack, "src/index.ts:") {
+		if !strings.Contains(jsErr.Stack, "src/entry-library.ts:") {
 			t.Fatalf("expected mapped src/index.ts frame in stack, got:\n%s", jsErr.Stack)
 		}
 		return

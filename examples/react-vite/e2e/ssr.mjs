@@ -78,7 +78,7 @@ async function stopProcess(child) {
 }
 
 async function main() {
-  const distBundle = path.join(exampleDir, 'web/dist/server/entry-server.cjs');
+  const distBundle = path.join(exampleDir, 'web/dist/server/ssr/entry-server.cjs');
   if (!fs.existsSync(distBundle)) {
     throw new Error(
       `Missing built SSR bundle at ${distBundle}. Run "cd web && pnpm run build" first.`,
@@ -252,7 +252,7 @@ async function main() {
 
     // 4. Private server artifacts blocked
     {
-      for (const privatePath of ['/server/entry-server.cjs', '/server/pbssr-manifest.json']) {
+      for (const privatePath of ['/server/entry-server.cjs', '/server/ssr/entry-server.cjs', '/server/ssr/pbssr-manifest.json', '/server/email/entry-email.cjs', '/server/email/pbssr-manifest.json']) {
         const res = await fetch(`${baseUrl}${privatePath}`);
         assert.equal(res.status, 404, `GET ${privatePath} should return HTTP 404`);
       }

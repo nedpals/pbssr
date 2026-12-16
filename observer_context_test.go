@@ -83,7 +83,7 @@ func TestSiteObserverRequestContextCorrelation(t *testing.T) {
 	};`
 	files := fstest.MapFS{
 		"index.html":              {Data: []byte("<html>SHELL</html>")},
-		"server/entry-server.cjs": {Data: []byte(bundle)},
+		"server/ssr/entry-server.cjs": {Data: []byte(bundle)},
 	}
 	var cap siteContextCapture
 	handler := &siteTraceHandler{}
@@ -174,7 +174,7 @@ func TestSiteObserverRequestContextCorrelation(t *testing.T) {
 func TestCacheObserverHitContextAndBackgroundLifecycleContext(t *testing.T) {
 	files := fstest.MapFS{
 		"index.html":              {Data: []byte("<html>SHELL</html>")},
-		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("cached", { status: 200 }); } };`)},
+		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("cached", { status: 200 }); } };`)},
 	}
 	var cap siteContextCapture
 	site, err := pbssr.NewSite(pbssr.SiteConfig{

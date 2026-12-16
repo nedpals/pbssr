@@ -33,7 +33,7 @@ func TestDefaultDiagnosticsRedactProductionPayloads(t *testing.T) {
 			app := &loggerCaptureApp{TestApp: testApp, logger: slog.New(slog.NewTextHandler(&logged, nil))}
 			pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: fstest.MapFS{
 				"index.html": {Data: []byte("<html>shell</html>")},
-				"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() {
+				"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() {
 					console.warn("synthetic-js-arg");
 					throw new Error("synthetic-render-error");
 				} };`)},

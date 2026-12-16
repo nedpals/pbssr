@@ -277,7 +277,7 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 func TestSecurityPrivateServerArtifactsReturn404(t *testing.T) {
 	dir := t.TempDir()
 	manifestJSON := `{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","clientDir":"client"}`
-	for _, sub := range []string{"server", ".vite", "client"} {
+	for _, sub := range []string{"server", "server/ssr", ".vite", "client"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -286,7 +286,7 @@ func TestSecurityPrivateServerArtifactsReturn404(t *testing.T) {
 		"client/index.html":           "<!doctype html><html><body><!--ssr--></body></html>",
 		"server/entry-server.cjs":     `globalThis.__PB_SSR__ = { fetch: () => new Response("ok", { headers: { "content-type": "text/html" } }) };`,
 		"server/entry-server.cjs.map": `{"version":3}`,
-		pbssr.BuildManifestPath:       manifestJSON,
+		pbssr.SSRManifestPath:         manifestJSON,
 		".vite/manifest.json":         `{"index.html":{"file":"assets/app.js"}}`,
 	}
 	for rel, content := range files {
@@ -299,7 +299,7 @@ func TestSecurityPrivateServerArtifactsReturn404(t *testing.T) {
 		t.Fatalf("NewSite failed: %v", err)
 	}
 	defer site.Close()
-	for _, p := range []string{"/server/entry-server.cjs", "/server/entry-server.cjs.map", "/server/pbssr-manifest.json", "/.vite/manifest.json"} {
+	for _, p := range []string{"/server/entry-server.cjs", "/server/entry-server.cjs.map", "/server/ssr/entry-server.cjs", "/server/ssr/entry-server.cjs.map", "/server/ssr/pbssr-manifest.json", "/server/ssr/.pbssr-generations/gen-1/entry-server.cjs", "/server/email/entry-email.cjs", "/server/email/pbssr-manifest.json", "/server/library/entry-library.cjs", "/server/library/pbssr-manifest.json", "/.vite/manifest.json"} {
 		w := httptest.NewRecorder()
 		site.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
 		if w.Code != http.StatusNotFound {
@@ -339,7 +339,7 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 
 	t.Run("site", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, "server", "ssr"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
@@ -349,7 +349,7 @@ func TestSecuritySubrequestRecursionBlocked(t *testing.T) {
 			t.Fatal(err)
 		}
 		manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "server", "ssr", "pbssr-manifest.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		bundle := `globalThis.__PB_SSR__ = {
@@ -644,7 +644,7 @@ func TestSecurityOutboundFetchAndSSRFProtection(t *testing.T) {
 
 func TestSecurityProgressiveEnhancementAndPWAShellSafety(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "server", "ssr"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "client"), 0o755); err != nil {
@@ -655,7 +655,7 @@ func TestSecurityProgressiveEnhancementAndPWAShellSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
-	if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server", "ssr", "pbssr-manifest.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bundle := `globalThis.__PB_SSR__ = {

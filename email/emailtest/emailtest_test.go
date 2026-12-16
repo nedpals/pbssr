@@ -237,7 +237,7 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 		t.Run("inner", func(t *testing.T) {
 			r = emailtest.New(t, email.Config{
 				FS: emailtest.MapFS(map[string]string{
-					"server/entry-email.cjs": richEmailBundle,
+					"server/email/entry-email.cjs": richEmailBundle,
 				}),
 				Runtime: runtime.Config{
 					PoolSize: 1,

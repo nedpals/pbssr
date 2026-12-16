@@ -20,14 +20,10 @@ export const DEFAULT_ENTRY_CANDIDATES = [
 ] as const;
 
 export const DEFAULT_LIBRARY_ENTRY_CANDIDATES = [
-  'src/index.ts',
-  'src/index.tsx',
-  'src/index.js',
-  'src/index.jsx',
-  'index.ts',
-  'index.tsx',
-  'index.js',
-  'index.jsx',
+  'src/entry-library.tsx',
+  'src/entry-library.ts',
+  'src/entry-library.jsx',
+  'src/entry-library.js',
 ] as const;
 
 export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr/, /^vite-plugin-pwa/];
@@ -346,10 +342,30 @@ function findCustomStub(specifier: string, clientStubs: Record<string, ClientStu
   return undefined;
 }
 
+export function isServerOnlyModuleFile(value: string): boolean {
+  const clean = value.split('?', 1)[0] ?? value;
+  const base = clean.split(/[\\/]/).pop() ?? clean;
+  return /\.server(?:\.[^\\/]+)?$/i.test(base);
+}
+
+export function isClientOnlyModuleFile(value: string): boolean {
+  const clean = value.split('?', 1)[0] ?? value;
+  const base = clean.split(/[\\/]/).pop() ?? clean;
+  return /\.client(?:\.[^\\/]+)?$/i.test(base);
+}
+
+function moduleBoundaryMessage(role: 'client' | 'ssr', specifier: string, importer?: string): string {
+  const suffix = importer ? ` (imported from ${importer})` : '';
+  if (role === 'client') {
+    return `pb-ssr: cannot import server-only .server.* module "${specifier}" in browser client code${suffix}. Move server logic out of the browser graph or keep it behind a server-only entry.`;
+  }
+  return `pb-ssr: cannot import client-only .client.* module "${specifier}" in a server/email/library graph${suffix}. Move browser-only code to a client entry or effect; .client.* modules are only available to the browser build.`;
+}
+
 /**
  * Create a resolveId guard plugin that enforces import boundaries:
- * - `client`: rejects server/build-only entrypoints and native modules in browser code.
- * - `ssr`: rejects unstubbed Node.js built-in modules and undeclared `app:*` native imports in Goja bundles.
+ * - `client`: rejects server/build-only entrypoints, `.server.*` files, and native modules in browser code.
+ * - `ssr`: rejects unstubbed Node.js built-in modules, `.client.*` files, and undeclared `app:*` native imports in Goja bundles.
  */
 export function createBoundaryGuardPlugin(
   mode: 'client' | 'ssr',
@@ -366,6 +382,9 @@ export function createBoundaryGuardPlugin(
 
       if (mode === 'client') {
         if (opts?.ssr) return null;
+        if (isServerOnlyModuleFile(cleanId)) {
+          throw new Error(moduleBoundaryMessage('client', cleanId, importer));
+        }
         if (CLIENT_FORBIDDEN_MODULES.has(cleanId)) {
           throw new Error(
             `pb-ssr: cannot import server-only module "${cleanId}" in browser code${fromSuffix}. Move server logic to src/entry-server.* or a server-only module.`,
@@ -377,6 +396,10 @@ export function createBoundaryGuardPlugin(
           );
         }
         return null;
+      }
+
+      if (isClientOnlyModuleFile(cleanId)) {
+        throw new Error(moduleBoundaryMessage('ssr', cleanId, importer));
       }
 
       if (cleanId.startsWith('app:')) {
@@ -395,6 +418,125 @@ export function createBoundaryGuardPlugin(
         throw new Error(
           `pb-ssr: Goja SSR runtime does not include Node.js built-in "${cleanId}"${fromSuffix}. Remove the Node dependency, provide a compatible implementation via ssr.polyfills, or stub unreachable imports with clientOnlyPackages/clientStubs${nodejsHint}.`,
         );
+      }
+      return null;
+    },
+  };
+}
+
+/**
+ * Static `.server.*` / `.client.*` import-boundary guard with transitive import
+ * chains. It resolves imports through Vite so extensionless imports and
+ * statically analyzable dynamic imports are checked before bundling. This is a
+ * build-time static check, not a runtime sandbox for arbitrary JavaScript.
+ */
+export function createImportBoundaryGuardPlugin(options: {
+  role: 'client' | 'ssr';
+}): Plugin {
+  const role = options.role;
+  const importerOf = new Map<string, string>();
+  const normalize = (id: string) => id.split('?', 1)[0] ?? id;
+  const forbidden = (id: string) => (role === 'client' ? isServerOnlyModuleFile(id) : isClientOnlyModuleFile(id));
+
+  const record = (key: string | undefined, importer: string | undefined): void => {
+    if (!key || !importer) return;
+    const cleanKey = normalize(key);
+    const cleanImporter = normalize(importer);
+    if (!cleanKey || cleanKey.startsWith('\0') || cleanImporter.startsWith('\0')) return;
+    if (!importerOf.has(cleanKey)) importerOf.set(cleanKey, cleanImporter);
+  };
+
+  const recordCandidates = (rawId: string, resolvedId: string | undefined, importer: string | undefined): void => {
+    record(resolvedId, importer);
+    record(rawId, importer);
+    if (!importer) return;
+    if (!rawId.startsWith('.') && !path.isAbsolute(rawId)) return;
+    const base = path.resolve(path.dirname(normalize(importer)), rawId);
+    for (const candidate of [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      `${base}.js`,
+      `${base}.jsx`,
+      `${base}.mjs`,
+      `${base}.cjs`,
+      `${base}.json`,
+      `${base}/index.ts`,
+      `${base}/index.tsx`,
+      `${base}/index.js`,
+      `${base}/index.jsx`,
+    ]) {
+      record(candidate, importer);
+    }
+  };
+
+  const chainFor = (target: string, importer: string | undefined): string[] => {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let current = importer ? normalize(importer) : undefined;
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      chain.push(current);
+      current = importerOf.get(current);
+    }
+    chain.reverse();
+    chain.push(normalize(target));
+    return chain;
+  };
+
+  const displayTarget = (target: string, importer: string | undefined): string => {
+    const clean = normalize(target);
+    if (!importer || (!clean.startsWith('.') && !path.isAbsolute(clean))) return clean;
+    const resolved = path.isAbsolute(clean) ? clean : path.resolve(path.dirname(normalize(importer)), clean);
+    for (const candidate of [resolved, `${resolved}.ts`, `${resolved}.tsx`, `${resolved}.js`, `${resolved}.jsx`, `${resolved}.mjs`, `${resolved}.cjs`]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return resolved;
+  };
+
+  const fail = (target: string | undefined, importer: string | undefined): never => {
+    const label = target ? displayTarget(target, importer) : '<unknown>';
+    const chain = chainFor(label, importer);
+    const kind = role === 'client' ? 'server-only .server.* module' : 'client-only .client.* module';
+    const graph = role === 'client' ? 'browser client graph' : 'server/email/library graph';
+    const advice = role === 'client'
+      ? 'Move the server import out of client-reachable code or pass serializable data from the server entry.'
+      : 'Move browser-only code into a client entry or an effect; .client.* modules are only allowed in browser builds.';
+    throw new Error(
+      `pb-ssr: import boundary violation: cannot import ${kind} "${label}" into the ${graph}. ` +
+        `Import chain: ${chain.join(' -> ')}. ${advice}`,
+    );
+  };
+
+  return {
+    name: `pb-ssr-import-boundary-${role}`,
+    enforce: 'pre',
+    async resolveId(id, importer, opts) {
+      if (id.startsWith('\0')) return null;
+      if (role === 'client' && opts?.ssr) return null;
+      const cleanId = normalize(id);
+      if (forbidden(cleanId)) {
+        fail(cleanId, importer);
+      }
+      let resolvedId: string | undefined;
+      const resolveHook = (this as { resolve?: (id: string, importer?: string, options?: { skipSelf?: boolean }) => Promise<{ id: string } | null> } | undefined)?.resolve;
+      if (importer && typeof resolveHook === 'function') {
+        try {
+          const result = await resolveHook.call(this, id, importer, { skipSelf: true });
+          resolvedId = result?.id;
+        } catch {
+          // Let Vite report unresolved imports through its normal pipeline.
+        }
+      }
+      if (resolvedId && forbidden(resolvedId)) {
+        fail(resolvedId, importer ?? cleanId);
+      }
+      recordCandidates(cleanId, resolvedId, importer);
+      return null;
+    },
+    load(id) {
+      if (forbidden(id)) {
+        fail(id, importerOf.get(normalize(id)));
       }
       return null;
     },
@@ -680,13 +822,13 @@ export function resolveEntryPath(root: string, entry?: string): string {
 
   if (entry !== undefined) {
     throw new Error(
-      `pb-ssr: server entry is missing: ${path.resolve(root, entry)}. Create it exporting a default fetch(request, context) handler, or update pbssr({ entry: '...' }) in your Vite config.`,
+      `pb-ssr: server entry is missing: ${path.resolve(root, entry)}. Create it exporting a default fetch(request, context) handler, or update pbssr({ ssr: { entry: '...' } }) in your Vite config.`,
     );
   }
 
   const fallbackAbs = path.resolve(root, DEFAULT_ENTRY_CANDIDATES[0]);
   throw new Error(
-    `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting a default fetch(request, context) handler, or set pbssr({ entry: '...' }) in your Vite config.`,
+    `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting a default fetch(request, context) handler, or set pbssr({ ssr: { entry: '...' } }) in your Vite config.`,
   );
 }
 
@@ -699,13 +841,13 @@ export function resolveLibraryEntryPath(root: string, entry?: string): string {
 
   if (entry !== undefined) {
     throw new Error(
-      `pb-ssr-library: library entry is missing: ${path.resolve(root, entry)}. Create it exporting your library functions, or update pbssrLibrary({ entry: '...' }) in your Vite config.`,
+      `pb-ssr: library entry is missing: ${path.resolve(root, entry)}. Create it exporting your library functions, or update pbssr({ library: { entry: '...' } }) in your Vite config.`,
     );
   }
 
   const fallbackAbs = path.resolve(root, DEFAULT_LIBRARY_ENTRY_CANDIDATES[0]);
   throw new Error(
-    `pb-ssr-library: library entry is missing: ${fallbackAbs} (also checked ${DEFAULT_LIBRARY_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting your library functions, or set pbssrLibrary({ entry: '...' }) in your Vite config.`,
+    `pb-ssr: library entry is missing: ${fallbackAbs} (also checked ${DEFAULT_LIBRARY_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting your library functions, or set pbssr({ library: { entry: '...' } }) in your Vite config.`,
   );
 }
 
@@ -832,6 +974,7 @@ export function createGojaSupportPlugins(opts: {
   plugins.push(createClientStubPlugin(opts.clientOnlyPackages ?? [], opts.clientStubs ?? {}));
   if (opts.enforceBoundaries) {
     plugins.push(
+      createImportBoundaryGuardPlugin({ role: 'ssr' }),
       createBoundaryGuardPlugin('ssr', {
         nativeModules: opts.nativeModules ? new Set(opts.nativeModules.keys()) : undefined,
       }),

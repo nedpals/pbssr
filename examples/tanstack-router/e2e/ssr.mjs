@@ -79,7 +79,7 @@ async function stopProcess(child) {
 }
 
 async function main() {
-  assert.ok(fs.existsSync(path.join(exampleDir, 'web/dist/server/entry-server.cjs')), 'Run make build first');
+  assert.ok(fs.existsSync(path.join(exampleDir, 'web/dist/server/ssr/entry-server.cjs')), 'Run make build first');
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pbssr-tanstack-'));
   const binary = path.join(tempDir, process.platform === 'win32' ? 'server.exe' : 'server');
   execFileSync('go', ['build', '-o', binary, '.'], { cwd: exampleDir, stdio: 'pipe' });

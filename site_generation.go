@@ -174,7 +174,7 @@ func (s *Site) loadDevManifest() (*BuildManifest, error) {
 
 func requireSSRManifest(manifest *BuildManifest) error {
 	if manifest.EffectiveKind() != ManifestKindSSR {
-		return fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", BuildManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
+		return fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", SSRManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
 	}
 	return nil
 }

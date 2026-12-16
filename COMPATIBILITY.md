@@ -30,7 +30,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Area | Version exercised | Status | Fixture and verification evidence |
 | --- | --- | --- | --- |
 | Core Go runtime, `net/http` `Site` and `Handler`, `ResponseCache`, `pbssr-check` | Go 1.27.0; Goja `v0.0.0-20261117132507-c18a77e471d9` | Tested | `pbssr` Go tests and race suite; `examples/vanilla`, `examples/react-vite`, `examples/routing`, and `examples/ssr-fixtures` |
-| Vite build, native dev, library mode, and immutable generation publication | Vite 5, 6, 7, 8; locked 6.4.6 | Tested | CI Vite matrix; `js-test/vite.test.ts`, `js-test/email.test.ts`; `pbssrLibrary` and `pbssrEmail` bundle tests |
+| Vite build, native dev, library mode, and immutable generation publication | Vite 5, 6, 7, 8; locked 6.4.6 | Tested | CI Vite matrix; `js-test/vite.test.ts`, `js-test/email.test.ts`; `pbssr()` explicit `ssr`/`email`/`library` target bundle tests |
 | Plain JavaScript SSR and native HTML forms | Vite-free `examples/vanilla` bundle | Tested | `examples/vanilla` Go tests and embedded binary smoke test |
 | React 19 rendering, streaming, and hydration | React 19.3.1 (fixtures), 19.3.0 (TanStack example) | Tested | `examples/ssr-fixtures`, `examples/react-vite`, `examples/routing`, `js-test/react.test.ts`, and Chromium hydration tests |
 | Preact SSR | Preact 10.29.8, preact-render-to-string 6.8.3 | Tested | `examples/ssr-fixtures` and `js-test/react.test.ts`; client hydration remains application-owned |
@@ -69,7 +69,7 @@ Report version: pre-release `v0.1.0` (unreleased). Status values are `Tested`, `
 | Svelte 5 streaming SSR | Unsupported | `svelte/server` 5.61.1 exports only `render`; no streaming server API |
 | Solid 1.x sync SSR | Tested | Server conditions select `solid-js/web` server rendering; `renderToString` and `generateHydrationScript` with a nonce, Vite client/server builds, head and CSS markers, and Chromium hydration through `mountDocument` from `pbssr/client` |
 | Solid async and streaming SSR | Experimental | `renderToStringAsync` and `renderToStream` with `createResource`/`Suspense` and a positive-delay timer loader, verified in Goja and Chromium for `/async` and `/stream`; SolidStart remains unsupported |
-| Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node dev mode (`dev: { mode: 'node' }`, default) and native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), `pbssrLibrary` (`kind: "library"`), and immutable generation publication with atomic manifest pointers plus generation-pinned Go readers |
+| Vite 5-8 build, native dev & library mode | Tested | Rollup (Vite 5-7) and Rolldown (Vite 8), fast Node dev mode (`dev: { mode: 'node' }`, default) and native Goja `dev: { mode: 'native' }`, explicit `ssr` customization (`plugins`, `conditions`, `nativeModules`, `polyfills`, fail-fast stubs), explicit `library` target (`kind: "library"`), `email` target, and per-target immutable generation publication with atomic manifest pointers plus generation-pinned Go readers |
 | `ResponseCache` (LRU/TTL/SWR/singleflight) | Tested | Coalescing, stale-while-revalidate, `Purge`, conservative `Vary` policy |
 | Embedded assets (`embed.FS` / `fs.FS`) | Tested | `PublicFS` and `BundleFS` without runtime disk files |
 | `pbssr-check` CLI | Tested | SSR and `"kind": "library"` manifest validation, bundle smoke tests, `-fixture` JSON subrequests, stage-labeled errors |

@@ -39,7 +39,7 @@ type SiteConfig struct {
 	OnReady func(*Site)
 	// Renderer overrides bounded site defaults (including the default 2s AcquireTimeout;
 	// set a negative AcquireTimeout to fail immediately when all slots are busy).
-	// Source defaults to PublicDir/server/entry-server.cjs.
+	// Source defaults to the SSR manifest entry (server/ssr/pbssr-manifest.json).
 	// Logger defaults to forwarding error/warn to app.Logger().
 	Renderer pbssr.Config
 	// Cache enables production response caching; development always renders fresh.

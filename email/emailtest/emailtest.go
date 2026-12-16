@@ -26,7 +26,7 @@
 // # Build Prerequisites
 //
 // Consumer email tests run against prebuilt bundles (for example built with
-// pbssrEmail() via `pnpm run build`) or in-memory fstest.MapFS/BundleBytes
+// pbssr({ email: true }) via `pnpm run build`) or in-memory fstest.MapFS/BundleBytes
 // fixtures with zero Node or network dependencies during `go test`.
 package emailtest
 

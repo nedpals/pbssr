@@ -108,12 +108,12 @@ func items1000SiteFS(tb testing.TB) fstest.MapFS {
 	}
 	return fstest.MapFS{
 		"client/index.html":       {Data: []byte("<!doctype html><html><head><title>Items shell</title></head><body><div id=\"root\"></div></body></html>")},
-		"server/entry-server.cjs": {Data: bundle},
-		"server/pbssr-manifest.json": {Data: []byte(`{
+		"server/ssr/entry-server.cjs": {Data: bundle},
+		"server/ssr/pbssr-manifest.json": {Data: []byte(`{
   "version": 2,
   "kind": "ssr",
   "clientDir": "client",
-  "entry": "server/entry-server.cjs",
+  "entry": "server/ssr/entry-server.cjs",
   "global": "__PB_SSR__",
   "template": "client/index.html"
 }`)},

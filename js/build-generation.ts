@@ -136,7 +136,24 @@ function validatePublishManifest(manifestPath: string, data: Record<string, unkn
   if (clientDir) {
     const first = clientDir.split('/')[0]?.toLowerCase();
     if (first === 'server') fail(`clientDir ${JSON.stringify(clientDir)} overlaps private server directory`);
-    for (const privatePath of [entry, `${entry}.map`, 'server/pbssr-manifest.json']) {
+    const privatePaths = [
+      entry,
+      `${entry}.map`,
+      'server/pbssr-manifest.json',
+      'server/ssr/pbssr-manifest.json',
+      'server/email/pbssr-manifest.json',
+      'server/library/pbssr-manifest.json',
+    ];
+    if (generation && typeof generation === 'object') {
+      privatePaths.push(
+        typeof generation.dir === 'string' ? generation.dir : '',
+        typeof generation.entry === 'string' ? generation.entry : '',
+        typeof generation.map === 'string' ? generation.map : '',
+        typeof generation.template === 'string' ? generation.template : '',
+      );
+    }
+    for (const privatePath of privatePaths) {
+      if (!privatePath) continue;
       if (privatePath === clientDir || privatePath.startsWith(`${clientDir}/`)) {
         fail(`private path ${JSON.stringify(privatePath)} overlaps clientDir ${JSON.stringify(clientDir)}`);
       }
@@ -188,6 +205,105 @@ function stableBundleContents(generationBundleAbs: string, fileName: string, gen
   return text.includes(marker) ? text.replace(marker, `//# sourceMappingURL=${generationMapFromStable}`) : contents;
 }
 
+function canonicalJSONValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJSONValue);
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const item = (value as Record<string, unknown>)[key];
+      if (item !== undefined) sorted[key] = canonicalJSONValue(item);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonicalJSONValue(a)) === JSON.stringify(canonicalJSONValue(b));
+}
+
+/**
+ * Return true when the staged target bytes and manifest base are byte-identical
+ * to the active generation and all stable compatibility files still exist.
+ * Reusing the active generation prevents unrelated target rebuilds from
+ * advancing a target's revision or invalidating response caches.
+ */
+function activeGenerationIsIdentical(opts: PublishStagedGojaRevisionOptions, targetDir: string, fileName: string): boolean {
+  const manifest = opts.manifest;
+  if (!manifest) return false;
+  let existing: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(manifest.path, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    existing = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  const kind = manifest.data.kind;
+  if (existing.version !== 2 || existing.kind !== kind) return false;
+  const generation = existing.generation as Record<string, unknown> | undefined;
+  if (!generation || typeof generation !== 'object' || Array.isArray(generation)) return false;
+  if (
+    typeof generation.id !== 'string' ||
+    typeof generation.dir !== 'string' ||
+    typeof generation.entry !== 'string'
+  ) {
+    return false;
+  }
+  const stagedBase = { ...manifest.data };
+  delete stagedBase.generation;
+  const existingBase = { ...existing };
+  delete existingBase.generation;
+  if (!jsonEqual(stagedBase, existingBase)) return false;
+
+  const rootOutDirAbs = opts.rootOutDirAbs;
+  const resolveRelative = (relative: string): string | null => {
+    if (
+      typeof relative !== 'string' ||
+      relative === '' ||
+      relative === '.' ||
+      relative.startsWith('/') ||
+      relative.includes('\\') ||
+      relative.includes('\0') ||
+      relative.split('/').some((part) => part === '' || part === '.' || part === '..')
+    ) {
+      return null;
+    }
+    return path.resolve(rootOutDirAbs, ...relative.split('/'));
+  };
+  const genDirAbs = resolveRelative(generation.dir);
+  const genEntryAbs = resolveRelative(generation.entry);
+  if (!genDirAbs || !genEntryAbs || !genEntryAbs.startsWith(`${genDirAbs}${path.sep}`)) return false;
+
+  try {
+    const stagedBundle = fs.readFileSync(opts.stagedOutAbs);
+    if (!fs.readFileSync(genEntryAbs).equals(stagedBundle)) return false;
+    if (opts.sourcemap) {
+      const stagedMap = fs.readFileSync(`${opts.stagedOutAbs}.map`);
+      const genMap = typeof generation.map === 'string' ? resolveRelative(generation.map) : null;
+      if (!genMap || !fs.existsSync(genMap) || !fs.readFileSync(genMap).equals(stagedMap)) return false;
+      const stableMap = `${opts.outAbs}.map`;
+      if (!fs.existsSync(stableMap)) return false;
+    } else {
+      if (generation.map !== undefined) return false;
+    }
+    const stableOut = path.join(targetDir, fileName);
+    if (!fs.existsSync(stableOut)) return false;
+    if (opts.template) {
+      const genTemplate = typeof generation.template === 'string' ? resolveRelative(generation.template) : null;
+      if (!genTemplate || !fs.existsSync(genTemplate)) return false;
+      if (!fs.readFileSync(genTemplate).equals(Buffer.from(opts.template.content))) return false;
+      if (!fs.existsSync(opts.template.path)) return false;
+      if (!fs.readFileSync(opts.template.path).equals(Buffer.from(opts.template.content))) return false;
+    } else if (generation.template !== undefined) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 interface StableBackup {
   target: string;
   backup?: string;
@@ -225,6 +341,12 @@ export function publishStagedGojaRevision(opts: PublishStagedGojaRevisionOptions
 
   assertStagedFile(opts.stagedOutAbs, 'bundle');
   if (opts.sourcemap) validateStagedMap(stagedMapAbs);
+
+  if (activeGenerationIsIdentical(opts, targetDir, fileName)) {
+    // No-op publication: keep the active generation, revision, and manifest
+    // pointer unchanged. The caller removes the staging directory.
+    return;
+  }
 
   const generationId = `gen-${Date.now().toString(36)}-${process.pid.toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
   const backupTag = `pbssr-${generationId}`;

@@ -25,7 +25,7 @@ The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Rout
 
 `Renderer` uses `runtime.Runtime`'s bounded channel pool with the following defaults (`RenderTimeout: 3s`, `MaxConcurrent: max(2, min(8, GOMAXPROCS))`, `MaxRendersPerVM: 500`, `MaxIdleTime: 5m`, `MaxFetchCount: 32`, `MaxFetchResponseBytes`/`MaxResponseBodyBytes: 8 MiB`, `AllowJSCredentials: false`). Idle VMs survive Go GC cycles, `MaxRendersPerVM` limits reuse, `MaxIdleTime` reclaims VMs after traffic spikes, and `Close()` detaches idle VMs and rejects new work with `ErrClosed`.
 
-`pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `StaticFS`, `Validate`, `Close`, `Shutdown`, and production `Warmup`). `NewSite` validates configuration before filesystem work. `SiteConfig.Handler` sets the in-process `fetch()` target (with `Renderer.Fetch.Handler` taking precedence if both are set), and `SiteConfig.Stream` enables incremental chunked streaming via `Renderer.ServeFetch` while bypassing `ResponseCache`. Disk builds require `server/pbssr-manifest.json` with `clientDir`; `NewSite` opens that directory as an `os.Root`. For a caller-supplied filesystem, `NewSite` scopes static serving via `fs.Sub(files, clientDir)`, or serves the supplied filesystem as provided when `clientDir` is omitted. Make sure a supplied filesystem blocks reads outside its intended client assets. `Renderer()`, `Cache()`, and `StaticFS()` are borrowed references; closing or shutting down a Site closes the underlying Renderer and cache, and closes only a Site-owned disk root, never a host-supplied `PublicFS`.
+`pbssr.NewSite(SiteConfig)` builds on `Renderer` and `ResponseCache` to provide a framework-agnostic `net/http` `Site` (`ServeHTTP`, `ServePage`, `ServeShell`, `Fetch`, `StaticFS`, `Validate`, `Close`, `Shutdown`, and production `Warmup`). `NewSite` validates configuration before filesystem work. `SiteConfig.Handler` sets the in-process `fetch()` target (with `Renderer.Fetch.Handler` taking precedence if both are set), and `SiteConfig.Stream` enables incremental chunked streaming via `Renderer.ServeFetch` while bypassing `ResponseCache`. Disk builds require `server/ssr/pbssr-manifest.json` with `clientDir`; `NewSite` opens that directory as an `os.Root`. For a caller-supplied filesystem, `NewSite` scopes static serving via `fs.Sub(files, clientDir)`, or serves the supplied filesystem as provided when `clientDir` is omitted. Make sure a supplied filesystem blocks reads outside its intended client assets. `Renderer()`, `Cache()`, and `StaticFS()` are borrowed references; closing or shutting down a Site closes the underlying Renderer and cache, and closes only a Site-owned disk root, never a host-supplied `PublicFS`.
 
 After the bundle loads, `initVM` records the enumerable keys on `globalThis`. Between renders, `reset()` tries to remove new enumerable keys unless you set `DisableGlobalCleanup`. HTTP renders and direct runtime calls use a single-use VM by default. Direct calls can opt in with `RunOptions.AllowPooledVM` or `CallOptions.AllowPooledVM`. The HTTP `RenderPolicy` permits reuse only for public renders that explicitly set `Isolation: IsolationAllowPooled`; the zero value defaults to a fresh VM, and isolation is independent from response cache eligibility. Go process state remains shared. See the [security model](docs/security-model.md).
 
@@ -211,20 +211,44 @@ Vite's `<!--ssr-outlet-->` convention as well as the older empty-root div. Brows
 mounting supports stateless native hydration, validated application bootstrap, and
 explicit hydration/client-render modes.
 
-The build outputs public client assets to `dist/client/` and private server artifacts to
-`dist/server/`, generating a minimal versioned PBSSR host descriptor (`server/pbssr-manifest.json`:
-`version`, `kind`, `clientDir`, `entry`, `global`, `template`, plus optional `generation` revision
-paths) without requiring `.vite/` manifests or `server/template.html`. Each publication
-writes a complete immutable generation under `server/.pbssr-generations/<id>/` and commits
-by atomically replacing the regular manifest descriptor, which acts as the revision pointer;
-stable paths are updated afterward for direct readers. Core `pbssr.Site` and PocketBase
-`RegisterSite` consume the descriptor's effective generation paths instead of repeating
-bundle, template, and global names, and scope disk static serving to `clientDir` via an
-`os.Root`. For caller-supplied filesystems they use `fs.Sub(files, clientDir)` when
-`clientDir` is set. In disk development mode, Site pins the manifest generation per request
-and uses a generation-bound renderer plus template. `PublicFS` allows a complete build to be
-embedded in a Go binary, while disk builds retain development reloads. Application-specific auth, serialization allowlists, routing, and privacy policies
-stay explicit.
+The unified Vite plugin (`pbssr()` with explicit `ssr`, `email`, and `library` targets)
+outputs public client assets to `dist/client/` and private server artifacts to a
+collision-free per-target layout: `dist/server/<target>/` contains a stable entry and
+private source map, a canonical versioned host descriptor (`server/<target>/pbssr-manifest.json`:
+`version: 2`, `kind`, `entry`, `global`, optional `clientDir`/`template`/`requires`, plus
+optional `generation` revision paths), and immutable generations under
+`server/<target>/.pbssr-generations/<id>/`. Each publication writes a complete immutable
+generation and commits by atomically replacing that target's manifest descriptor, which acts
+as the revision pointer; stable paths are updated afterward for direct readers. Because
+targets have independent manifests and generations, rebuilding email never rewrites the SSR
+manifest or advances its revision/cache state. A failed client or secondary target build
+exits non-zero, cleans staging directories, and leaves all previously published generations
+intact. Identical output reuses the active generation, and old generations plus old hashed
+client assets are retained for pinned/in-flight readers across rolling deploys.
+
+Core `pbssr.Site` and PocketBase `RegisterSite` load `server/ssr/pbssr-manifest.json` and
+consume the descriptor's effective generation paths instead of repeating bundle, template,
+and global names, and scope disk static serving to `clientDir` via an `os.Root`. For
+caller-supplied filesystems they use `fs.Sub(files, clientDir)` when `clientDir` is set.
+Every `/server/...` path (all target manifests, bundles, source maps, and private generation
+directories) returns HTTP 404 through both adapters. In disk development mode, Site pins the
+manifest generation per request and uses a generation-bound renderer plus template. `PublicFS`
+allows a complete build to be embedded in a Go binary, while disk builds retain development
+reloads. `email.New` loads the email target manifest (`server/email/pbssr-manifest.json`)
+when no explicit bundle override is set, and `pbssr-check` inspects explicit per-target
+manifests and capability requirements. Application-specific auth, serialization allowlists,
+routing, and privacy policies stay explicit.
+
+### Artifact ABI compatibility
+
+| Artifact | Current ABI | Reader/writer compatibility |
+| --- | --- | --- |
+| Host manifest (`server/<target>/pbssr-manifest.json`) | Schema `version: 2`, `kind` (`ssr`, `email`, or `library`), stable `entry`, `global`, optional `requires`/`clientDir`/`template`, optional immutable `generation` | Writers emit only v2 at canonical per-target paths; `LoadTargetManifest`/`LoadBuildManifest`, `Site`, `email.New`, and `pbssr-check` reject unknown versions, invalid kinds, and mismatched target kinds. |
+| Private generations (`server/<target>/.pbssr-generations/<id>/`) | Complete immutable bundle, private `.map`, manifest snapshot, SSR template copy; manifest pointer swap is the commit | Readers pin generation paths through `EffectiveEntry/Map/Template`; old generations are retained for in-flight/pinned readers until operator pruning. |
+| Public client assets (`client/`) | Vite content-hashed assets plus shell | Builds are additive by default so old HTML/generation templates can keep fetching old hashed assets during rolling deploys; rollback restores the target manifest pointer without rewriting past generations. |
+
+`pbssr/docs/deployment.md` records the rollout, rollback, old-asset retention, and
+safe private-generation pruning procedures for these surfaces.
 
 This is interoperability at the Fetch/build/hydration seams, not emulation of every
 metaframework. Framework-owned route manifests, serialization, server functions,

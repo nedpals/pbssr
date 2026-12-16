@@ -39,9 +39,9 @@ func TestPocketBaseSiteFallbackPolicy(t *testing.T) {
 			t.Cleanup(app.Cleanup)
 			files := fstest.MapFS{
 				"index.html":                 {Data: []byte("shell marker")},
-				"server/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
+				"server/ssr/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
 				"server/template.html":       {Data: []byte("template marker")},
-				"server/entry-server.cjs":    {Data: []byte(siteFallbackBundle)},
+				"server/ssr/entry-server.cjs":    {Data: []byte(siteFallbackBundle)},
 			}
 			if mode == "unavailable shell" {
 				delete(files, "index.html")

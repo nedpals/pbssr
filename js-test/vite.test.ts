@@ -13,7 +13,6 @@ import pbssrDefault, {
   PBSSR_CLIENT_STUB_CALLED,
   PBSSR_NATIVE_MODULE_UNAVAILABLE,
   pbssr,
-  pbssrLibrary,
   type PbSsrNativeBuildEvent,
 } from '../js/vite.js';
 import nodeStreamStubDefault, {
@@ -62,13 +61,13 @@ function expectGenerationManifest(
   manifest: Record<string, unknown>,
   distDir: string,
   expected: Record<string, unknown>,
-  options: { template?: boolean; map?: boolean } = {},
+  options: { template?: boolean; map?: boolean; targetDir?: string } = {},
 ): void {
   expect(manifest).toMatchObject(expected);
   const generation = manifest.generation as Record<string, unknown> | undefined;
   expect(generation).toBeDefined();
   expect(generation!.id).toMatch(/^gen-/);
-  expect(generation!.dir).toBe(`server/.pbssr-generations/${generation!.id as string}`);
+  expect(generation!.dir).toBe(`${options.targetDir ?? 'server/ssr'}/.pbssr-generations/${generation!.id as string}`);
   expect(typeof generation!.entry).toBe('string');
   expect((generation!.entry as string).startsWith(`${generation!.dir as string}/`)).toBe(true);
   expect(fs.existsSync(path.join(distDir, generation!.entry as string))).toBe(true);
@@ -89,7 +88,7 @@ function expectGenerationManifest(
 describe('generation staging housekeeping', () => {
   it('removes stale interrupted stage directories while leaving fresh stages', () => {
     const root = makeTempDir();
-    const generationsRoot = path.join(root, 'dist/server/.pbssr-generations');
+    const generationsRoot = path.join(root, 'dist/server/ssr/.pbssr-generations');
     const stale = path.join(generationsRoot, '.stage-stale');
     const fresh = path.join(generationsRoot, '.stage-fresh');
     fs.mkdirSync(stale, { recursive: true });
@@ -97,7 +96,7 @@ describe('generation staging housekeeping', () => {
     const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
     fs.utimesSync(stale, old, old);
 
-    const { stageDir } = createGojaStageDir(path.join(root, 'dist/server'), 'entry.cjs');
+    const { stageDir } = createGojaStageDir(path.join(root, 'dist/server/ssr'), 'entry.cjs');
     expect(fs.existsSync(stale)).toBe(false);
     expect(fs.existsSync(fresh)).toBe(true);
     expect(fs.existsSync(stageDir)).toBe(true);
@@ -210,9 +209,9 @@ describe('resolveEntryPath', () => {
     const root = makeTempDir();
     expect(() => resolveEntryPath(root)).toThrow(/server entry is missing/);
     expect(() => resolveEntryPath(root)).toThrow(/fetch\(request, context\)/);
-    expect(() => resolveEntryPath(root)).toThrow(/pbssr\(\{ entry: '\.\.\.' \}\)/);
+    expect(() => resolveEntryPath(root)).toThrow(/pbssr\(\{ ssr: \{ entry: '\.\.\.' \} \}\)/);
     expect(() => resolveEntryPath(root, 'src/custom-ssr.ts')).toThrow(/custom-ssr\.ts/);
-    expect(() => resolveEntryPath(root, 'src/custom-ssr.ts')).toThrow(/pbssr\(\{ entry: '\.\.\.' \}\)/);
+    expect(() => resolveEntryPath(root, 'src/custom-ssr.ts')).toThrow(/pbssr\(\{ ssr: \{ entry: '\.\.\.' \} \}\)/);
   });
 });
 
@@ -302,9 +301,11 @@ export function fetch(req: { url: string }) {
       plugins: [
         pbssr({
           enableInTest: true,
-          clientOnlyPackages: ['some-browser-only-lib'],
-          clientStubs: {
-            'custom-browser-lib': 'export const customHelper = () => "stubbed"; export default {};',
+          ssr: {
+            clientOnlyPackages: ['some-browser-only-lib'],
+            clientStubs: {
+              'custom-browser-lib': 'export const customHelper = () => "stubbed"; export default {};',
+            },
           },
         }),
       ],
@@ -312,7 +313,7 @@ export function fetch(req: { url: string }) {
 
     const distDir = path.join(root, 'dist');
     const clientDir = path.join(distDir, 'client');
-    const ssrBundlePath = path.join(distDir, 'server/entry-server.cjs');
+    const ssrBundlePath = path.join(distDir, 'server/ssr/entry-server.cjs');
 
     expect(fs.existsSync(path.join(clientDir, 'index.html'))).toBe(true);
     expect(fs.existsSync(path.join(distDir, 'index.html'))).toBe(false);
@@ -320,16 +321,16 @@ export function fetch(req: { url: string }) {
     expect(fs.existsSync(path.join(distDir, 'server/template.html'))).toBe(false);
     expect(fs.existsSync(path.join(clientDir, '.vite/manifest.json'))).toBe(false);
 
-    const descriptor = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
+    const descriptor = JSON.parse(fs.readFileSync(path.join(distDir, 'server/ssr/pbssr-manifest.json'), 'utf8'));
     expectGenerationManifest(descriptor, distDir, {
       version: 2,
       kind: 'ssr',
       clientDir: 'client',
-      entry: 'server/entry-server.cjs',
+      entry: 'server/ssr/entry-server.cjs',
       global: '__PB_SSR__',
       template: 'client/index.html',
     });
-    expect(fs.lstatSync(path.join(distDir, 'server/pbssr-manifest.json')).isSymbolicLink()).toBe(false);
+    expect(fs.lstatSync(path.join(distDir, 'server/ssr/pbssr-manifest.json')).isSymbolicLink()).toBe(false);
     expect(fs.readFileSync(ssrBundlePath, 'utf8')).toContain(
       `//# sourceMappingURL=.pbssr-generations/${descriptor.generation.id}/entry-server.cjs.map`,
     );
@@ -378,10 +379,10 @@ export function fetch(req: { url: string }) {
       root,
       mode: 'development',
       logLevel: 'silent',
-      plugins: [pbssr({ entry: 'handler.ts', enableInTest: true })],
+      plugins: [pbssr({ enableInTest: true, ssr: { entry: 'handler.ts' } })],
     });
 
-    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/ssr/entry-server.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = { Response };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(bundleCode, sandbox);
@@ -404,10 +405,10 @@ export function fetch(req: { url: string }) {
       configFile: false,
       root,
       logLevel: 'silent',
-      plugins: [pbssr({ entry: 'handler.ts', enableInTest: true })],
+      plugins: [pbssr({ enableInTest: true, ssr: { entry: 'handler.ts' } })],
     });
 
-    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/ssr/entry-server.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = { Response, Headers };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(bundleCode, sandbox);
@@ -660,14 +661,16 @@ export function fetch(req: { url: string }) {
       plugins: [
         pbssr({
           enableInTest: true,
-          clientStubs: {
-            'node:stream': 'export class Readable {}; export default { Readable };',
+          ssr: {
+            clientStubs: {
+              'node:stream': 'export class Readable {}; export default { Readable };',
+            },
           },
         }),
       ],
     });
 
-    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/ssr/entry-server.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = { Response };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(bundleCode, sandbox);
@@ -711,12 +714,12 @@ export function fetch(req: { url: string }) {
       root,
       logLevel: 'silent',
       plugins: [
-        pbssr({ enableInTest: true, enforceBoundaries: false }),
+        pbssr({ enableInTest: true, ssr: { enforceBoundaries: false } }),
         resolveVirtualModules,
       ],
     });
 
-    expect(fs.existsSync(path.join(root, 'dist/server/entry-server.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'dist/server/ssr/entry-server.cjs'))).toBe(true);
   }, 120_000);
 
   it('rejects pbssr/server in client code even when pbssr is resolvable in node_modules', async () => {
@@ -763,6 +766,7 @@ export function fetch(req: { url: string }) {
   it('skips the client boundary guard under Vitest unless enableInTest is true', () => {
     expect(pbssr().map((p) => p.name)).toEqual(['pb-ssr']);
     expect(pbssr({ enableInTest: true }).map((p) => p.name)).toEqual([
+      'pb-ssr-import-boundary-client',
       'pb-ssr-boundary-guard-client',
       'pb-ssr',
     ]);
@@ -770,9 +774,9 @@ export function fetch(req: { url: string }) {
 
   it('supports sourcemap: false opt-out, validates requires/outFile, and maps TS/JSX exceptions in Goja', async () => {
     // Reject invalid capability IDs immediately at plugin config time.
-    expect(() => pbssr({ requires: [''] })).toThrow(/invalid capability ID/);
-    expect(() => pbssr({ requires: ['WEB.fetch'] })).toThrow(/invalid capability ID/);
-    expect(() => pbssr({ requires: ['web'] })).toThrow(/invalid capability ID/);
+    expect(() => pbssr({ ssr: { requires: [''] } })).toThrow(/invalid capability ID/);
+    expect(() => pbssr({ ssr: { requires: ['WEB.fetch'] } })).toThrow(/invalid capability ID/);
+    expect(() => pbssr({ ssr: { requires: ['web'] } })).toThrow(/invalid capability ID/);
 
     // 1. sourcemap: false opt-out + explicit requires in v2 manifest.
     const optOutRoot = makeTempDir();
@@ -794,21 +798,23 @@ export function fetch(req: { url: string }) {
       plugins: [
         pbssr({
           enableInTest: true,
-          sourcemap: false,
-          requires: ['web.fetch', 'web.streams.readable', 'web.fetch'],
+          ssr: {
+            sourcemap: false,
+            requires: ['web.fetch', 'web.streams.readable', 'web.fetch'],
+          },
         }),
       ],
     });
 
     const optOutDist = path.join(optOutRoot, 'dist');
-    expect(fs.existsSync(path.join(optOutDist, 'server/entry-server.cjs'))).toBe(true);
-    expect(fs.existsSync(path.join(optOutDist, 'server/entry-server.cjs.map'))).toBe(false);
-    const optOutManifest = JSON.parse(fs.readFileSync(path.join(optOutDist, 'server/pbssr-manifest.json'), 'utf8'));
+    expect(fs.existsSync(path.join(optOutDist, 'server/ssr/entry-server.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(optOutDist, 'server/ssr/entry-server.cjs.map'))).toBe(false);
+    const optOutManifest = JSON.parse(fs.readFileSync(path.join(optOutDist, 'server/ssr/pbssr-manifest.json'), 'utf8'));
     expectGenerationManifest(optOutManifest, optOutDist, {
       version: 2,
       kind: 'ssr',
       clientDir: 'client',
-      entry: 'server/entry-server.cjs',
+      entry: 'server/ssr/entry-server.cjs',
       global: '__PB_SSR__',
       template: 'client/index.html',
       requires: ['web.fetch', 'web.streams.readable'],
@@ -830,7 +836,7 @@ export function fetch(req: { url: string }) {
         plugins: [
           pbssr({
             enableInTest: true,
-            outFile: 'client/entry-server.cjs',
+            ssr: { outFile: 'client/entry-server.cjs' },
           }),
         ],
       }),
@@ -878,7 +884,7 @@ export function fetch(req: { url: string }) {
     });
 
     const jsxDist = path.join(jsxRoot, 'dist');
-    expect(fs.existsSync(path.join(jsxDist, 'server/entry-server.cjs.map'))).toBe(true);
+    expect(fs.existsSync(path.join(jsxDist, 'server/ssr/entry-server.cjs.map'))).toBe(true);
     for (const entry of fs.readdirSync(path.join(jsxDist, 'client'), { recursive: true, withFileTypes: true })) {
       expect(entry.name.endsWith('.map')).toBe(false);
     }
@@ -912,7 +918,7 @@ export function fetch(req: { url: string }) {
       configFile: false,
       root: unsupportedRoot,
       logLevel: 'silent',
-      plugins: [pbssr({ enableInTest: true, requires: ['web.fetch', 'node.fs'] })],
+      plugins: [pbssr({ enableInTest: true, ssr: { requires: ['web.fetch', 'node.fs'] } })],
     });
     let capFailure = '';
     try {
@@ -1019,10 +1025,10 @@ describe('consolidated fail-fast node:stream compatibility helpers', () => {
       configFile: false,
       root,
       logLevel: 'silent',
-      plugins: [pbssr({ enableInTest: true, clientStubs: { ...stubs } })],
+      plugins: [pbssr({ enableInTest: true, ssr: { clientStubs: { ...stubs } } })],
     });
 
-    const bundleSource = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const bundleSource = fs.readFileSync(path.join(root, 'dist/server/ssr/entry-server.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = {
       URL,
       Request,
@@ -1138,9 +1144,9 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
     await server.listen();
 
     const distDir = path.join(root, 'dist');
-    const bundlePath = path.join(distDir, 'server/entry-server.cjs');
+    const bundlePath = path.join(distDir, 'server/ssr/entry-server.cjs');
     const mapPath = `${bundlePath}.map`;
-    const manifestPath = path.join(distDir, 'server/pbssr-manifest.json');
+    const manifestPath = path.join(distDir, 'server/ssr/pbssr-manifest.json');
     const templatePath = path.join(distDir, 'client/index.html');
     const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
 
@@ -1231,7 +1237,7 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
       // byte-for-byte and the failed candidate generation is removed.
       const rev2TemplateBytes = fs.readFileSync(templatePath, 'utf8');
       expect(rev2TemplateBytes).toContain('old-template');
-      const generationsDir = path.join(distDir, 'server/.pbssr-generations');
+      const generationsDir = path.join(distDir, 'server/ssr/.pbssr-generations');
       const generationsBeforeFailure = fs.readdirSync(generationsDir).sort();
       const manifestBeforeFailure = fs.readFileSync(manifestPath, 'utf8');
       templateRevision = 'new-template';
@@ -1319,8 +1325,8 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
       plugins: [pbssr({ enableInTest: true, dev: { mode: 'native', outDir: '.pbssr-dev' } })],
     });
     try {
-      expect(fs.existsSync(path.join(root, '.pbssr-dev/server/entry-server.cjs'))).toBe(true);
-      expect(fs.existsSync(path.join(root, '.pbssr-dev/server/pbssr-manifest.json'))).toBe(true);
+      expect(fs.existsSync(path.join(root, '.pbssr-dev/server/ssr/entry-server.cjs'))).toBe(true);
+      expect(fs.existsSync(path.join(root, '.pbssr-dev/server/ssr/pbssr-manifest.json'))).toBe(true);
       expect(fs.existsSync(path.join(root, 'dist'))).toBe(false);
     } finally {
       await server.close();
@@ -1414,7 +1420,7 @@ export default function fetch() {
     expect(clientPluginCalls).toBeGreaterThan(0);
     expect(ssrFactoryInvocations).toBe(1);
 
-    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/ssr/entry-server.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = { Response };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(bundleCode, sandbox);
@@ -1483,7 +1489,7 @@ export default function fetch(request: Request) {
       ],
     });
 
-    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/ssr/entry-server.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = { URL, Request, Response, Error, Proxy, Symbol };
     sandbox.globalThis = sandbox;
     vm.runInNewContext(bundleCode, sandbox);
@@ -1583,7 +1589,7 @@ export default async function fetch(_req: Request, ctx?: { template?: string }) 
       ],
     });
 
-    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/entry-server.cjs'), 'utf8');
+    const bundleCode = fs.readFileSync(path.join(root, 'dist/server/ssr/entry-server.cjs'), 'utf8');
 
     // Works when globalThis.require('app:kv') provides get & has.
     const okSandbox: Record<string, unknown> = {
@@ -1720,18 +1726,44 @@ export default async function fetch(_req: Request, ctx?: { template?: string }) 
   }, 120_000);
 });
 
-describe('pbssrLibrary general-purpose build mode', () => {
-  it('validates conflicting global/globalName and invalid options', () => {
-    expect(() => pbssrLibrary({ globalName: '__A__', global: '__B__' })).toThrow(/conflicting globalName/);
-    expect(() => pbssrLibrary({ global: '123bad' })).toThrow(/valid JavaScript identifier/);
-    expect(() => pbssrLibrary({ requires: ['invalid'] })).toThrow(/invalid capability ID/);
+describe('unified library target build mode', () => {
+  it('validates target options, rejects zero enabled targets and removed global alias', () => {
+    expect(() => pbssr({ ssr: false })).toThrow(/at least one build target/);
+    expect(() => pbssr({ library: { global: '__A__' } as never })).toThrow(/removed "global" alias|does not accept/);
+    expect(() => pbssr({ library: { globalName: '123bad' } })).toThrow(/valid JavaScript identifier/);
+    expect(() => pbssr({ library: { requires: ['invalid'] } })).toThrow(/invalid capability ID/);
+    expect(() => pbssr({ defaults: { nativeModules: {} } as never })).toThrow(/authority-bearing/);
+    expect(() => pbssr({ defaults: { clientStubs: {} } as never })).toThrow(/authority-bearing/);
+    expect(() => pbssr({ ssr: { globalName: '__SAME__' }, email: { globalName: '__SAME__' } })).toThrow(/duplicate globalName/);
+    expect(() => pbssr({ ssr: { outFile: 'server/shared/entry-a.cjs' }, email: { outFile: 'server/shared/entry-b.cjs' } })).toThrow(/generation directory collision/);
+    expect(() => pbssr({ ssr: { outFile: 'server/shared/entry.cjs' }, email: { outFile: 'server/shared/entry.cjs' } })).toThrow(/output path collision/);
+    expect(() => pbssr({ library: { outFile: '../escape.cjs' } })).toThrow(/traversal|"\.\." segments/);
+    for (const removed of [
+      'entry',
+      'outFile',
+      'globalName',
+      'target',
+      'conditions',
+      'sourcemap',
+      'define',
+      'clientOnlyPackages',
+      'clientStubs',
+      'polyfills',
+      'nativeModules',
+      'requires',
+      'enforceBoundaries',
+      'fresh',
+    ]) {
+      expect(() => pbssr({ [removed]: 'legacy' } as never), removed).toThrow(/top-level option.*was removed/);
+    }
+    expect(() => pbssr({ default: true } as never)).toThrow(/unknown top-level option/);
   });
 
   it('builds a pure TS library with kind:"library" manifest, private .map, no HTML/client, and executes via Go runtime.Call', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(
-      path.join(root, 'src/index.ts'),
+      path.join(root, 'src/entry-library.ts'),
       [
         'export function summarize(nums: number[], base: string, rel: string) {',
         '  const total = nums.reduce((acc, n) => acc + n, 0);',
@@ -1761,43 +1793,45 @@ describe('pbssrLibrary general-purpose build mode', () => {
       root,
       logLevel: 'silent',
       plugins: [
-        pbssrLibrary({
-          entry: 'src/index.ts',
-          global: '__MY_LIB__',
-          requires: ['web.url', 'web.encoding'],
+        pbssr({
           enableInTest: true,
+          library: {
+            entry: 'src/entry-library.ts',
+            globalName: '__MY_LIB__',
+            requires: ['web.url', 'web.encoding'],
+          },
         }),
       ],
     });
 
     const distDir = path.join(root, 'dist');
-    const bundlePath = path.join(distDir, 'server/entry-library.cjs');
+    const bundlePath = path.join(distDir, 'server/library/entry-library.cjs');
     const mapPath = `${bundlePath}.map`;
-    const manifestPath = path.join(distDir, 'server/pbssr-manifest.json');
+    const manifestPath = path.join(distDir, 'server/library/pbssr-manifest.json');
 
     expect(fs.existsSync(bundlePath)).toBe(true);
     expect(fs.existsSync(mapPath)).toBe(true);
     expect(fs.existsSync(manifestPath)).toBe(true);
     expect(fs.existsSync(path.join(distDir, 'client'))).toBe(false);
     expect(fs.existsSync(path.join(distDir, 'index.html'))).toBe(false);
+    expect(fs.existsSync(path.join(distDir, 'server/ssr'))).toBe(false);
 
     const parsedMap = JSON.parse(fs.readFileSync(mapPath, 'utf8')) as { version: number; sources: string[] };
     expect(parsedMap.version).toBe(3);
-    expect(parsedMap.sources.some((s) => s.includes('src/index.ts'))).toBe(true);
+    expect(parsedMap.sources.some((s) => s.includes('src/entry-library.ts'))).toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     expectGenerationManifest(manifest, distDir, {
       version: 2,
       kind: 'library',
-      entry: 'server/entry-library.cjs',
+      entry: 'server/library/entry-library.cjs',
       global: '__MY_LIB__',
       requires: ['web.url', 'web.encoding'],
-    }, { template: false });
+    }, { template: false, targetDir: 'server/library' });
 
     const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
 
-    // Verify pbssr-check validates kind: "library" manifests directly (with and without -compile-only).
-    const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', distDir], {
+    const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', distDir, '-target', 'library'], {
       cwd: pbssrRoot,
       encoding: 'utf8',
       timeout: 120_000,
@@ -1811,7 +1845,6 @@ describe('pbssrLibrary general-purpose build mode', () => {
     });
     expect(checkedCompileOnly).toContain('PASS: Goja compiled and initialized library bundle');
 
-    // Execute the Vite-built library directly from Go via runtime.New + runtime.Call (no HTML, no HTTP/SSR).
     execFileSync('go', ['test', './runtime', '-run', '^TestViteLibraryBundleCall$', '-count=1'], {
       cwd: pbssrRoot,
       env: { ...process.env, PBSSR_TEST_LIBRARY_DIR: distDir },
@@ -1819,25 +1852,25 @@ describe('pbssrLibrary general-purpose build mode', () => {
       timeout: 120_000,
     });
 
-    // Verify sourcemap: false opt-out.
+    // Verify sourcemap: false opt-out and default src/entry-library.* probing.
     const noMapRoot = makeTempDir();
     fs.mkdirSync(path.join(noMapRoot, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(noMapRoot, 'src/index.ts'), 'export const ping = () => "pong";\n');
+    fs.writeFileSync(path.join(noMapRoot, 'src/entry-library.ts'), 'export const ping = () => "pong";\n');
     await build({
       configFile: false,
       root: noMapRoot,
       logLevel: 'silent',
-      plugins: [pbssrLibrary({ sourcemap: false, enableInTest: true })],
+      plugins: [pbssr({ enableInTest: true, library: { sourcemap: false } })],
     });
-    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/entry-library.cjs'))).toBe(true);
-    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/entry-library.cjs.map'))).toBe(false);
+    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/library/entry-library.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/library/entry-library.cjs.map'))).toBe(false);
   }, 120_000);
 
-  it('builds a pbssrLibrary bundle with nativeModules and executes it in real Goja with pbssr/nodejs', async () => {
+  it('builds a library bundle with nativeModules and executes it in real Goja with pbssr/nodejs', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(
-      path.join(root, 'src/index.ts'),
+      path.join(root, 'src/entry-library.ts'),
       `import { get, has } from 'app:kv';
 export async function readKV(key: string) {
   return { exists: has(key), value: await get(key) };
@@ -1849,11 +1882,13 @@ export async function readKV(key: string) {
       root,
       logLevel: 'silent',
       plugins: [
-        pbssrLibrary({
-          entry: 'src/index.ts',
-          global: '__PB_NATIVE_LIB__',
-          nativeModules: { 'app:kv': { exports: ['get', 'has'] } },
+        pbssr({
           enableInTest: true,
+          library: {
+            entry: 'src/entry-library.ts',
+            globalName: '__PB_NATIVE_LIB__',
+            nativeModules: { 'app:kv': { exports: ['get', 'has'] } },
+          },
         }),
       ],
     });

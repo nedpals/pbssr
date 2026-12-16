@@ -112,7 +112,7 @@ func TestSvelte5SyncSSRInGoja(t *testing.T) {
 	requireAsset(t, server.URL, scriptURL, "javascript", "hydrate")
 	requireAsset(t, server.URL, cssURL, "text/css", "rgb(12, 34, 56)")
 
-	privateResp, err := http.Get(server.URL + "/server/entry-server.cjs")
+	privateResp, err := http.Get(server.URL + "/server/ssr/entry-server.cjs")
 	if err != nil {
 		t.Fatalf("GET private server artifact: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestSvelte5AsyncRequiresAsyncLocalStorage(t *testing.T) {
 	}
 	renderer := pbssr.New(pbssr.Config{
 		Runtime: runtime.Config{
-			Bundle: runtime.BundleFile("dist/svelte/server/entry-server.cjs").WithDevReload(),
+			Bundle: runtime.BundleFile("dist/svelte/server/ssr/entry-server.cjs").WithDevReload(),
 		},
 	})
 	t.Cleanup(func() { _ = renderer.Close() })
@@ -339,7 +339,7 @@ func TestSolidStreamingSSRInGoja(t *testing.T) {
 func TestSvelteSolidFixtureBundleConditions(t *testing.T) {
 	ensureBuilt(t)
 
-	solidServer, err := os.ReadFile("dist/solid/server/entry-server.cjs")
+	solidServer, err := os.ReadFile("dist/solid/server/ssr/entry-server.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestSvelteSolidFixtureBundleConditions(t *testing.T) {
 	if !strings.Contains(string(solidClient), "getNextElement") {
 		t.Fatalf("expected Solid client bundle to compile the hydratable DOM path")
 	}
-	svelteServer, err := os.ReadFile("dist/svelte/server/entry-server.cjs")
+	svelteServer, err := os.ReadFile("dist/svelte/server/ssr/entry-server.cjs")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 fuzz_time="${1:-3s}"
+# Fuzz targets cover both canonical per-target manifest loading (LoadTargetManifest)
+# and path containment for the shared v2 descriptor schema.
 
 run_fuzz() {
   local package="$1"

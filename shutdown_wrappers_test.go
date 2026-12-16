@@ -118,7 +118,7 @@ func TestRendererCloseThenConcurrentShutdownWaitsAsyncWorker(t *testing.T) {
 
 func TestSiteShutdownDrainsCacheBackgroundRefreshAndOwnsDiskRoot(t *testing.T) {
 	dir := t.TempDir()
-	for _, sub := range []string{"client", "server"} {
+	for _, sub := range []string{"client", "server/ssr"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -132,11 +132,11 @@ func TestSiteShutdownDrainsCacheBackgroundRefreshAndOwnsDiskRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<html><!--ssr--></html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(bundle), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server", "ssr", "entry-server.cjs"), []byte(bundle), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
-	if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
+	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
+	if err := os.WriteFile(filepath.Join(dir, SSRManifestPath), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -251,7 +251,7 @@ func (f *closeSpyFS) Close() error {
 func TestSiteShutdownNeverClosesBorrowedPublicFS(t *testing.T) {
 	spy := &closeSpyFS{FS: fstest.MapFS{
 		"index.html":              {Data: []byte("<html>SHELL</html>")},
-		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)},
+		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)},
 	}}
 	site, err := NewSite(SiteConfig{PublicFS: spy})
 	if err != nil {
@@ -271,7 +271,7 @@ func TestSiteShutdownDeadlineAndActiveRenderDrain(t *testing.T) {
 	site, err := NewSite(SiteConfig{
 		PublicFS: fstest.MapFS{
 			"index.html":              {Data: []byte("<html>SHELL</html>")},
-			"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { block(); return new Response("ok"); } };`)},
+			"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { block(); return new Response("ok"); } };`)},
 		},
 		Renderer: Config{Runtime: runtime.Config{
 			Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
@@ -311,7 +311,7 @@ func TestSiteShutdownDrainsDevGenerationRenderers(t *testing.T) {
 	release := make(chan struct{})
 	var disposed atomic.Int32
 	closedEvents := make(chan struct{}, 4)
-	genDir := filepath.Join(root, "server", ".pbssr-generations", "gen-1")
+	genDir := filepath.Join(root, "server", "ssr", ".pbssr-generations", "gen-1")
 	if err := os.WriteFile(filepath.Join(genDir, "entry-server.cjs"), []byte(`globalThis.__PB_SSR__ = { fetch() { block(); return new Response("ok"); } };`), 0o600); err != nil {
 		t.Fatal(err)
 	}

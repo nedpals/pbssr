@@ -49,7 +49,7 @@ globalThis.__PB_SSR__ = {
 func burstSiteFS() fstest.MapFS {
 	return fstest.MapFS{
 		"index.html":              {Data: []byte("<html><body>shell</body></html>")},
-		"server/entry-server.cjs": {Data: []byte(burstTestBundle)},
+		"server/ssr/entry-server.cjs": {Data: []byte(burstTestBundle)},
 	}
 }
 

@@ -32,13 +32,13 @@ func writeSite(t *testing.T) string {
 		"client/index.html":    "<html><body><div id=\"root\"></div></body></html>",
 		"client/assets/app.js": "console.log('client');",
 		"client/sw.js":         "// worker",
-		"server/entry-server.cjs": `globalThis.__PB_SSR__={async fetch(request,context){
+		"server/ssr/entry-server.cjs": `globalThis.__PB_SSR__={async fetch(request,context){
    if(request.method==='POST'){const form=await request.formData();return new Response(null,{status:303,headers:{location:'/?saved='+form.get('name')}});}
    if(new URL(request.url).pathname==='/loop')return fetch('/loop');
    const data=await(await fetch('/api/collections/posts/records')).json();
    return new Response(context.template.replace('<div id="root"></div>','<div id="root">posts='+data.totalItems+'</div>'),{headers:{'content-type':'text/html'}});
   }};`,
-		pbssr.BuildManifestPath: `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`,
+		pbssr.SSRManifestPath: `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`,
 	} {
 		filename := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
@@ -162,7 +162,7 @@ func TestSiteShutdownDelegatesAndIsConcurrentRepeated(t *testing.T) {
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
 			"index.html":              {Data: []byte("<html>SHELL</html>")},
-			"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("<html>ok</html>", { headers: { "Content-Type": "text/html" } }); } };`)},
+			"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("<html>ok</html>", { headers: { "Content-Type": "text/html" } }); } };`)},
 		},
 		OnReady: func(current *pbadapter.Site) { site = current },
 	})
@@ -239,7 +239,7 @@ func TestSiteDevelopmentReloadsTemplateAndBundleWithoutCaching(t *testing.T) {
 	if body := fetch(); !strings.Contains(body, "Updated template") {
 		t.Fatalf("template not reloaded: %s", body)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__={fetch(req,ctx){return new Response(ctx.template+'updated bundle',{headers:{'content-type':'text/html'}})}};`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server", "ssr", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__={fetch(req,ctx){return new Response(ctx.template+'updated bundle',{headers:{'content-type':'text/html'}})}};`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if body := fetch(); !strings.Contains(body, "updated bundle") {
@@ -302,7 +302,11 @@ func TestSiteUsesBuildDescriptorWithoutDuplicatingBuildPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(pbssr.BuildManifestPath)), data, 0600); err != nil {
+	manifestFile := filepath.Join(dir, filepath.FromSlash(pbssr.SSRManifestPath))
+	if err := os.MkdirAll(filepath.Dir(manifestFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestFile, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicDir: dir})
@@ -312,7 +316,7 @@ func TestSiteUsesBuildDescriptorWithoutDuplicatingBuildPaths(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != "<main>custom template</main>" {
 		t.Fatalf("descriptor ignored: %d %s", w.Code, w.Body)
 	}
-	for _, path := range []string{"/compiled/app.cjs", "/compiled/app.cjs.map", "/server/pbssr-manifest.json", "/.vite/manifest.json"} {
+	for _, path := range []string{"/compiled/app.cjs", "/compiled/app.cjs.map", "/server/ssr/pbssr-manifest.json", "/.vite/manifest.json"} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 404 {
@@ -331,11 +335,11 @@ func TestSiteCanEmbedAnEntireFrontendBuild(t *testing.T) {
 		"index.html":            {Data: []byte("<main>embedded frontend</main>")},
 		"assets/app.js":         {Data: []byte("console.log('embedded')")},
 		"compiled/app.cjs":      {Data: []byte(`globalThis.Embedded=(req,ctx)=>new Response(ctx.template,{headers:{'content-type':'text/html'}});`)},
-		pbssr.BuildManifestPath: {Data: []byte(`{"version":2,"kind":"ssr","entry":"compiled/app.cjs","template":"index.html","global":"Embedded","base":"/"}`)},
+		pbssr.SSRManifestPath: {Data: []byte(`{"version":2,"kind":"ssr","entry":"compiled/app.cjs","template":"index.html","global":"Embedded","base":"/"}`)},
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
 	mux := buildTestMux(t, app)
-	for path, want := range map[string]int{"/": 200, "/assets/app.js": 200, "/compiled/app.cjs": 404, "/server/pbssr-manifest.json": 404} {
+	for path, want := range map[string]int{"/": 200, "/assets/app.js": 200, "/compiled/app.cjs": 404, "/server/ssr/pbssr-manifest.json": 404} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != want {
@@ -356,7 +360,7 @@ func TestSiteServesFrontendBuiltFallbackSeparatelyFromTemplate(t *testing.T) {
 	files := fstest.MapFS{
 		"index.html":                 {Data: []byte(`<html><head><title>Frontend fallback</title></head><body><div id="root"></div></body></html>`)},
 		"server/template.html":       {Data: []byte(`<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>`)},
-		"server/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
+		"server/ssr/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files, Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 		template, err := site.Template()
@@ -409,7 +413,7 @@ func TestSiteServePageComposableHelper(t *testing.T) {
 
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html><body>shell</body></html>")},
-		"server/entry-server.cjs": {Data: []byte(`
+		"server/ssr/entry-server.cjs": {Data: []byte(`
 let vmCounter = 0;
 globalThis.__PB_SSR__ = {
   fetch(req, ctx) {
@@ -552,7 +556,7 @@ func TestSiteServePageGETCacheNotBrokenByContentType(t *testing.T) {
 	var siteRef *pbadapter.Site
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>shell</html>")},
-		"server/entry-server.cjs": {Data: []byte(`
+		"server/ssr/entry-server.cjs": {Data: []byte(`
 globalThis.__PB_SSR__ = {
   fetch() {
     return new Response("<div>cached-page</div>", {
@@ -599,7 +603,7 @@ func TestSiteDirectoryNameCollisionRoutesToSSR(t *testing.T) {
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>shell</html>")},
 		"r/info.txt": {Data: []byte("static file inside r")},
-		"server/entry-server.cjs": {Data: []byte(`
+		"server/ssr/entry-server.cjs": {Data: []byte(`
 globalThis.__PB_SSR__ = {
   fetch(req) {
     return new Response("ssr:" + new URL(req.url).pathname, {
@@ -686,7 +690,7 @@ func TestSiteAllowMethods(t *testing.T) {
 func TestSiteCanonicalOriginPrecedence(t *testing.T) {
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>shell</html>")},
-		"server/entry-server.cjs": {Data: []byte(`
+		"server/ssr/entry-server.cjs": {Data: []byte(`
 globalThis.__PB_SSR__ = {
   fetch(req) {
     return new Response("origin=" + new URL(req.url).origin, {
@@ -747,7 +751,7 @@ func TestSiteDefaultLoggerForwardsToAppLogger(t *testing.T) {
 
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>shell</html>")},
-		"server/entry-server.cjs": {Data: []byte(`
+		"server/ssr/entry-server.cjs": {Data: []byte(`
 globalThis.__PB_SSR__ = {
   fetch() {
     console.warn("pbssr-warn-test");
@@ -779,7 +783,7 @@ func TestSitePublicFSInDevModeKeepsFirstBundle(t *testing.T) {
 
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>embedded-dev</html>")},
-		"server/entry-server.cjs": {Data: []byte(`
+		"server/ssr/entry-server.cjs": {Data: []byte(`
 globalThis.__PB_SSR__ = {
   fetch(req, ctx) {
     return new Response(ctx.template + "|dev-embedded", {
@@ -811,8 +815,8 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 		"client/index.html":       {Data: []byte("<html><body>SPLIT_SHELL<!--ssr--></body></html>")},
 		"client/assets/app.js":    {Data: []byte("console.log('split-pb')")},
 		"server/secret.txt":       {Data: []byte("secret")},
-		"server/entry-server.cjs": {Data: []byte(`globalThis.__SPLIT_PB__={fetch(req,ctx){return new Response(ctx.template.replace('<!--ssr-->','SSR:'+new URL(req.url).pathname),{headers:{'content-type':'text/html'}})}};`)},
-		pbssr.BuildManifestPath:   {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
+		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__SPLIT_PB__={fetch(req,ctx){return new Response(ctx.template.replace('<!--ssr-->','SSR:'+new URL(req.url).pathname),{headers:{'content-type':'text/html'}})}};`)},
+		pbssr.SSRManifestPath:   {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
 	}
 
 	var readySite *pbadapter.Site
@@ -898,7 +902,7 @@ func TestSiteCatchAllConflictLogsWarning(t *testing.T) {
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
 			"index.html":              {Data: []byte("<html>shell</html>")},
-			"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__={fetch(){return new Response('ssr')}};`)},
+			"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__={fetch(){return new Response('ssr')}};`)},
 		},
 		OnReady: func(*pbadapter.Site) {
 			readyCalled.Store(true)
@@ -934,7 +938,7 @@ func TestSiteStreamingAndPrecedence(t *testing.T) {
 
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>SHELL</html>")},
-		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
 			async fetch(req) {
 				const u = new URL(req.url);
 				if (u.pathname === '/fail-before') {
@@ -1004,7 +1008,7 @@ func TestSiteServePageStreamingAndPostCommitError(t *testing.T) {
 
 	files := fstest.MapFS{
 		"index.html": {Data: []byte("<html>SHELL</html>")},
-		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
 			fetch(req) {
 				const u = new URL(req.url);
 				if (u.pathname === '/fail-before') {

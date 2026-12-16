@@ -7,17 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr/internal/entry"
+	"github.com/nedpals/playground/pbssr/internal/manifest"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 const (
-	defaultBundlePath      = "server/entry-email.cjs"
+	defaultBundlePath      = "server/email/entry-email.cjs"
 	defaultBundleName      = "entry-email.cjs"
 	defaultGlobalName      = "__PB_EMAIL__"
 	defaultMaxConcurrent   = 2
@@ -31,6 +33,9 @@ var (
 	ErrTemplateNotFound = errors.New("pbssr/email: template not found")
 	// ErrInvalidResult is returned when a template render returns an invalid payload (such as empty HTML).
 	ErrInvalidResult = errors.New("pbssr/email: invalid render result")
+	// ErrUnsupportedCapability is returned when a target manifest requires a
+	// capability that the offline email renderer does not provide.
+	ErrUnsupportedCapability = errors.New("pbssr/email: unsupported capability requirement")
 
 	// ErrBundleNotFound is returned when the configured email bundle file does not exist.
 	ErrBundleNotFound = runtime.ErrBundleNotFound
@@ -140,11 +145,14 @@ type TemplateInfo struct {
 
 // Config configures a React Email / JS email Renderer backed by pbssr/runtime.
 type Config struct {
-	// Dir is the build directory containing server/entry-email.cjs (used when FS, BundlePath, and BundleBytes are unset).
+	// Dir is the build directory containing server/email/pbssr-manifest.json
+	// (or the fallback server/email/entry-email.cjs) when FS, BundlePath, and BundleBytes are unset.
 	Dir string
-	// FS optionally supplies an fs.FS (such as embed.FS) from which BundlePath is read.
+	// FS optionally supplies an fs.FS (such as embed.FS) from which the email
+	// manifest or BundlePath is read.
 	FS fs.FS
-	// BundlePath overrides the bundle path (default "server/entry-email.cjs" relative to Dir or FS).
+	// BundlePath explicitly overrides manifest-driven entry discovery (default
+	// "server/email/entry-email.cjs" relative to Dir or FS).
 	BundlePath string
 	// BundleBytes supplies an in-memory email bundle directly.
 	BundleBytes []byte
@@ -173,46 +181,186 @@ func (cfg Config) ValidateConfig() error {
 // Renderer renders email templates in fresh Goja VMs without HTTP or fetch bindings by default.
 // Rendering is offline; delivery is the host application’s responsibility.
 type Renderer struct {
-	rt *runtime.Runtime
+	rt      *runtime.Runtime
+	initErr error
 }
 
-// Select an explicit Runtime.Bundle, else email Bytes, FS, or disk sources.
-// Explicit bundles carry their own name and reload mode.
-func (cfg Config) bundle() runtime.Bundle {
+// emailCapabilityStatuses lists capability IDs available to offline email VMs.
+// Fetch APIs, browser DOM, and Node runtime modules are intentionally absent.
+var emailCapabilityStatuses = map[string]string{
+	"web.url":               "supported",
+	"web.encoding":          "supported",
+	"web.streams":           "supported",
+	"web.streams.readable":  "supported",
+	"web.streams.writable":  "supported",
+	"web.streams.transform": "supported",
+	"web.events":            "supported",
+	"web.blob":              "supported",
+	"web.structured_clone":  "supported",
+	"web.crypto.random":     "supported",
+	"web.crypto":            "partial",
+	"web.crypto.subtle":     "partial",
+	"web.intl":              "partial",
+	"web.timers":            "partial",
+	"web.storage":           "partial",
+	"web.performance":       "partial",
+	"node.process":          "partial",
+}
+
+func validateEmailRequires(requires []string, exposeWindow bool, modules []runtime.Module) error {
+	if len(requires) == 0 {
+		return nil
+	}
+	statuses := make(map[string]runtime.CapabilitySupport, len(emailCapabilityStatuses)+len(modules)+1)
+	for id, st := range emailCapabilityStatuses {
+		statuses[id] = runtime.CapabilitySupport(st)
+	}
+	if exposeWindow {
+		statuses["web.window"] = runtime.CapabilityPartial
+	}
+	if len(modules) > 0 {
+		modCaps, err := runtime.ModuleCapabilities(modules)
+		if err != nil {
+			return err
+		}
+		for _, c := range modCaps {
+			if existing, ok := statuses[c.ID]; !ok || existing == runtime.CapabilityUnsupported {
+				statuses[c.ID] = c.Status
+			}
+		}
+	}
+	seen := make(map[string]struct{}, len(requires))
+	var issues []string
+	for _, raw := range requires {
+		if _, dup := seen[raw]; dup {
+			continue
+		}
+		seen[raw] = struct{}{}
+		if raw == "" || raw != strings.TrimSpace(raw) {
+			issues = append(issues, fmt.Sprintf("%s (invalid capability ID syntax)", raw))
+			continue
+		}
+		id := raw
+		acceptPartial := false
+		if strings.HasSuffix(raw, ".partial") {
+			id = strings.TrimSuffix(raw, ".partial")
+			if strings.HasSuffix(id, ".partial") || !manifest.ValidCapabilityID(id) {
+				issues = append(issues, fmt.Sprintf("%s (invalid capability ID syntax)", raw))
+				continue
+			}
+			acceptPartial = true
+		} else if !manifest.ValidCapabilityID(raw) {
+			issues = append(issues, fmt.Sprintf("%s (invalid capability ID syntax)", raw))
+			continue
+		}
+		status, ok := statuses[id]
+		if !ok || status == runtime.CapabilityUnsupported {
+			issues = append(issues, fmt.Sprintf("%s (unsupported by offline email renderer)", raw))
+			continue
+		}
+		if status == runtime.CapabilityPartial && !acceptPartial {
+			issues = append(issues, fmt.Sprintf("%s (only partial support; require %q to explicitly accept partial support)", id, id+".partial"))
+		}
+	}
+	if len(issues) > 0 {
+		return fmt.Errorf("%w: %s", ErrUnsupportedCapability, strings.Join(issues, "; "))
+	}
+	return nil
+}
+
+// Select an explicit Runtime.Bundle, else email Bytes, explicit BundlePath, or
+// manifest-driven FS/disk sources. Explicit overrides carry their own name,
+// global name, and reload mode and never consult the manifest.
+func (cfg Config) bundleFor(targetManifest *manifest.BuildManifest, manifestErr error) runtime.Bundle {
 	if !cfg.Runtime.Bundle.IsZero() {
 		return cfg.Runtime.Bundle
 	}
 	if len(cfg.BundleBytes) != 0 {
 		return runtime.BundleBytes(cmp.Or(cfg.BundleName, defaultBundleName), cfg.BundleBytes)
 	}
-	if cfg.FS != nil {
-		name := cmp.Or(cfg.BundlePath, defaultBundlePath)
-		return runtime.BundleFS(cfg.FS, strings.TrimPrefix(filepath.ToSlash(name), "/"))
+	if cfg.BundlePath != "" {
+		if cfg.FS != nil {
+			return runtime.BundleFS(cfg.FS, strings.TrimPrefix(filepath.ToSlash(cfg.BundlePath), "/"))
+		}
+		name := cfg.BundlePath
+		if cfg.Dir != "" && !filepath.IsAbs(name) {
+			name = filepath.Join(cfg.Dir, name)
+		}
+		b := runtime.BundleFile(name)
+		if cfg.Dev {
+			b = b.WithDevReload()
+		}
+		return b
 	}
-	name := cfg.BundlePath
-	if cfg.Dir != "" && !filepath.IsAbs(name) {
-		name = filepath.Join(cfg.Dir, cmp.Or(name, defaultBundlePath))
-	}
-	if name == "" {
+	if manifestErr != nil {
 		return runtime.Bundle{}
 	}
-	b := runtime.BundleFile(name)
-	if cfg.Dev {
-		b = b.WithDevReload()
+	entryPath := defaultBundlePath
+	if targetManifest != nil {
+		entryPath = targetManifest.EffectiveEntry()
 	}
-	return b
+	if cfg.FS != nil {
+		return runtime.BundleFS(cfg.FS, strings.TrimPrefix(filepath.ToSlash(entryPath), "/"))
+	}
+	if cfg.Dir != "" {
+		b := runtime.BundleFile(filepath.Join(cfg.Dir, filepath.FromSlash(entryPath)))
+		if cfg.Dev {
+			b = b.WithDevReload()
+		}
+		return b
+	}
+	return runtime.Bundle{}
+}
+
+func loadManifest(cfg Config) (*manifest.BuildManifest, error) {
+	if !cfg.Runtime.Bundle.IsZero() || len(cfg.BundleBytes) != 0 || cfg.BundlePath != "" {
+		return nil, nil
+	}
+	if cfg.FS != nil {
+		targetManifest, err := manifest.LoadTargetManifest(cfg.FS, manifest.ManifestKindEmail)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return targetManifest, err
+	}
+	if cfg.Dir != "" {
+		targetManifest, err := manifest.LoadTargetManifest(os.DirFS(cfg.Dir), manifest.ManifestKindEmail)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return targetManifest, err
+	}
+	return nil, nil
 }
 
 // New creates a new email Renderer with lazy bundle loading.
 func New(cfg Config) *Renderer {
 	r := cfg.Runtime
-	r.Bundle = cfg.bundle()
-	r.GlobalName = cmp.Or(cfg.GlobalName, r.GlobalName, defaultGlobalName)
+	targetManifest, manifestErr := loadManifest(cfg)
+	r.Bundle = cfg.bundleFor(targetManifest, manifestErr)
+	globalName := cfg.GlobalName
+	if globalName == "" && targetManifest != nil {
+		globalName = targetManifest.EffectiveGlobal()
+	}
+	r.GlobalName = cmp.Or(globalName, r.GlobalName, defaultGlobalName)
 	r.MaxConcurrent = cmp.Or(r.MaxConcurrent, defaultMaxConcurrent)
 	r.PoolSize = cmp.Or(r.PoolSize, defaultPoolSize)
 	r.MaxIdleTime = cmp.Or(r.MaxIdleTime, defaultMaxIdleTime)
 	r.MaxRendersPerVM = cmp.Or(r.MaxRendersPerVM, defaultMaxRendersPerVM)
-	return &Renderer{rt: runtime.NewWithEntryCheck(r, checkEmailEntry)}
+	renderer := &Renderer{rt: runtime.NewWithEntryCheck(r, checkEmailEntry)}
+	if manifestErr != nil {
+		renderer.initErr = manifestErr
+	} else if targetManifest != nil {
+		renderer.initErr = validateEmailRequires(targetManifest.Requires, r.ExposeWindow, r.Modules)
+	}
+	return renderer
+}
+
+func (r *Renderer) preflightError() error {
+	if r == nil {
+		return errors.New("pbssr/email: nil renderer")
+	}
+	return r.initErr
 }
 
 func checkEmailEntry(obj *goja.Object, _ string) error {
@@ -226,6 +374,9 @@ func checkEmailEntry(obj *goja.Object, _ string) error {
 // Render renders the named email template with the provided props in a fresh VM.
 // Empty or unknown template names return a *TemplateNotFoundError wrapping ErrTemplateNotFound.
 func (r *Renderer) Render(ctx context.Context, name string, props any) (Message, error) {
+	if err := r.preflightError(); err != nil {
+		return Message{}, err
+	}
 	if strings.TrimSpace(name) == "" {
 		return Message{}, &TemplateNotFoundError{
 			Name:    name,
@@ -252,6 +403,9 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 
 // Templates lists the templates exposed by the email bundle in a fresh VM.
 func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
+	if err := r.preflightError(); err != nil {
+		return nil, err
+	}
 	return runtime.CallWithOptions[[]TemplateInfo](r.rt, ctx, runtime.CallOptions{}, "list")
 }
 
@@ -265,6 +419,9 @@ func (r *Renderer) ValidateConfig() error {
 // templates, rendering a message, or retaining idle VMs. The compiled program
 // is cached per build revision so fresh Render calls amortize compilation.
 func (r *Renderer) Validate(ctx context.Context) error {
+	if err := r.preflightError(); err != nil {
+		return err
+	}
 	return r.rt.Validate(ctx)
 }
 
@@ -275,6 +432,9 @@ func (r *Renderer) Validate(ctx context.Context) error {
 // and list exports without invoking list.
 // Missing or empty required names return a *TemplateNotFoundError wrapping ErrTemplateNotFound.
 func (r *Renderer) ValidateTemplates(ctx context.Context, required ...string) error {
+	if err := r.preflightError(); err != nil {
+		return err
+	}
 	if len(required) == 0 {
 		return r.Validate(ctx)
 	}

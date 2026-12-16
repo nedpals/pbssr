@@ -48,7 +48,7 @@ globalThis.__PB_SSR__ = {
 func pbBurstSiteFS() fstest.MapFS {
 	return fstest.MapFS{
 		"index.html":              {Data: []byte("<html><body>pb-shell</body></html>")},
-		"server/entry-server.cjs": {Data: []byte(pbBurstBundle)},
+		"server/ssr/entry-server.cjs": {Data: []byte(pbBurstBundle)},
 	}
 }
 

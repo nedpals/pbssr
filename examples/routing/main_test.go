@@ -11,7 +11,7 @@ import (
 )
 
 func TestRoutingSSR(t *testing.T) {
-	bundlePath := filepath.Join("web", "dist", "server", "entry-server.cjs")
+	bundlePath := filepath.Join("web", "dist", "server", "ssr", "entry-server.cjs")
 	if _, err := os.Stat(bundlePath); os.IsNotExist(err) {
 		if os.Getenv("PBSSR_REQUIRE_FIXTURES") == "1" {
 			t.Fatalf("missing built SSR bundle at %s (run `cd web && pnpm run build`)", bundlePath)
@@ -62,11 +62,11 @@ func TestRoutingSSR(t *testing.T) {
 			absent: []string{"Read the quickstart", `id="__PB_SSR_DATA__"`},
 		},
 		{
-			path:   "/server/entry-server.cjs",
+			path:   "/server/ssr/entry-server.cjs",
 			status: http.StatusNotFound,
 		},
 		{
-			path:   "/server/pbssr-manifest.json",
+			path:   "/server/ssr/pbssr-manifest.json",
 			status: http.StatusNotFound,
 		},
 	} {
@@ -102,7 +102,7 @@ func TestRoutingSSR(t *testing.T) {
 }
 
 func TestTodoAPI(t *testing.T) {
-	bundlePath := filepath.Join("web", "dist", "server", "entry-server.cjs")
+	bundlePath := filepath.Join("web", "dist", "server", "ssr", "entry-server.cjs")
 	if _, err := os.Stat(bundlePath); os.IsNotExist(err) {
 		if os.Getenv("PBSSR_REQUIRE_FIXTURES") == "1" {
 			t.Fatalf("missing built SSR bundle at %s (run `cd web && pnpm run build`)", bundlePath)

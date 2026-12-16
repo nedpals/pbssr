@@ -158,7 +158,7 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 		r.AcquireTimeout = defaultSiteAcquireTimeout
 	}
 	if !hasSource(r) {
-		entry := "server/entry-server.cjs"
+		entry := "server/ssr/entry-server.cjs"
 		if manifest != nil {
 			entry = manifest.EffectiveEntry()
 			if r.GlobalName == "" {
@@ -226,7 +226,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		}
 		if manifest != nil {
 			if manifest.EffectiveKind() != ManifestKindSSR {
-				return nil, fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", BuildManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
+				return nil, fmt.Errorf("pbssr: build manifest %q has kind %q (expected %q)", SSRManifestPath, manifest.EffectiveKind(), ManifestKindSSR)
 			}
 			templatePath = manifest.EffectiveTemplate()
 			if manifest.ClientDir != "" && manifest.ClientDir != "." {
@@ -319,7 +319,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 
 	if cfg.PublicFS == nil && files != nil && clientDir == "" {
 		if !cfg.AllowMissingBuild || manifest != nil {
-			return nil, errors.New("pbssr: disk builds require server/pbssr-manifest.json with clientDir")
+			return nil, errors.New("pbssr: disk builds require server/ssr/pbssr-manifest.json with clientDir")
 		}
 		// A directory that exists before its first build has no manifest yet.
 		staticFS = nil

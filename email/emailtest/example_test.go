@@ -32,7 +32,7 @@ func TestExamplePrebuiltTestdataBundle(t *testing.T) {
 
 	t.Run("via prebuilt Dir", func(t *testing.T) {
 		t.Parallel()
-		r := emailtest.New(t, email.Config{Dir: "../testdata/bundle"})
+		r := emailtest.New(t, email.Config{Dir: "../testdata/bundle", BundlePath: "server/entry-email.cjs"})
 		emailtest.RequireTemplates(t, r, welcomeTpl.Name)
 
 		msg := emailtest.Render(t, r, welcomeTpl, welcomeProps{Name: "Ada"})
@@ -45,7 +45,7 @@ func TestExamplePrebuiltTestdataBundle(t *testing.T) {
 
 	t.Run("via fs.FS", func(t *testing.T) {
 		t.Parallel()
-		r := emailtest.New(t, email.Config{FS: os.DirFS("../testdata/bundle")})
+		r := emailtest.New(t, email.Config{FS: os.DirFS("../testdata/bundle"), BundlePath: "server/entry-email.cjs"})
 		emailtest.RequireTemplates(t, r, welcomeTpl.Name)
 
 		msg := emailtest.Render(t, r, welcomeTpl, welcomeProps{Name: "Grace"})

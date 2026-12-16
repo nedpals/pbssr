@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-func FuzzLoadBuildManifestPaths(f *testing.F) {
+func FuzzLoadSSRManifestPaths(f *testing.F) {
 	f.Add("server/app.cjs", "client/index.html", "client")
 	f.Add("app.cjs", "index.html", "")
 	f.Add("app.cjs", "index.html", ".")
@@ -46,14 +46,14 @@ func FuzzLoadBuildManifestPaths(f *testing.F) {
 		if client != "" {
 			first, _, _ := strings.Cut(client, "/")
 			valid = valid && portable(client) && !strings.EqualFold(first, "server") &&
-				!within(entry, client) && !within(entry+".map", client) && !within(BuildManifestPath, client)
+				!within(entry, client) && !within(entry+".map", client) && !within(SSRManifestPath, client)
 		}
 		input := BuildManifest{Version: 2, Kind: ManifestKindSSR, Entry: entry, Template: template, Global: "sample", ClientDir: client}
 		data, err := json.Marshal(input)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: {Data: data}})
+		got, err := LoadBuildManifest(fstest.MapFS{SSRManifestPath: {Data: data}})
 		if !valid {
 			if err == nil {
 				t.Fatalf("accepted invalid paths: %+v", got)

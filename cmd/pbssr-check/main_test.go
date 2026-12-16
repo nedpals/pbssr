@@ -13,6 +13,22 @@ import (
 	"github.com/nedpals/playground/pbssr"
 )
 
+
+func writeTestCheckManifest(t *testing.T, dir string, kind pbssr.ManifestKind, data []byte) {
+	t.Helper()
+	manifestPath, err := pbssr.ManifestPath(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, filepath.FromSlash(manifestPath))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckExercisesBundleContract(t *testing.T) {
 	for _, test := range []struct{ name, source, want string }{
 		{"response", `globalThis.__PB_SSR__={fetch(){return new Response('ok')}};`, ""},
@@ -47,16 +63,14 @@ func TestCheckExercisesBundleContract(t *testing.T) {
 
 func TestCheckDirManifestAndTemplate(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "server", "ssr"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "app.html"), []byte("<html><!--app--></html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"__APP__","template":"app.html"}`
-	if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	manifest := `{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__APP__","template":"app.html"}`
+	writeTestCheckManifest(t, dir, pbssr.ManifestKindSSR, []byte(manifest))
 	bundle := `globalThis.__APP__ = {
   fetch(req, ctx) {
     if (!ctx || !ctx.template || !ctx.template.includes('<!--app-->')) {
@@ -65,7 +79,7 @@ func TestCheckDirManifestAndTemplate(t *testing.T) {
     return new Response(ctx.template.replace('<!--app-->', 'ok'), { status: 200 });
   }
 };`
-	if err := os.WriteFile(filepath.Join(dir, "server", "app.cjs"), []byte(bundle), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server", "ssr", "entry-server.cjs"), []byte(bundle), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -81,9 +95,9 @@ func TestCheckDirManifestAndTemplate(t *testing.T) {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
 
-	// Standalone -bundle with sibling manifest also picks up global and template.
+	// Standalone -bundle with adjacent target manifest also picks up global and template.
 	out.Reset()
-	if err := check(ctx, checkOptions{bundle: filepath.Join(dir, "server", "app.cjs"), requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out}); err != nil {
+	if err := check(ctx, checkOptions{bundle: filepath.Join(dir, "server", "ssr", "entry-server.cjs"), requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out}); err != nil {
 		t.Fatalf("standalone -bundle check failed: %v", err)
 	}
 
@@ -121,7 +135,10 @@ func TestCheckSplitClientServerBuildDir(t *testing.T) {
     return new Response(ctx.template.replace('<!--split-->', 'ok'), { status: 200 });
   }
 };`
-	if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(bundle), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "server", "ssr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server", "ssr", "entry-server.cjs"), []byte(bundle), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -140,10 +157,8 @@ func TestCheckSplitClientServerBuildDir(t *testing.T) {
 	}
 
 	// With manifest specifying clientDir and template: -dir loads client/index.html.
-	manifest := `{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","clientDir":"client"}`
-	if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	manifest := `{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","clientDir":"client"}`
+	writeTestCheckManifest(t, dir, pbssr.ManifestKindSSR, []byte(manifest))
 	out.Reset()
 	if err := check(ctx, checkOptions{
 		dir:        dir,
@@ -272,9 +287,7 @@ func TestCheckStagesAndManifestValidation(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":2,"kind":"ssr"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeTestCheckManifest(t, dir, pbssr.ManifestKindSSR, []byte(`{"version":2,"kind":"ssr"}`))
 		var out bytes.Buffer
 		err := check(ctx, checkOptions{dir: dir, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
 		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") {
@@ -288,9 +301,7 @@ func TestCheckStagesAndManifestValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 		manifest := `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"__PB_SSR__","template":"index.html","clientDir":"missing-client"}`
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeTestCheckManifest(t, dir, pbssr.ManifestKindSSR, []byte(manifest))
 		var out bytes.Buffer
 		err := check(ctx, checkOptions{dir: dir, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
 		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !strings.Contains(err.Error(), "clientDir") {
@@ -414,9 +425,7 @@ func TestCheckCompileOnly(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(`{"version":2,"kind":"ssr"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeTestCheckManifest(t, dir, pbssr.ManifestKindSSR, []byte(`{"version":2,"kind":"ssr"}`))
 		var out bytes.Buffer
 		err := check(ctx, checkOptions{
 			dir:         dir,
@@ -500,7 +509,7 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 	makeBuild := func(t *testing.T, manifest string) string {
 		t.Helper()
 		dir := t.TempDir()
-		for _, sub := range []string{"client", "server"} {
+		for _, sub := range []string{"client", "server", "server/ssr"} {
 			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -508,17 +517,15 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "client", "index.html"), []byte("<html></html>"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "server", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "server", "ssr", "entry-server.cjs"), []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeTestCheckManifest(t, dir, pbssr.ManifestKindSSR, []byte(manifest))
 		return dir
 	}
 
 	t.Run("unsupported and unknown capability fails manifest stage", func(t *testing.T) {
-		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","node.fs","custom.missing"]}`)
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","node.fs","custom.missing"]}`)
 		var out bytes.Buffer
 		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
 		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
@@ -532,7 +539,7 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 	})
 
 	t.Run("web.fetch.inprocess requires fixture and passes with fixture", func(t *testing.T) {
-		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.fetch.inprocess"]}`)
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.fetch.inprocess"]}`)
 		var out bytes.Buffer
 		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
 		if !errors.Is(err, pbssr.ErrUnsupportedCapability) || !strings.Contains(err.Error(), "web.fetch.inprocess") {
@@ -553,7 +560,7 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 	})
 
 	t.Run("partial capability emits notice and succeeds", func(t *testing.T) {
-		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto.partial","web.intl.partial"]}`)
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto.partial","web.intl.partial"]}`)
 		var out, errOut bytes.Buffer
 		if err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out, errOutput: &errOut}); err != nil {
 			t.Fatalf("partial capability check failed: %v", err)
@@ -566,7 +573,7 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 	})
 
 	t.Run("strict partial capability fails with migration hint", func(t *testing.T) {
-		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto"]}`)
+		dir := makeBuild(t, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","web.crypto"]}`)
 		var out bytes.Buffer
 		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
 		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
@@ -577,33 +584,65 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 		}
 	})
 
-	t.Run("email manifest rejected clearly", func(t *testing.T) {
-		dir := makeBuild(t, `{"version":2,"kind":"email","entry":"server/entry-email.cjs","global":"__PB_EMAIL__"}`)
+	t.Run("email manifest validates per target without HTML template or fetch export", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "server", "email"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		emailBundle := `globalThis.__PB_EMAIL__ = { render() { return { html: "<p>ok</p>", text: "ok" }; }, list() { return []; } };`
+		if err := os.WriteFile(filepath.Join(dir, "server", "email", "entry-email.cjs"), []byte(emailBundle), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		emailManifest := `{"version":2,"kind":"email","entry":"server/email/entry-email.cjs","global":"__PB_EMAIL__","requires":["web.url","web.encoding"]}`
+		writeTestCheckManifest(t, dir, pbssr.ManifestKindEmail, []byte(emailManifest))
+
 		var out bytes.Buffer
-		err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
+		if err := check(ctx, checkOptions{dir: dir, target: "email", output: &out}); err != nil {
+			t.Fatalf("email target check failed: %v", err)
+		}
+		if !strings.Contains(out.String(), "PASS: Goja compiled and initialized email bundle (") {
+			t.Fatalf("unexpected output: %q", out.String())
+		}
+
+		// Requesting an absent target is rejected with a manifest error naming the canonical path.
+		err := check(ctx, checkOptions{dir: dir, target: "ssr", output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !strings.Contains(err.Error(), "server/ssr/pbssr-manifest.json") {
+			t.Fatalf("email as ssr: got %v, want manifest: missing SSR manifest error", err)
+		}
+
+		// -url is rejected for email manifests at the manifest stage.
+		err = check(ctx, checkOptions{dir: dir, target: "email", requestURL: "http://127.0.0.1/", output: &out})
 		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !strings.Contains(err.Error(), `kind "email"`) {
-			t.Fatalf("got %v, want manifest: email kind error", err)
+			t.Fatalf("email with -url: got %v, want manifest: kind \"email\" error", err)
+		}
+
+		// Unsupported per-target requires (including web.fetch for offline email) fails clearly.
+		for _, badReq := range []string{"node.fs", "web.fetch"} {
+			badManifest := `{"version":2,"kind":"email","entry":"server/email/entry-email.cjs","global":"__PB_EMAIL__","requires":["` + badReq + `"]}`
+			writeTestCheckManifest(t, dir, pbssr.ManifestKindEmail, []byte(badManifest))
+			err = check(ctx, checkOptions{dir: dir, target: "email", compileOnly: true, output: &out})
+			if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
+				t.Fatalf("email unsupported capability %q: got %v, want manifest: ErrUnsupportedCapability", badReq, err)
+			}
 		}
 	})
 
 	t.Run("library manifest validates without HTML template or fetch export", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(dir, "server"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, "server", "library"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		manifest := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","global":"__MY_LIB__","global":"__MY_LIB__","requires":["web.url","web.encoding"]}`
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(manifest), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		manifest := `{"version":2,"kind":"library","entry":"server/library/entry-library.cjs","global":"__MY_LIB__","requires":["web.url","web.encoding"]}`
+		writeTestCheckManifest(t, dir, pbssr.ManifestKindLibrary, []byte(manifest))
 		libBundle := `globalThis.__MY_LIB__ = {
 			sum(values) { return values.reduce((a, b) => a + b, 0); },
 			async formatURL(base, slug) { return new URL(slug, base).href; }
 		};`
-		if err := os.WriteFile(filepath.Join(dir, "server", "entry-library.cjs"), []byte(libBundle), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "server", "library", "entry-library.cjs"), []byte(libBundle), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		// -dir validates library bundle directly without requiring -compile-only, clientDir, or template.
+		// -dir auto-detects the single library target manifest.
 		var out bytes.Buffer
 		if err := check(ctx, checkOptions{dir: dir, output: &out}); err != nil {
 			t.Fatalf("library -dir check failed: %v", err)
@@ -612,18 +651,17 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 			t.Fatalf("unexpected output: %q", out.String())
 		}
 
-		// -dir -compile-only also succeeds.
 		out.Reset()
-		if err := check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out}); err != nil {
+		if err := check(ctx, checkOptions{dir: dir, target: "library", compileOnly: true, output: &out}); err != nil {
 			t.Fatalf("library -compile-only failed: %v", err)
 		}
 		if !strings.Contains(out.String(), "PASS: Goja compiled and initialized library bundle (") {
 			t.Fatalf("unexpected output: %q", out.String())
 		}
 
-		// Standalone -bundle detects sibling library manifest.
+		// Standalone -bundle detects the adjacent target manifest.
 		out.Reset()
-		if err := check(ctx, checkOptions{bundle: filepath.Join(dir, "server", "entry-library.cjs"), output: &out}); err != nil {
+		if err := check(ctx, checkOptions{bundle: filepath.Join(dir, "server", "library", "entry-library.cjs"), output: &out}); err != nil {
 			t.Fatalf("library -bundle check failed: %v", err)
 		}
 
@@ -635,10 +673,8 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 		}
 
 		// Library manifest requiring an unsupported capability fails manifest stage.
-		badManifest := `{"version":2,"kind":"library","entry":"server/entry-library.cjs","global":"__MY_LIB__","requires":["node.fs"]}`
-		if err := os.WriteFile(filepath.Join(dir, pbssr.BuildManifestPath), []byte(badManifest), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		badManifest := `{"version":2,"kind":"library","entry":"server/library/entry-library.cjs","global":"__MY_LIB__","requires":["node.fs"]}`
+		writeTestCheckManifest(t, dir, pbssr.ManifestKindLibrary, []byte(badManifest))
 		err = check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
 		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
 			t.Fatalf("library unsupported capability: got %v, want manifest: ErrUnsupportedCapability", err)

@@ -11,7 +11,7 @@ import (
 )
 
 func TestReactViteSSR(t *testing.T) {
-	bundlePath := filepath.Join("web", "dist", "server", "entry-server.cjs")
+	bundlePath := filepath.Join("web", "dist", "server", "ssr", "entry-server.cjs")
 	if _, err := os.Stat(bundlePath); os.IsNotExist(err) {
 		if os.Getenv("PBSSR_REQUIRE_FIXTURES") == "1" {
 			t.Fatalf("missing built SSR bundle at %s (run `cd web && pnpm run build`)", bundlePath)
@@ -51,7 +51,7 @@ func TestReactViteSSR(t *testing.T) {
 	}
 
 	// 2. Private server artifacts must return 404.
-	for _, privatePath := range []string{"/server/entry-server.cjs", "/server/pbssr-manifest.json"} {
+	for _, privatePath := range []string{"/server/entry-server.cjs", "/server/ssr/entry-server.cjs", "/server/ssr/pbssr-manifest.json", "/server/email/entry-email.cjs", "/server/email/pbssr-manifest.json"} {
 		privRes, err := client.Get(srv.URL + privatePath)
 		if err != nil {
 			t.Fatal(err)

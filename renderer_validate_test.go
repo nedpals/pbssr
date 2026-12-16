@@ -235,7 +235,7 @@ func TestSiteRejectsInvalidPublication(t *testing.T) {
 	t.Run("NewSite warmup rejects invalid entry", func(t *testing.T) {
 		files := fstest.MapFS{
 			"index.html":              {Data: []byte("<html></html>")},
-			"server/entry-server.cjs": {Data: []byte(`var __PB_SSR__ = { fetch: false }`)},
+			"server/ssr/entry-server.cjs": {Data: []byte(`var __PB_SSR__ = { fetch: false }`)},
 		}
 		site, err := NewSite(SiteConfig{PublicFS: files, Warmup: 1})
 		if err == nil || !strings.Contains(err.Error(), "fetch") || site != nil {
@@ -256,7 +256,7 @@ func TestSiteRejectsInvalidPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 		manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`
-		if err := os.WriteFile(filepath.Join(dir, BuildManifestPath), []byte(manifest), 0o600); err != nil {
+		if err := writeTestBuildManifest(t, dir, []byte(manifest)); err != nil {
 			t.Fatal(err)
 		}
 		const good = `var __PB_SSR__ = { fetch() { return new Response("<h1>v1</h1>", { headers: { "content-type": "text/html" } }); } }`

@@ -9,7 +9,7 @@ import React from 'react';
 import { build, createServer, type Plugin } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defineEmails, type EmailComponent } from '../js/email.js';
-import { pbssr, pbssrEmail } from '../js/vite.js';
+import { pbssr } from '../js/vite.js';
 import { shouldHandleDevRequest } from '../js/vite-internal.js';
 
 const tempDirs: string[] = [];
@@ -38,13 +38,13 @@ function expectGenerationManifest(
   manifest: Record<string, unknown>,
   distDir: string,
   expected: Record<string, unknown>,
-  options: { template?: boolean; map?: boolean } = {},
+  options: { template?: boolean; map?: boolean; targetDir?: string } = {},
 ): void {
   expect(manifest).toMatchObject(expected);
   const generation = manifest.generation as Record<string, unknown> | undefined;
   expect(generation).toBeDefined();
   expect(generation!.id).toMatch(/^gen-/);
-  expect(generation!.dir).toBe(`server/.pbssr-generations/${generation!.id as string}`);
+  expect(generation!.dir).toBe(`${options.targetDir ?? 'server/ssr'}/.pbssr-generations/${generation!.id as string}`);
   expect(fs.existsSync(path.join(distDir, generation!.entry as string))).toBe(true);
   if (options.map === false) {
     expect(generation!.map).toBeUndefined();
@@ -209,7 +209,7 @@ describe('defineEmails', () => {
   });
 });
 
-describe('pbssrEmail Vite integration', () => {
+describe('unified email target Vite integration', () => {
   it('skips /__emails in shouldHandleDevRequest so pbssr does not hijack email previews', () => {
     expect(shouldHandleDevRequest('GET', '/__emails', 'text/html')).toBe(false);
     expect(shouldHandleDevRequest('GET', '/__emails/welcome', 'text/html')).toBe(false);
@@ -290,17 +290,22 @@ export { format };
       logLevel: 'silent',
       plugins: [
         webOnlyPlugin,
-        pbssr({ enableInTest: true }),
-        pbssrEmail({ enableInTest: true }),
+        pbssr({
+          enableInTest: true,
+          ssr: {
+            // Explicitly isolate SSR options while sharing the unified plugin.
+          },
+          email: true,
+        }),
       ],
     });
 
     const distDir = path.join(root, 'dist');
     expect(fs.existsSync(path.join(distDir, 'client/index.html'))).toBe(true);
-    expect(fs.existsSync(path.join(distDir, 'server/entry-server.cjs'))).toBe(true);
-    expect(fs.existsSync(path.join(distDir, 'server/entry-server.cjs.map'))).toBe(true);
-    expect(fs.existsSync(path.join(distDir, 'server/entry-email.cjs'))).toBe(true);
-    expect(fs.existsSync(path.join(distDir, 'server/entry-email.cjs.map'))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'server/ssr/entry-server.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'server/ssr/entry-server.cjs.map'))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'server/email/entry-email.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'server/email/entry-email.cjs.map'))).toBe(true);
 
     const clientDir = path.join(distDir, 'client');
     for (const entry of fs.readdirSync(clientDir, { recursive: true, withFileTypes: true })) {
@@ -311,17 +316,24 @@ export { format };
       }
     }
 
-    const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/ssr/pbssr-manifest.json'), 'utf8'));
     expectGenerationManifest(manifest, distDir, {
       version: 2,
       kind: 'ssr',
       clientDir: 'client',
-      entry: 'server/entry-server.cjs',
+      entry: 'server/ssr/entry-server.cjs',
       global: '__PB_SSR__',
       template: 'client/index.html',
-    });
+    }, { targetDir: 'server/ssr' });
+    const emailManifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/email/pbssr-manifest.json'), 'utf8'));
+    expectGenerationManifest(emailManifest, distDir, {
+      version: 2,
+      kind: 'email',
+      entry: 'server/email/entry-email.cjs',
+      global: '__PB_EMAIL__',
+    }, { template: false, targetDir: 'server/email' });
 
-    const emailBundleCode = fs.readFileSync(path.join(distDir, 'server/entry-email.cjs'), 'utf8');
+    const emailBundleCode = fs.readFileSync(path.join(distDir, 'server/email/entry-email.cjs'), 'utf8');
     expect(emailBundleCode).not.toMatch(/__emails|Email Previews/);
     expect(emailBundleCode).toContain('SyntheticEmailPreviewSample');
     const sandbox: Record<string, unknown> = {
@@ -388,23 +400,25 @@ export default defineEmails({
       configFile: false,
       root,
       logLevel: 'silent',
-      plugins: [pbssrEmail({ enableInTest: true, requires: ['web.url', 'web.encoding'] })],
+      plugins: [pbssr({ enableInTest: true, email: { requires: ['web.url', 'web.encoding'] } })],
     });
 
     const distDir = path.join(root, 'dist');
-    expect(fs.existsSync(path.join(distDir, 'server/entry-email.cjs'))).toBe(true);
-    expect(fs.existsSync(path.join(distDir, 'server/entry-email.cjs.map'))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'server/email/entry-email.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, 'server/email/entry-email.cjs.map'))).toBe(true);
     expect(fs.existsSync(path.join(distDir, 'client'))).toBe(false);
-    const emailManifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/pbssr-manifest.json'), 'utf8'));
+    expect(fs.existsSync(path.join(distDir, 'index.html'))).toBe(false);
+    expect(fs.existsSync(path.join(distDir, 'server/ssr'))).toBe(false);
+    const emailManifest = JSON.parse(fs.readFileSync(path.join(distDir, 'server/email/pbssr-manifest.json'), 'utf8'));
     expectGenerationManifest(emailManifest, distDir, {
       version: 2,
       kind: 'email',
-      entry: 'server/entry-email.cjs',
+      entry: 'server/email/entry-email.cjs',
       global: '__PB_EMAIL__',
       requires: ['web.url', 'web.encoding'],
-    }, { template: false });
+    }, { template: false, targetDir: 'server/email' });
 
-    const bundleCode = fs.readFileSync(path.join(distDir, 'server/entry-email.cjs'), 'utf8');
+    const bundleCode = fs.readFileSync(path.join(distDir, 'server/email/entry-email.cjs'), 'utf8');
     const sandbox: Record<string, unknown> = {
       Buffer,
       MessageChannel,
@@ -452,10 +466,10 @@ export default defineEmails({
       configFile: false,
       root: noMapRoot,
       logLevel: 'silent',
-      plugins: [pbssrEmail({ enableInTest: true, sourcemap: false })],
+      plugins: [pbssr({ enableInTest: true, email: { sourcemap: false } })],
     });
-    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/entry-email.cjs'))).toBe(true);
-    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/entry-email.cjs.map'))).toBe(false);
+    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/email/entry-email.cjs'))).toBe(true);
+    expect(fs.existsSync(path.join(noMapRoot, 'dist/server/email/entry-email.cjs.map'))).toBe(false);
   }, 120_000);
 
   it('rejects importing pbssr/email in browser code', async () => {
@@ -477,7 +491,7 @@ export default defineEmails({
         configFile: false,
         root,
         logLevel: 'silent',
-        plugins: [pbssr({ enableInTest: true }), pbssrEmail({ enableInTest: true })],
+        plugins: [pbssr({ enableInTest: true, ssr: true, email: true })],
       }),
     ).rejects.toThrow(/cannot import server-only module "pbssr\/email".*entry-client\.ts/);
   }, 120_000);
@@ -518,7 +532,7 @@ export default defineEmails({
       root,
       logLevel: 'silent',
       server: { host: '127.0.0.1', port: 0 },
-      plugins: [pbssr(), pbssrEmail()],
+      plugins: [pbssr({ ssr: true, email: true })],
     });
     await server.listen();
     try {

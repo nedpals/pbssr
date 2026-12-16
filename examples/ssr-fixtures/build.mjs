@@ -62,7 +62,7 @@ async function buildSvelteFixture() {
     plugins: [svelteGojaServerPlugin, svelte({ compilerOptions: { experimental: { async: true } } })],
     build: {
       ssr: path.join(root, 'entry-server.ts'),
-      outDir: path.join(fixtureRoot, 'dist/svelte/server'),
+      outDir: path.join(fixtureRoot, 'dist/svelte/server/ssr'),
       emptyOutDir: true,
       copyPublicDir: false,
       target: 'es2020',
@@ -84,9 +84,10 @@ async function buildSvelteFixture() {
       resolve: { conditions: ['node', 'import', 'default'] },
     },
   });
+  mkdirSync(path.join(fixtureRoot, 'dist/svelte/server/ssr'), { recursive: true });
   writeFileSync(
-    path.join(fixtureRoot, 'dist/svelte/server/pbssr-manifest.json'),
-    manifestFor('client', 'server/entry-server.cjs', 'client/index.html'),
+    path.join(fixtureRoot, 'dist/svelte/server/ssr/pbssr-manifest.json'),
+    manifestFor('client', 'server/ssr/entry-server.cjs', 'client/index.html'),
   );
 }
 
@@ -114,7 +115,7 @@ async function buildSolidFixture() {
     plugins: [solid({ ssr: true })],
     build: {
       ssr: path.join(root, 'entry-server.tsx'),
-      outDir: path.join(fixtureRoot, 'dist/solid/server'),
+      outDir: path.join(fixtureRoot, 'dist/solid/server/ssr'),
       emptyOutDir: true,
       copyPublicDir: false,
       target: 'es2020',
@@ -136,9 +137,10 @@ async function buildSolidFixture() {
       resolve: { conditions: ['node', 'import', 'default'] },
     },
   });
+  mkdirSync(path.join(fixtureRoot, 'dist/solid/server/ssr'), { recursive: true });
   writeFileSync(
-    path.join(fixtureRoot, 'dist/solid/server/pbssr-manifest.json'),
-    manifestFor('client', 'server/entry-server.cjs', 'client/index.html'),
+    path.join(fixtureRoot, 'dist/solid/server/ssr/pbssr-manifest.json'),
+    manifestFor('client', 'server/ssr/entry-server.cjs', 'client/index.html'),
   );
 }
 

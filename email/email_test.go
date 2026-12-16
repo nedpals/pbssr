@@ -67,7 +67,7 @@ globalThis.__PB_EMAIL__ = {
 
 func writeEmailBundle(t *testing.T, dir, body string) string {
 	t.Helper()
-	p := filepath.Join(dir, "server", "entry-email.cjs")
+	p := filepath.Join(dir, "server", "email", "entry-email.cjs")
 	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestFSAndEmbedLoading(t *testing.T) {
 	ctx := context.Background()
 
 	mapFS := fstest.MapFS{
-		"server/entry-email.cjs": {Data: []byte(sampleEmailBundle)},
+		"server/email/entry-email.cjs": {Data: []byte(sampleEmailBundle)},
 	}
 	r1 := email.New(email.Config{FS: mapFS})
 	defer r1.Close()
@@ -256,6 +256,99 @@ func TestFSAndEmbedLoading(t *testing.T) {
 	}
 	if _, err := r2.Render(ctx, "missing", nil); !errors.Is(err, email.ErrTemplateNotFound) {
 		t.Fatalf("embed.FS missing template: %v", err)
+	}
+}
+
+func TestManifestDrivenEmailTarget(t *testing.T) {
+	const customBundle = `globalThis.CustomMail = {
+		render(name, props) { return { html: "<p>" + name + ":" + (props && props.value) + "</p>", text: "ok" }; },
+		list() { return [{ name: "welcome" }]; }
+	};`
+	manifest := `{
+		"version": 2,
+		"kind": "email",
+		"entry": "server/email/entry-email.cjs",
+		"global": "CustomMail",
+		"requires": ["web.url", "web.encoding"],
+		"generation": {
+			"id": "gen-1",
+			"dir": "server/email/.pbssr-generations/gen-1",
+			"entry": "server/email/.pbssr-generations/gen-1/entry-email.cjs"
+		}
+	}`
+	files := fstest.MapFS{
+		"server/email/pbssr-manifest.json":                      {Data: []byte(manifest)},
+		"server/email/.pbssr-generations/gen-1/entry-email.cjs": {Data: []byte(customBundle)},
+	}
+	r := email.New(email.Config{FS: files})
+	defer r.Close()
+	if err := r.Validate(t.Context()); err != nil {
+		t.Fatalf("manifest-driven email Validate: %v", err)
+	}
+	msg, err := r.Render(t.Context(), "welcome", map[string]string{"value": "generation"})
+	if err != nil || msg.HTML != "<p>welcome:generation</p>" {
+		t.Fatalf("manifest-driven email render: %+v, %v", msg, err)
+	}
+
+	// Unsupported per-target requires fails validation and rendering.
+	badRequires := strings.Replace(manifest, `["web.url", "web.encoding"]`, `["node.fs"]`, 1)
+	badFiles := fstest.MapFS{
+		"server/email/pbssr-manifest.json":                      {Data: []byte(badRequires)},
+		"server/email/.pbssr-generations/gen-1/entry-email.cjs": {Data: []byte(customBundle)},
+	}
+	bad := email.New(email.Config{FS: badFiles})
+	defer bad.Close()
+	if err := bad.Validate(t.Context()); !errors.Is(err, email.ErrUnsupportedCapability) || !strings.Contains(err.Error(), "node.fs") {
+		t.Fatalf("unsupported email requires: got %v, want ErrUnsupportedCapability node.fs", err)
+	}
+	if _, err := bad.Render(t.Context(), "welcome", nil); !errors.Is(err, email.ErrUnsupportedCapability) {
+		t.Fatalf("Render with unsupported requires: %v", err)
+	}
+
+	// Partial capabilities require explicit .partial opt-in.
+	strictPartial := strings.Replace(manifest, `["web.url", "web.encoding"]`, `["web.crypto"]`, 1)
+	strict := email.New(email.Config{FS: fstest.MapFS{
+		"server/email/pbssr-manifest.json":                      {Data: []byte(strictPartial)},
+		"server/email/.pbssr-generations/gen-1/entry-email.cjs": {Data: []byte(customBundle)},
+	}})
+	defer strict.Close()
+	if err := strict.Validate(t.Context()); !errors.Is(err, email.ErrUnsupportedCapability) || !strings.Contains(err.Error(), "web.crypto.partial") {
+		t.Fatalf("strict partial email requires: got %v, want ErrUnsupportedCapability with web.crypto.partial hint", err)
+	}
+
+	optInPartial := strings.Replace(manifest, `["web.url", "web.encoding"]`, `["web.crypto.partial"]`, 1)
+	partial := email.New(email.Config{FS: fstest.MapFS{
+		"server/email/pbssr-manifest.json":                      {Data: []byte(optInPartial)},
+		"server/email/.pbssr-generations/gen-1/entry-email.cjs": {Data: []byte(customBundle)},
+	}})
+	defer partial.Close()
+	if err := partial.Validate(t.Context()); err != nil {
+		t.Fatalf("explicit .partial email requires rejected: %v", err)
+	}
+
+	// Mismatched kind manifest is rejected clearly.
+	wrongKind := strings.Replace(manifest, `"kind": "email"`, `"kind": "ssr"`, 1)
+	wrong := email.New(email.Config{FS: fstest.MapFS{
+		"server/email/pbssr-manifest.json": {Data: []byte(wrongKind)},
+	}})
+	defer wrong.Close()
+	if err := wrong.Validate(t.Context()); err == nil || !strings.Contains(err.Error(), `kind "ssr"`) || !strings.Contains(err.Error(), `expected "email"`) {
+		t.Fatalf("wrong email manifest kind: got %v", err)
+	}
+
+	// Explicit Runtime.Bundle overrides win over a malformed manifest.
+	explicit := email.New(email.Config{
+		FS: fstest.MapFS{
+			"server/email/pbssr-manifest.json": {Data: []byte(`{not-json`)},
+			"custom.cjs":                       {Data: []byte(strings.ReplaceAll(customBundle, "CustomMail", "__PB_EMAIL__"))},
+		},
+		Runtime: runtime.Config{Bundle: runtime.BundleFS(fstest.MapFS{
+			"custom.cjs": {Data: []byte(strings.ReplaceAll(customBundle, "CustomMail", "__PB_EMAIL__"))},
+		}, "custom.cjs")},
+	})
+	defer explicit.Close()
+	if err := explicit.Validate(t.Context()); err != nil {
+		t.Fatalf("explicit Runtime.Bundle override: %v", err)
 	}
 }
 
@@ -339,12 +432,12 @@ func TestValidateEmailEntry(t *testing.T) {
 		{"var Mail = {render() {}}", "list"},
 		{"var Mail = {default: {render() {}, list: 1}}", "list"},
 	} {
-		files["server/entry-email.cjs"] = &fstest.MapFile{Data: []byte(tc.src)}
+		files["server/email/entry-email.cjs"] = &fstest.MapFile{Data: []byte(tc.src)}
 		if err := r.Validate(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) || r.Runtime().Revision() != 0 {
 			t.Fatalf("Validate(%s) = %v, stats=%+v", tc.src, err, r.Stats())
 		}
 	}
-	files["server/entry-email.cjs"] = &fstest.MapFile{Data: []byte(`var Mail = {
+	files["server/email/entry-email.cjs"] = &fstest.MapFile{Data: []byte(`var Mail = {
 		default: {render() {throw Error("unexpected render")}},
 		list() {throw Error("unexpected list")}
 	}`)}

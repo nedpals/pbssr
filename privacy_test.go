@@ -162,7 +162,7 @@ func TestPrivateResponseHeadersThroughRenderPaths(t *testing.T) {
 	for _, path := range []string{"direct", "stream", "handler", "site", "site stream"} {
 		t.Run(path, func(t *testing.T) {
 			files := fstest.MapFS{
-				"index.html": {Data: []byte("<html>")}, "server/entry-server.cjs": {Data: []byte(privacyBundle)},
+				"index.html": {Data: []byte("<html>")}, "server/ssr/entry-server.cjs": {Data: []byte(privacyBundle)},
 			}
 			site, err := NewSite(SiteConfig{PublicFS: files, Cache: &CacheConfig{}, Stream: path == "site stream"})
 			if err != nil {
@@ -232,7 +232,7 @@ func TestSitePrivacyPrecedesTemplateAndCustomCacheKey(t *testing.T) {
 	keyCalls := 0
 	site, err := NewSite(SiteConfig{
 		PublicFS: fstest.MapFS{
-			"index.html": {Data: []byte("<html>")}, "server/entry-server.cjs": {Data: []byte(privacyBundle)},
+			"index.html": {Data: []byte("<html>")}, "server/ssr/entry-server.cjs": {Data: []byte(privacyBundle)},
 		},
 		Cache: &CacheConfig{KeyFunc: func(*http.Request, FetchOptions) (string, bool) {
 			keyCalls++

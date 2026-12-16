@@ -23,9 +23,9 @@ The repository's own fixtures use Playwright for browser hydration checks. `pbss
 
 The helper packages read the same prebuilt bundle layout that production uses:
 
-1. **Vite app build:** run your frontend build, such as `pnpm run build`. The output contains `dist/client/index.html`, `dist/server/entry-server.cjs`, and `dist/server/pbssr-manifest.json`. Embed the tree with `//go:embed all:web/dist` or read it with `os.DirFS`.
-2. **Email build:** a standalone `pbssrEmail()` build writes `dist/server/entry-email.cjs` and its manifest. Build it before running Go email tests or starting the Go binary.
-3. **Library build:** `pbssrLibrary()` writes `dist/server/entry-library.cjs` and a `kind: "library"` manifest with no template or client assets.
+1. **Vite app build:** run your frontend build, such as `pnpm run build`. The output contains `dist/client/index.html`, `dist/server/ssr/entry-server.cjs`, and `dist/server/ssr/pbssr-manifest.json`. Embed the tree with `//go:embed all:web/dist` or read it with `os.DirFS`.
+2. **Email build:** `pbssr({ email: true })` writes `dist/server/email/entry-email.cjs` and `dist/server/email/pbssr-manifest.json` (no `index.html` required). Build it before running Go email tests or starting the Go binary.
+3. **Library build:** `pbssr({ library: { ... } })` writes `dist/server/library/entry-library.cjs` and a `kind: "library"` manifest at `dist/server/library/pbssr-manifest.json` with no template or client assets.
 4. **In-memory fixtures:** tests that only need Goja behavior can use `runtime.BundleBytes`, `runtimetest.BundleSource`, `pbssrtest.SiteFS`, `pbssrtest.MapFS`, `emailtest.MapFS`, or `fetchtest` fixtures. These skip Node and Vite during `go test`.
 
 Build output is private under `dist/server/`. Do not serve it from a static directory. In a repository check, set `PBSSR_REQUIRE_FIXTURES=1` when missing frontend builds should fail instead of causing skips.
@@ -57,7 +57,7 @@ const testManifest = `{
   "version": 2,
   "kind": "ssr",
   "clientDir": "client",
-  "entry": "server/entry-server.cjs",
+  "entry": "server/ssr/entry-server.cjs",
   "global": "__PB_SSR__",
   "template": "client/index.html"
 }`
@@ -81,8 +81,8 @@ globalThis.__PB_SSR__ = {
 func TestSiteRendersPage(t *testing.T) {
 	files := fstest.MapFS{
 		"client/index.html":          {Data: []byte(testIndex)},
-		"server/entry-server.cjs":    {Data: []byte(testBundle)},
-		"server/pbssr-manifest.json": {Data: []byte(testManifest)},
+		"server/ssr/entry-server.cjs":    {Data: []byte(testBundle)},
+		"server/ssr/pbssr-manifest.json": {Data: []byte(testManifest)},
 	}
 
 	site, err := pbssr.NewSite(pbssr.SiteConfig{
@@ -434,7 +434,7 @@ globalThis.__PB_EMAIL__ = {
 func TestWelcomeEmailWithHelpers(t *testing.T) {
 	r := emailtest.New(t, email.Config{
 		FS: emailtest.MapFS(map[string]string{
-			"server/entry-email.cjs": welcomeEmailBundle,
+			"server/email/entry-email.cjs": welcomeEmailBundle,
 		}),
 	})
 	tpl := email.NewTemplate[welcomeProps]("welcome")
@@ -590,8 +590,8 @@ go run ./cmd/pbssr-check -dir ../myapp/web/dist \
 # Validate manifest, template, bundle initialization, and callable entry without rendering:
 go run ./cmd/pbssr-check -dir ../myapp/web/dist -compile-only
 
-# Library bundle from pbssrLibrary(): no -url accepted.
-go run ./cmd/pbssr-check -dir ../myapp/lib/dist
+# Library bundle from pbssr({ library: ... }): no -url accepted.
+go run ./cmd/pbssr-check -dir ../myapp/lib/dist -target library
 ```
 
 A fixture JSON file maps routes to responses. `pbssr-check` allows only `GET` and `HEAD` fixture requests and denies outbound Fetch:
@@ -610,7 +610,7 @@ Fixture keys for `pbssr-check` are exact request URIs or paths. A string `body` 
 
 Useful flags:
 
-- `-dir` reads `server/pbssr-manifest.json` and uses the manifest's effective generation entry, template, global, and capability requirements. Without `-dir`, pass `-bundle` and optionally `-template`; the default bundle path is `dist/server/entry-server.cjs`. The CLI accepts SSR and `"kind": "library"` manifests; email manifests (`"kind": "email"`) are rejected with a `manifest:` error.
+- `-dir` reads a per-target manifest (`server/ssr/pbssr-manifest.json`, `server/email/pbssr-manifest.json`, or `server/library/pbssr-manifest.json`) using `-target ssr|email|library` (or auto-detects a single target / prefers SSR in a co-hosted build) and uses the manifest's effective generation entry, template, global, and per-target capability requirements. Without `-dir`, pass `-bundle` and optionally `-template`; the default SSR bundle path is `dist/server/ssr/entry-server.cjs`. The CLI accepts SSR, `"kind": "email"`, and `"kind": "library"` manifests; mismatched target kinds are rejected with a `manifest:` error. Library and email manifests reject `-url`.
 - `-url` sets one or more GET URLs. Repeat the flag or comma-separate values; the default is `http://127.0.0.1/`. Library manifests reject `-url`.
 - `-fixture` loads a JSON fixture map for permitted in-process `GET` and `HEAD` subrequests. The CLI disables outbound Fetch when a fixture handler is set.
 - `-status` sets the expected status code (default `200`); `-timeout` sets the maximum render duration (default `3s`).

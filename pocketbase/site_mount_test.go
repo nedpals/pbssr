@@ -42,7 +42,7 @@ func TestMountedSitesOwnTheirRoutesAndBuilds(t *testing.T) {
 			PublicFS: fstest.MapFS{
 				"index.html":    {Data: []byte("<html>" + name + "-shell</html>")},
 				"assets/app.js": {Data: []byte(name + "-asset")},
-				"server/entry-server.cjs": {Data: []byte(fmt.Sprintf(`globalThis.__PB_SSR__ = {
+				"server/ssr/entry-server.cjs": {Data: []byte(fmt.Sprintf(`globalThis.__PB_SSR__ = {
   async fetch(req, context) {
     const path = new URL(req.url).pathname;
     if (path.endsWith('/fallback')) throw new Error('fallback');

@@ -188,7 +188,7 @@ func TestSiteManifestCapabilitiesAndKindValidation(t *testing.T) {
 		files := fstest.MapFS{
 			"client/index.html":       {Data: []byte("<html></html>")},
 			"server/entry-server.cjs": {Data: []byte(okBundle)},
-			pbssr.BuildManifestPath: {Data: []byte(`{
+			pbssr.SSRManifestPath: {Data: []byte(`{
 				"version": 2,
 				"kind": "ssr",
 				"clientDir": "client",
@@ -217,7 +217,7 @@ func TestSiteManifestCapabilitiesAndKindValidation(t *testing.T) {
 		files := fstest.MapFS{
 			"client/index.html":       {Data: []byte("<html></html>")},
 			"server/entry-server.cjs": {Data: []byte(okBundle)},
-			pbssr.BuildManifestPath: {Data: []byte(`{
+			pbssr.SSRManifestPath: {Data: []byte(`{
 				"version": 2,
 				"kind": "ssr",
 				"clientDir": "client",
@@ -249,7 +249,7 @@ func TestSiteManifestCapabilitiesAndKindValidation(t *testing.T) {
 	t.Run("rejects email kind manifest in NewSite", func(t *testing.T) {
 		files := fstest.MapFS{
 			"server/entry-email.cjs": {Data: []byte(`globalThis.__PB_EMAIL__ = { render() {}, list() { return []; } };`)},
-			pbssr.BuildManifestPath:  {Data: []byte(`{"version":2,"kind":"email","entry":"server/entry-email.cjs","global":"__PB_EMAIL__"}`)},
+			pbssr.SSRManifestPath:  {Data: []byte(`{"version":2,"kind":"email","entry":"server/entry-email.cjs","global":"__PB_EMAIL__"}`)},
 		}
 		site, err := pbssr.NewSite(pbssr.SiteConfig{PublicFS: files})
 		if err == nil {
@@ -269,13 +269,17 @@ func TestSiteManifestCapabilitiesAndKindValidation(t *testing.T) {
 			}
 		}
 		write := func(rel, data string) {
-			if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte(data), 0o600); err != nil {
+			target := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte(data), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		write("client/index.html", "<html></html>")
 		write("server/entry-server.cjs", okBundle)
-		write(pbssr.BuildManifestPath, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch"]}`)
+		write(pbssr.SSRManifestPath, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch"]}`)
 
 		site, err := pbssr.NewSite(pbssr.SiteConfig{PublicDir: dir, Dev: true})
 		if err != nil {
@@ -287,7 +291,7 @@ func TestSiteManifestCapabilitiesAndKindValidation(t *testing.T) {
 		}
 
 		// Update manifest on disk to require an unsupported capability.
-		write(pbssr.BuildManifestPath, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","node.fs"]}`)
+		write(pbssr.SSRManifestPath, `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html","requires":["web.fetch","node.fs"]}`)
 		err = site.Validate(t.Context())
 		if !errors.Is(err, pbssr.ErrUnsupportedCapability) || !strings.Contains(err.Error(), "node.fs") {
 			t.Fatalf("dev Validate after manifest update: got %v, want node.fs ErrUnsupportedCapability", err)

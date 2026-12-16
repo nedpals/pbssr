@@ -109,7 +109,7 @@ func TestPocketBaseObserverFallbackAndRedaction(t *testing.T) {
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
 			"index.html":              {Data: []byte("<html>PB_SHELL</html>")},
-			"server/entry-server.cjs": {Data: bundle},
+			"server/ssr/entry-server.cjs": {Data: bundle},
 		},
 		FallbackToShell: true,
 		Cache:           &pbssr.CacheConfig{TTL: time.Minute},

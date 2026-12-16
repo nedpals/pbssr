@@ -314,7 +314,7 @@ globalThis.__PB_SSR__ = {
 	site, err := NewSite(SiteConfig{
 		PublicFS: fstest.MapFS{
 			"index.html":              {Data: []byte("<html><!--ssr--></html>")},
-			"server/entry-server.cjs": {Data: []byte(bundle)},
+			"server/ssr/entry-server.cjs": {Data: []byte(bundle)},
 		},
 		Origin: "https://example.test",
 		Cache:  &CacheConfig{TTL: time.Minute},

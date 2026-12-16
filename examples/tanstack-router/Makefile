@@ -18,7 +18,7 @@ test:
 	PBSSR_REQUIRE_FIXTURES=1 go test -race ./...
 
 check:
-	go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json
+	go run ../../cmd/pbssr-check -dir ./web/dist -target ssr -fixture ./fixtures.json
 
 e2e:
 	pnpm --dir web exec playwright install chromium

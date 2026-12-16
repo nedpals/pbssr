@@ -85,22 +85,22 @@ const defaultSiteManifestJSON = `{
   "version": 2,
   "kind": "ssr",
   "clientDir": "client",
-  "entry": "server/entry-server.cjs",
+  "entry": "server/ssr/entry-server.cjs",
   "global": "__PB_SSR__",
   "template": "client/index.html"
 }
 `
 
 // SiteFS constructs an in-memory split-layout fstest.MapFS matching pbssr/vite's
-// production layout (client/index.html, server/entry-server.cjs, and v2
-// server/pbssr-manifest.json). Optional extra maps overlay additional files
-// (such as client/assets/app.css, server/entry-server.cjs.map, or a custom
-// server/pbssr-manifest.json) without touching disk or running Node.
+// production layout (client/index.html, server/ssr/entry-server.cjs, and v2
+// server/ssr/pbssr-manifest.json). Optional extra maps overlay additional files
+// (such as client/assets/app.css, server/ssr/entry-server.cjs.map, or a custom
+// server/ssr/pbssr-manifest.json) without touching disk or running Node.
 func SiteFS(indexHTML, entryServerJS string, extra ...map[string]string) fstest.MapFS {
 	files := map[string]string{
-		"client/index.html":          indexHTML,
-		"server/entry-server.cjs":    entryServerJS,
-		"server/pbssr-manifest.json": defaultSiteManifestJSON,
+		"client/index.html":              indexHTML,
+		"server/ssr/entry-server.cjs":    entryServerJS,
+		"server/ssr/pbssr-manifest.json": defaultSiteManifestJSON,
 	}
 	for _, overlay := range extra {
 		maps.Copy(files, overlay)

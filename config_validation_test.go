@@ -98,7 +98,7 @@ func TestSiteConfigValidationAcquireTimeoutAndWarmupEffective(t *testing.T) {
 
 	files := fstest.MapFS{
 		"index.html":              {Data: []byte("<html><!--ssr--></html>")},
-		"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)},
+		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)},
 	}
 	site, err := pbssr.NewSite(pbssr.SiteConfig{
 		PublicFS: files,

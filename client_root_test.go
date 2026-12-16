@@ -14,14 +14,14 @@ import (
 
 func TestDiskClientRootContainment(t *testing.T) {
 	dir := t.TempDir()
-	for _, d := range []string{"client", "server"} {
+	for _, d := range []string{"client", "server", "server/ssr"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for name, data := range map[string]string{
 		"client/index.html": "public", "client/ok.txt": "asset", "server/app.cjs": "bundle", "server/secret.txt": "private",
-		BuildManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`,
+		SSRManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -68,13 +68,13 @@ func TestDiskClientRootContainment(t *testing.T) {
 
 func TestDiskClientRootRejectsPrivateAlias(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "server"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "server", "ssr"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("server", filepath.Join(dir, "client")); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{"server/index.html": "shell", "server/app.cjs": "bundle", BuildManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`} {
+	for name, data := range map[string]string{"server/index.html": "shell", "server/app.cjs": "bundle", SSRManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -89,14 +89,14 @@ func TestDiskClientRootRejectsPrivateAlias(t *testing.T) {
 func splitDiskFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"client", "server"} {
+	for _, name := range []string{"client", "server", "server/ssr"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for name, data := range map[string]string{
 		"client/index.html": "shell", "client/bundle.cjs": "public bundle", "server/app.cjs": "private bundle",
-		BuildManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`,
+		SSRManifestPath: `{"version":2,"kind":"ssr","entry":"server/app.cjs","global":"app","template":"client/index.html","clientDir":"client"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(data), 0600); err != nil {
 			t.Fatal(err)

@@ -292,8 +292,8 @@ func TestExamplePrebuiltDiskDirectory(t *testing.T) {
 	files := map[string]string{
 		"client/index.html":          minimalIndexHTML,
 		"client/assets/app.css":      "body { color: #111; }",
-		"server/entry-server.cjs":    minimalSSRBundle,
-		"server/pbssr-manifest.json": `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`,
+		"server/ssr/entry-server.cjs":    minimalSSRBundle,
+		"server/ssr/pbssr-manifest.json": `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`,
 	}
 	for rel, content := range files {
 		full := filepath.Join(distDir, filepath.FromSlash(rel))
@@ -324,6 +324,6 @@ func TestExamplePrebuiltDiskDirectory(t *testing.T) {
 
 	// Private server bundle cannot be fetched over HTTP.
 	secretRec := httptest.NewRecorder()
-	site.ServeHTTP(secretRec, httptest.NewRequest(http.MethodGet, "/server/entry-server.cjs", nil))
+	site.ServeHTTP(secretRec, httptest.NewRequest(http.MethodGet, "/server/ssr/entry-server.cjs", nil))
 	pbssrtest.RequireStatus(t, secretRec.Code, http.StatusNotFound)
 }

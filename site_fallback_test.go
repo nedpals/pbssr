@@ -170,7 +170,7 @@ func TestSiteStatusFallbackWithoutShellPreservesResponse(t *testing.T) {
 	site, err := NewSite(SiteConfig{
 		Dev: true,
 		PublicFS: fstest.MapFS{
-			"server/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
+			"server/ssr/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
 			"server/template.html":       {Data: []byte("template marker")},
 		},
 		Renderer: Config{

@@ -269,11 +269,11 @@ implementations are full Web or Node.js compliance or auto-inferring bundle
 dependencies. Installed modules (`pbssr/asynccontext`, `pbssr/nodejs`) declare
 only their narrow API subsets; capability metadata is never authorization for
 Fetch or host operations, and invalid/conflicting declarations fail validation.
-`NewSite`, `Site.Validate` and `pbssr-check` reject missing or unsupported
+`NewSite`, `Site.Validate`, `pbssr-check`, and `pbssr/email` reject missing or unsupported
 explicit manifest `requires` entries; plain IDs require `supported` status while
 `<id>.partial` explicitly accepts partial support without changing the v2
 manifest layout (see [capability tests](../capabilities_test.go)).
-`pbssr` and `pbssrEmail` Vite builds emit private external `.map` files in
+`pbssr` Vite target builds emit private external `.map` files in
 `server/` by default (never inside `clientDir`, with `sourcemap: false` opt-out);
 Goja maps TS/JSX stack frames in `JSError.Stack` and `pbssr-check` errors while
 ignoring corrupt or oversized maps without crashing or leaking map contents,
@@ -343,7 +343,7 @@ When a guarantee changes, update this contract, the linked tests, the results an
 ## Disk static asset containment
 
 For disk-backed builds, static asset access is rooted at the resolved `clientDir`
-from `server/pbssr-manifest.json`. The client directory must be a strict
+from `server/ssr/pbssr-manifest.json`. The client directory must be a strict
 descendant of the resolved build directory. When the renderer reads its bundle
 from disk, the bundle path cannot resolve inside the client root. Symlinks in
 that directory are subject to the client root boundary. Construction rejects

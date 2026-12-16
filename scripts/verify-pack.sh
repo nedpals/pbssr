@@ -36,7 +36,10 @@ for required in \
   "package/dist/react-server.js" \
   "package/dist/react-server.d.ts" \
   "package/dist/vite.js" \
-  "package/dist/vite.d.ts"
+  "package/dist/vite.d.ts" \
+  "package/dist/vite-config.js" \
+  "package/dist/vite-build.js" \
+  "package/dist/vite-dev.js"
 do
   if ! grep -Fxq "$required" "$tar_list"; then
     echo "ERROR: missing required file in tarball: $required" >&2
@@ -131,10 +134,15 @@ echo "==> Building consumer Vite app with pbssr()"
   ./node_modules/.bin/vite build
 )
 
+echo "==> Verifying canonical per-target layout"
+test -f "$consumer/dist/server/ssr/entry-server.cjs"
+test -f "$consumer/dist/server/ssr/pbssr-manifest.json"
+test ! -e "$consumer/dist/server/pbssr-manifest.json"
+
 echo "==> Executing built output in Goja via pbssr-check"
 (
   cd "$pbssr_root"
-  go run ./cmd/pbssr-check -dir "$consumer/dist"
+  go run ./cmd/pbssr-check -dir "$consumer/dist" -target ssr
 )
 
 echo "==> Compiling and testing pinned email delivery examples offline"

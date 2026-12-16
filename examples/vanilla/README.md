@@ -6,7 +6,7 @@ From this directory:
 go run . -dev
 ```
 
-Open <http://localhost:8080>. Edit `web/server/entry-server.js`, `web/client/index.html`, or
+Open <http://localhost:8080>. Edit `web/server/ssr/entry-server.js`, `web/client/index.html`, or
 `web/client/assets/style.css`, then refresh. Requests execute the current JavaScript in
 Goja; no Node process, frontend dependencies, or build step is needed. Go changes
 require restarting the command. A malformed JavaScript edit produces a logged SSR
@@ -29,7 +29,7 @@ files; the server entry and HTML template remain private. Use `-http` to change 
 listen address and `-origin` to set the canonical public origin.
 
 `main.go` demonstrates bounded rendering, startup warmup, selected request headers,
-a subrequest allowlist, HTTP timeouts, and shutdown. `web/server/entry-server.js` implements
+a subrequest allowlist, HTTP timeouts, and shutdown. `web/server/ssr/entry-server.js` implements
 the framework-neutral `fetch(Request, context) -> Response` contract.
 
 For dependencies or component frameworks, bundle your server entry with the Vite

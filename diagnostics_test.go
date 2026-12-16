@@ -293,7 +293,7 @@ func TestSourceMappedExceptionsStayOutOfProductionResponsesAndMapsReturn404(t *t
 		"server/entry-server.cjs":     {Data: []byte(bundleSrc)},
 		"server/entry-server.cjs.map": {Data: []byte(mapJSON)},
 		"server/entry-email.cjs.map":  {Data: []byte(mapJSON)},
-		BuildManifestPath: {Data: []byte(`{
+		SSRManifestPath: {Data: []byte(`{
 			"version": 2,
 			"kind": "ssr",
 			"clientDir": "client",
@@ -336,7 +336,7 @@ func TestSourceMappedExceptionsStayOutOfProductionResponsesAndMapsReturn404(t *t
 		}
 
 		// Private server maps must remain HTTP 404.
-		for _, privateMap := range []string{"/server/entry-server.cjs.map", "/server/entry-email.cjs.map", "/server/pbssr-manifest.json"} {
+		for _, privateMap := range []string{"/server/entry-server.cjs.map", "/server/entry-email.cjs.map", "/server/ssr/entry-server.cjs.map", "/server/ssr/pbssr-manifest.json", "/server/email/pbssr-manifest.json", "/server/ssr/.pbssr-generations/gen-1/entry-server.cjs.map"} {
 			mw := httptest.NewRecorder()
 			site.ServeHTTP(mw, httptest.NewRequest(http.MethodGet, privateMap, nil))
 			if mw.Code != http.StatusNotFound {

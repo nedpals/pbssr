@@ -23,6 +23,7 @@ import (
 
 type checkOptions struct {
 	dir         string
+	target      string
 	bundle      string
 	template    string
 	fixture     string
@@ -125,21 +126,84 @@ type resolvedCheckTarget struct {
 	manifest   *pbssr.BuildManifest
 }
 
+func parseTargetKind(raw string) (pbssr.ManifestKind, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case string(pbssr.ManifestKindSSR):
+		return pbssr.ManifestKindSSR, nil
+	case string(pbssr.ManifestKindEmail):
+		return pbssr.ManifestKindEmail, nil
+	case string(pbssr.ManifestKindLibrary):
+		return pbssr.ManifestKindLibrary, nil
+	default:
+		return "", fmt.Errorf("manifest: invalid target %q (expected %q, %q, or %q)", raw, pbssr.ManifestKindSSR, pbssr.ManifestKindEmail, pbssr.ManifestKindLibrary)
+	}
+}
+
+func detectTargetKind(dir string) (pbssr.ManifestKind, error) {
+	files := os.DirFS(dir)
+	for _, kind := range []pbssr.ManifestKind{pbssr.ManifestKindSSR, pbssr.ManifestKindEmail, pbssr.ManifestKindLibrary} {
+		manifestPath, err := pbssr.ManifestPath(kind)
+		if err != nil {
+			return "", err
+		}
+		if _, err := fs.Stat(files, manifestPath); err == nil {
+			return kind, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("manifest: %w", err)
+		}
+	}
+	return "", fmt.Errorf("manifest: no target manifest found (checked %q, %q, and %q)", pbssr.SSRManifestPath, pbssr.EmailManifestPath, pbssr.LibraryManifestPath)
+}
+
+func inferBundleManifestRoot(bundlePath string) (root string, kind pbssr.ManifestKind, ok bool) {
+	dir := filepath.Dir(bundlePath)
+	base := filepath.Base(dir)
+	switch base {
+	case string(pbssr.ManifestKindSSR):
+		kind = pbssr.ManifestKindSSR
+	case string(pbssr.ManifestKindEmail):
+		kind = pbssr.ManifestKindEmail
+	case string(pbssr.ManifestKindLibrary):
+		kind = pbssr.ManifestKindLibrary
+	default:
+		return "", "", false
+	}
+	serverDir := filepath.Dir(dir)
+	if filepath.Base(serverDir) != "server" {
+		return "", "", false
+	}
+	root = filepath.Dir(serverDir)
+	if info, err := os.Stat(filepath.Join(dir, "pbssr-manifest.json")); err != nil || !info.Mode().IsRegular() {
+		return "", "", false
+	}
+	return root, kind, true
+}
+
 func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 	res := resolvedCheckTarget{
 		ctxData: map[string]any{},
 	}
 	var templatePath string
 	templateRequired := opts.template != ""
+	requestedKind, err := parseTargetKind(opts.target)
+	if err != nil {
+		return resolvedCheckTarget{}, err
+	}
 
 	if opts.dir != "" {
-		manifest, mErr := pbssr.LoadBuildManifest(os.DirFS(opts.dir))
+		kind := requestedKind
+		if kind == "" {
+			detected, detectErr := detectTargetKind(opts.dir)
+			if detectErr != nil {
+				return resolvedCheckTarget{}, detectErr
+			}
+			kind = detected
+		}
+		manifest, mErr := pbssr.LoadTargetManifest(os.DirFS(opts.dir), kind)
 		if mErr != nil {
 			return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
-		}
-		kind := manifest.EffectiveKind()
-		if kind != pbssr.ManifestKindSSR && kind != pbssr.ManifestKindLibrary {
-			return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q and %q bundles)", pbssr.BuildManifestPath, kind, pbssr.ManifestKindSSR, pbssr.ManifestKindLibrary)
 		}
 		if manifest.ClientDir != "" {
 			clientPath := filepath.Join(opts.dir, filepath.FromSlash(manifest.ClientDir))
@@ -154,29 +218,36 @@ func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 		res.manifest = manifest
 		res.bundlePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.EffectiveEntry()))
 		res.globalName = manifest.EffectiveGlobal()
-		if kind == pbssr.ManifestKindSSR {
+		if manifest.EffectiveKind() == pbssr.ManifestKindSSR {
 			templatePath = filepath.Join(opts.dir, filepath.FromSlash(manifest.EffectiveTemplate()))
 			templateRequired = true
 		}
 	} else {
 		res.bundlePath = opts.bundle
 		if res.bundlePath == "" {
-			res.bundlePath = filepath.Join("dist", "server", "entry-server.cjs")
+			res.bundlePath = filepath.Join("dist", "server", "ssr", "entry-server.cjs")
 		}
-		bundleDir := filepath.Dir(res.bundlePath)
-		parentDir := filepath.Dir(bundleDir)
-		if manifest, mErr := pbssr.LoadBuildManifest(os.DirFS(parentDir)); mErr == nil {
-			kind := manifest.EffectiveKind()
-			if kind != pbssr.ManifestKindSSR && kind != pbssr.ManifestKindLibrary {
-				return resolvedCheckTarget{}, fmt.Errorf("manifest: build manifest %q has kind %q (pbssr-check validates %q and %q bundles)", pbssr.BuildManifestPath, kind, pbssr.ManifestKindSSR, pbssr.ManifestKindLibrary)
+		if root, inferredKind, ok := inferBundleManifestRoot(res.bundlePath); ok && (requestedKind == "" || requestedKind == inferredKind) {
+			if manifest, mErr := pbssr.LoadTargetManifest(os.DirFS(root), inferredKind); mErr == nil {
+				res.manifest = manifest
+				res.globalName = manifest.EffectiveGlobal()
+				if manifest.EffectiveKind() == pbssr.ManifestKindSSR {
+					templatePath = filepath.Join(root, filepath.FromSlash(manifest.EffectiveTemplate()))
+				}
+			} else if !errors.Is(mErr, fs.ErrNotExist) {
+				return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
 			}
-			res.manifest = manifest
-			res.globalName = manifest.EffectiveGlobal()
-			if kind == pbssr.ManifestKindSSR {
-				templatePath = filepath.Join(parentDir, filepath.FromSlash(manifest.EffectiveTemplate()))
+		} else if requestedKind != "" {
+			root := filepath.Dir(filepath.Dir(filepath.Dir(res.bundlePath)))
+			if manifest, mErr := pbssr.LoadTargetManifest(os.DirFS(root), requestedKind); mErr == nil {
+				res.manifest = manifest
+				res.globalName = manifest.EffectiveGlobal()
+				if manifest.EffectiveKind() == pbssr.ManifestKindSSR {
+					templatePath = filepath.Join(root, filepath.FromSlash(manifest.EffectiveTemplate()))
+				}
+			} else if !errors.Is(mErr, fs.ErrNotExist) {
+				return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
 			}
-		} else if !errors.Is(mErr, fs.ErrNotExist) {
-			return resolvedCheckTarget{}, fmt.Errorf("manifest: %w", mErr)
 		}
 	}
 
@@ -198,6 +269,18 @@ func resolveBundleAndContext(opts checkOptions) (resolvedCheckTarget, error) {
 		}
 	}
 	return res, nil
+}
+
+func offlineCapabilities(report pbssr.CapabilityReport) pbssr.CapabilityReport {
+	caps := make([]pbssr.Capability, len(report.Capabilities))
+	for i, c := range report.Capabilities {
+		if c.ID == "web.fetch" || strings.HasPrefix(c.ID, "web.fetch.") {
+			c.Status = pbssr.CapabilityUnsupported
+			c.Notes = "Web Fetch API is not installed in offline email/library runtimes"
+		}
+		caps[i] = c
+	}
+	return pbssr.CapabilityReport{Capabilities: caps}
 }
 
 func formatJSStackFrames(stack string) string {
@@ -259,13 +342,20 @@ func check(ctx context.Context, opts checkOptions) error {
 		return err
 	}
 
-	isLibrary := target.manifest != nil && target.manifest.EffectiveKind() == pbssr.ManifestKindLibrary
-	if isLibrary && (len(opts.requestURLs) > 0 || opts.requestURL != "") {
-		return fmt.Errorf("manifest: build manifest %q has kind %q (HTTP URL rendering is only supported for %q bundles; omit -url or pass -compile-only)", pbssr.BuildManifestPath, pbssr.ManifestKindLibrary, pbssr.ManifestKindSSR)
+	var targetKind pbssr.ManifestKind
+	if target.manifest != nil {
+		targetKind = target.manifest.EffectiveKind()
+	}
+	isLibrary := targetKind == pbssr.ManifestKindLibrary
+	isEmail := targetKind == pbssr.ManifestKindEmail
+	isRenderableSSR := !isLibrary && !isEmail
+	if !isRenderableSSR && (len(opts.requestURLs) > 0 || opts.requestURL != "") {
+		manifestPath, _ := pbssr.ManifestPath(targetKind)
+		return fmt.Errorf("manifest: build manifest %q has kind %q (HTTP URL rendering is only supported for %q bundles; omit -url or pass -compile-only)", manifestPath, targetKind, pbssr.ManifestKindSSR)
 	}
 
 	var urls []*url.URL
-	if !isLibrary {
+	if isRenderableSSR {
 		urls, err = resolveRequestURLs(opts)
 		if err != nil {
 			return err
@@ -315,7 +405,11 @@ func check(ctx context.Context, opts checkOptions) error {
 	defer renderer.Close()
 
 	if target.manifest != nil && len(target.manifest.Requires) > 0 {
-		capResult := renderer.Capabilities().CheckRequires(target.manifest.Requires)
+		caps := renderer.Capabilities()
+		if isEmail || isLibrary {
+			caps = offlineCapabilities(caps)
+		}
+		capResult := caps.CheckRequires(target.manifest.Requires)
 		if opts.errOutput != nil {
 			for _, partial := range capResult.Partial {
 				fmt.Fprintf(opts.errOutput, "[capability.partial] %s: %s\n", partial.ID, partial.Notes)
@@ -326,7 +420,7 @@ func check(ctx context.Context, opts checkOptions) error {
 		}
 	}
 
-	if isLibrary {
+	if isLibrary || isEmail {
 		libRT := runtime.New(rcfg.Runtime)
 		defer libRT.Close()
 
@@ -335,7 +429,11 @@ func check(ctx context.Context, opts checkOptions) error {
 			return formatStageError("bundle", err)
 		}
 		validationElapsed := time.Since(validationStart)
-		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized library bundle (%.1fms)\n", float64(validationElapsed.Microseconds())/1000.0)
+		label := "library"
+		if isEmail {
+			label = "email"
+		}
+		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized %s bundle (%.1fms)\n", label, float64(validationElapsed.Microseconds())/1000.0)
 		return nil
 	}
 
@@ -369,8 +467,9 @@ func check(ctx context.Context, opts checkOptions) error {
 }
 
 func main() {
-	dir := flag.String("dir", "", "build directory containing server/pbssr-manifest.json")
-	bundle := flag.String("bundle", "", "trusted bundle to execute (defaults to manifest entry or dist/server/entry-server.cjs)")
+	dir := flag.String("dir", "", "build directory containing server/<target>/pbssr-manifest.json")
+	target := flag.String("target", "", "target manifest to inspect: ssr, email, or library (defaults to auto-detect; prefers ssr)")
+	bundle := flag.String("bundle", "", "trusted bundle to execute (defaults to manifest entry or dist/server/ssr/entry-server.cjs)")
 	template := flag.String("template", "", "HTML template file to pass as context.template")
 	fixture := flag.String("fixture", "", "JSON file mapping URL paths to fixture responses for in-process fetch()")
 	var requestURLs urlListFlag
@@ -387,6 +486,7 @@ func main() {
 	defer cancel()
 	err := check(ctx, checkOptions{
 		dir:         *dir,
+		target:      *target,
 		bundle:      *bundle,
 		template:    *template,
 		fixture:     *fixture,

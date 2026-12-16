@@ -43,7 +43,7 @@ globalThis.__PB_EMAIL__ = {
 func writeTestMailerDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	p := filepath.Join(dir, "server", "entry-email.cjs")
+	p := filepath.Join(dir, "server", "email", "entry-email.cjs")
 	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 		t.Fatal(err)
 	}

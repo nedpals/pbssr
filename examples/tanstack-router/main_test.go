@@ -10,7 +10,7 @@ import (
 )
 
 func TestTanStackRouter(t *testing.T) {
-	const bundle = "web/dist/server/entry-server.cjs"
+	const bundle = "web/dist/server/ssr/entry-server.cjs"
 	if _, err := os.Stat(bundle); err != nil {
 		if os.IsNotExist(err) && os.Getenv("PBSSR_REQUIRE_FIXTURES") != "1" {
 			t.Skip("run make build before the integration test")
@@ -41,7 +41,9 @@ func TestTanStackRouter(t *testing.T) {
 		{"/notes/missing?headOnly=1", 404, []string{`<div id="root"></div>`}, []string{"$_TSR"}},
 		{"/index.html", 200, []string{`<div id="root"></div>`, "noindex, nofollow"}, []string{"$_TSR", "Walk to the river"}},
 		{"/server/entry-server.cjs", 404, nil, []string{"$_TSR"}},
+		{"/server/ssr/entry-server.cjs", 404, nil, []string{"$_TSR"}},
 		{"/server/pbssr-manifest.json", 404, nil, nil},
+		{"/server/ssr/pbssr-manifest.json", 404, nil, nil},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			response, err := client.Get(server.URL + tc.path)

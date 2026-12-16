@@ -293,7 +293,7 @@ func mountPages(mux *http.ServeMux, distFS fs.FS, api http.Handler, template str
 	}
 	renderer := pbssr.New(pbssr.Config{
 		Runtime: runtime.Config{
-			Bundle: runtime.BundleFS(distFS, "server/entry-server.cjs"),
+			Bundle: runtime.BundleFS(distFS, "server/ssr/entry-server.cjs"),
 		},
 		Fetch: fetch.Config{Handler: api, AllowFetch: allow},
 	})
@@ -314,19 +314,21 @@ Keep the server bundle and its source maps outside the public static directory. 
 
 ## Runtime-only JavaScript
 
-Use `pbssr/runtime` when Go needs to call JavaScript functions without HTML, a template, or an HTTP server. Build a JavaScript or TypeScript library with `pbssrLibrary()` from `pbssr/vite` or provide a prebuilt ES2020 IIFE bundle. The bundle exposes functions on a global object chosen by `globalName`.
+Use `pbssr/runtime` when Go needs to call JavaScript functions without HTML, a template, or an HTTP server. Build a JavaScript or TypeScript library with the `library` target of `pbssr()` from `pbssr/vite` or provide a prebuilt ES2020 IIFE bundle. The bundle exposes functions on a global object chosen by `globalName`.
 
 ```ts
 // vite.config.ts
 import { defineConfig } from 'vite';
-import { pbssrLibrary } from 'pbssr/vite';
+import { pbssr } from 'pbssr/vite';
 
 export default defineConfig({
   plugins: [
-    pbssrLibrary({
-      entry: 'src/index.ts',
-      global: '__MY_LIB__',
-      requires: ['web.url', 'web.encoding'],
+    pbssr({
+      library: {
+        entry: 'src/entry-library.ts',           // or default probe src/entry-library.*
+        globalName: '__MY_LIB__',
+        requires: ['web.url', 'web.encoding'],
+      },
     }),
   ],
 });
@@ -345,7 +347,7 @@ export async function greet(name: string): Promise<string> {
 }
 ```
 
-`pnpm run build` writes `dist/server/entry-library.cjs`, a private source map, and a `kind: "library"` manifest. It does not create `index.html` or client assets. Validate the bundle in Goja with `pbssr-check -dir ./dist`; see [testing](testing.md#frontend-developers) for the CLI invocation and flags.
+`pnpm run build` writes `dist/server/library/entry-library.cjs`, a private source map, and a `kind: "library"` manifest at `dist/server/library/pbssr-manifest.json`. It does not create `index.html` or client assets. Validate the bundle in Goja with `pbssr-check -dir ./dist -target library`; see [testing](testing.md#frontend-developers) for the CLI invocation and flags.
 
 Call exported functions from Go with the matching `GlobalName`. Direct runtime calls use a fresh VM by default.
 
@@ -368,7 +370,7 @@ type Summary struct {
 func main() {
 	ctx := context.Background()
 	rt := runtime.New(runtime.Config{
-		Bundle:     runtime.BundleFile("dist/server/entry-library.cjs"),
+		Bundle:     runtime.BundleFile("dist/server/library/entry-library.cjs"),
 		GlobalName: "__MY_LIB__",
 	})
 	defer rt.Close()
@@ -395,15 +397,16 @@ func main() {
 
 `pbssr/email` renders React Email or JavaScript templates in fresh Goja VMs and returns an `email.Message` with `Subject`, `HTML`, and `Text`. The application owns delivery.
 
-Configure a standalone email build with `pbssrEmail()` from `pbssr/vite`:
+Configure an email target with `pbssr()` from `pbssr/vite` (co-host it with `ssr: true` or run it standalone without requiring `index.html`):
 
 ```ts
 // vite.config.ts
 import { defineConfig } from 'vite';
-import { pbssrEmail } from 'pbssr/vite';
+import { pbssr } from 'pbssr/vite';
 
 export default defineConfig({
-  plugins: [pbssrEmail()],
+  plugins: [pbssr({ ssr: true, email: true })],
+  // Standalone email build: plugins: [pbssr({ email: true })],
 });
 ```
 
@@ -428,9 +431,9 @@ export default defineEmails({
 });
 ```
 
-`pnpm run build` writes `dist/server/entry-email.cjs` and an `email` manifest; no `index.html` is required in standalone mode. During `vite dev`, `pbssrEmail()` also serves a template gallery at `/__emails` unless `preview: false` is set. The preview runs in Node during development.
+`pnpm run build` writes `dist/server/email/entry-email.cjs` and an `email` manifest at `dist/server/email/pbssr-manifest.json`; no `index.html` is required when only email/library targets are enabled. During `vite dev`, an enabled email target also serves a template gallery at `/__emails` (or `email.preview` base; `preview: false` disables it). The preview runs in Node during development.
 
-Render templates from Go through an `email.Renderer`. `email.New` uses `server/entry-email.cjs` under `Dir` by default.
+Render templates from Go through an `email.Renderer`. `email.New` reads `server/email/pbssr-manifest.json` under `FS`/`Dir` (using its entry, global, generation path, and validated `requires`) and falls back to `server/email/entry-email.cjs` when no manifest exists; explicit `Runtime.Bundle`, `BundleBytes`, and `BundlePath` overrides still win.
 
 ```go
 package main

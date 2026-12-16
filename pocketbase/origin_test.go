@@ -55,7 +55,7 @@ func TestPocketBaseTrustedProxyPreservesRouteAuth(t *testing.T) {
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
 			"index.html": {Data: []byte("<html>shell</html>")},
-			"server/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
+			"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = {
 				async fetch(req) {
 					const api = await fetch("/api/private-origin");
 					const remoteDenied = await fetch("https://spoof.example/api/private-origin")

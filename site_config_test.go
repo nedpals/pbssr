@@ -85,7 +85,7 @@ func TestSiteExplicitDiskBundlePrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/app.js","global":"__PB_SSR__","template":"client/index.html"}`
-	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(BuildManifestPath)), []byte(manifest), 0o600); err != nil {
+	if err := writeTestBuildManifest(t, dir, []byte(manifest)); err != nil {
 		t.Fatal(err)
 	}
 	site, err := NewSite(SiteConfig{PublicDir: dir, Renderer: Config{

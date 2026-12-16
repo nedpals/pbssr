@@ -10,10 +10,10 @@ import (
 )
 
 func FuzzLoadBuildManifestRawJSON(f *testing.F) {
-	f.Add([]byte(`{"version":2,"kind":"ssr","entry":"server/entry.cjs","template":"client/index.html","clientDir":"client","global":"__PB_SSR__"}`))
-	f.Add([]byte(`{"version":2,"kind":"library","entry":"server/lib.cjs","global":"__PB_EMAIL__","requires":["web.url","web.fetch"]}`))
-	f.Add([]byte(`{"version":2,"kind":"email","entry":"server/email.cjs","global":"__PB_EMAIL__"}`))
-	f.Add([]byte(`{"version":3,"entry":"server/entry.cjs","template":"client/index.html","global":"__PB_SSR__"}`))
+	f.Add([]byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry.cjs","template":"client/index.html","clientDir":"client","global":"__PB_SSR__"}`))
+	f.Add([]byte(`{"version":2,"kind":"library","entry":"server/library/entry-library.cjs","global":"__PB_EMAIL__","requires":["web.url","web.fetch"]}`))
+	f.Add([]byte(`{"version":2,"kind":"email","entry":"server/email/entry-email.cjs","global":"__PB_EMAIL__"}`))
+	f.Add([]byte(`{"version":3,"entry":"server/ssr/entry.cjs","template":"client/index.html","global":"__PB_SSR__"}`))
 	f.Add([]byte(`{"version":2,"kind":"ssr","entry":"server/./entry.cjs","template":"client/index.html","global":"__PB_SSR__"}`))
 	f.Add([]byte(`{`))
 	f.Add([]byte(`null`))
@@ -23,7 +23,7 @@ func FuzzLoadBuildManifestRawJSON(f *testing.F) {
 		if len(data) > 4096 {
 			t.Skip()
 		}
-		got, err := LoadBuildManifest(fstest.MapFS{BuildManifestPath: {Data: data}})
+		got, err := LoadBuildManifest(fstest.MapFS{SSRManifestPath: {Data: data}})
 		if err != nil {
 			if got != nil {
 				t.Fatalf("returned non-nil manifest alongside error %v: %+v", err, got)
