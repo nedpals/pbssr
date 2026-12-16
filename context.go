@@ -1,10 +1,10 @@
 package pbssr
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -33,10 +33,10 @@ var ErrRequestBodyTooLarge = fetch.ErrRequestBodyTooLarge
 var ErrResponseBodyTooLarge = fetch.ErrResponseBodyTooLarge
 
 // ErrRequestHeadersTooLarge indicates that parsed or host-selected SSR request headers exceeded MaxRequestHeaderBytes.
-var ErrRequestHeadersTooLarge = errors.New("pbssr: request headers too large")
+var ErrRequestHeadersTooLarge = httpcontract.ErrRequestHeadersTooLarge
 
 // ErrResponseHeadersTooLarge indicates that frontend SSR response headers exceeded MaxResponseHeaderBytes.
-var ErrResponseHeadersTooLarge = errors.New("pbssr: response headers too large")
+var ErrResponseHeadersTooLarge = httpcontract.ErrResponseHeadersTooLarge
 
 // ErrFetchLimitExceeded is returned when an SSR render exceeds MaxFetchCount subrequests.
 var ErrFetchLimitExceeded = fetch.ErrFetchLimitExceeded

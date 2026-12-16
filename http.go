@@ -11,19 +11,15 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 // FetchOptions controls what the bundle can see and fetch for one document request.
 type FetchOptions struct {
-	// Visibility defaults to Auto. Public asserts the render is public, including
-	// its URL, body, and any data the bundle loads.
-	Visibility Visibility
-	// Sensitive lets host policy mark a request private, including custom auth
-	// and sensitive URLs. It takes precedence over Public.
-	Sensitive bool
-	// AllowPooledVM opts an audited, stateless Public render into VM reuse.
-	AllowPooledVM bool
+	// Policy is the canonical render policy. Its zero value evaluates as
+	// private, fresh on a cache miss, and cache-denied.
+	Policy RenderPolicy
 	// HostResponseHeaders supplies headers already chosen by the host for a
 	// buffered call. PBSSR reads these for privacy policy. Writer-based paths
 	// also consider the headers on their ResponseWriter.
@@ -42,31 +38,13 @@ type FetchOptions struct {
 	SubrequestHeaders http.Header
 	// Handler optionally overrides Config.Handler for this fetch call.
 	Handler http.Handler
-	// FreshVM bypasses the VM pool for this request, running in a new VM that is
-	// discarded on completion instead of being returned to the pool. It also
-	// bypasses the shared response cache so the render runs.
-	FreshVM bool
-	// BypassCache skips ResponseCache lookup, storage, and request coalescing,
-	// even when the cache uses a custom KeyFunc.
-	BypassCache bool
 	// CachePartition names the cache variant for a public render. Public renders
 	// with application Context need a partition for shared cache eligibility.
 	CachePartition string
 }
 
 func isSupportedDocumentMethod(method string) bool {
-	switch method {
-	case http.MethodGet,
-		http.MethodHead,
-		http.MethodPost,
-		http.MethodPut,
-		http.MethodPatch,
-		http.MethodDelete,
-		http.MethodOptions:
-		return true
-	default:
-		return false
-	}
+	return httpcontract.IsSupportedDocumentMethod(method)
 }
 
 func reqMethod(req *http.Request) string {

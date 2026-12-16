@@ -170,15 +170,35 @@ execute a built bundle in production. The minimal plain-JS starter skips it enti
 
 ## Pooling, caching, and resource limits
 
-- HTTP renders use fresh VMs by default. `Visibility: Public` can permit a
-  cache hit. Adding `AllowPooledVM: true` permits VM reuse for audited public
-  workloads. A pooled VM retains module closures and mutations to existing
-  objects despite cleanup of new globals, storage, timers, and pending work.
+- HTTP renders use `FetchOptions.Policy` (`RenderPolicy`):
+  `Visibility: Auto|Public|Private`, `Isolation: IsolationFresh|IsolationAllowPooled`,
+  and `Cache: CachePolicyAuto|CachePolicyBypass`. The zero value is private, fresh and
+  cache-denied. `Visibility: Public` with the default `IsolationFresh` and
+  `CachePolicyAuto` is cache eligible (a hit skips VM creation and a miss uses a fresh
+  VM). Adding `Policy.Isolation = IsolationAllowPooled` permits VM reuse for
+  audited public workloads without coupling to caching. A pooled VM retains
+  module closures and mutations to existing objects despite cleanup of new
+  globals, storage, timers, and pending work.
 - Application context needs a separate `ContextIsPublic` assertion and a
   `CachePartition` to enter the shared cache. Credentials, private host
-  classification, and restrictive host headers take precedence over Public
-  and custom cache keys. `FreshVM` bypasses the cache and forces a fresh render.
-  `BypassCache` keeps the otherwise applicable VM choice.
+  classification, mutating methods, restrictive host headers, and invalid
+  policy enums fail closed or take precedence over Public and custom cache
+  keys. `Policy.Cache = CachePolicyBypass` skips lookup/coalescing/storage while
+  preserving the applicable VM isolation choice and never grants pooling.
+- `SiteConfig.FallbackOn5xx` and `HandlerOptions.FallbackOn5xx` are boolean
+  (default false). Status fallback is strictly limited to buffered 5xx SSR
+  responses; intentional 2xx JSON/text/XML responses pass through unchanged.
+  HTTP error mapping, commitment and fallback eligibility are shared across
+  Handler, Site and PocketBase, with redacted public errors and no fallback
+  after commitment, on client cancellation, or for denied/disallowed paths.
+- **Pre-release API changes (#232, #244).** `FetchOptions` now nests
+  `Policy RenderPolicy` and removes `Visibility`, `Sensitive`,
+  `AllowPooledVM`, `FreshVM`, and `BypassCache`. `runtime.RunOptions` and
+  `runtime.CallOptions` remove the redundant `FreshVM` field; the zero value is
+  fresh and `AllowPooledVM` is the single pooling opt-in. `SiteConfig.FallbackOn5xx`
+  is a boolean instead of `*bool`, and status fallback is strictly buffered 5xx
+  (2xx JSON/text/XML no longer falls back). PocketBase maps missing bundles to
+  503 instead of 404, matching Handler and Site.
 - ResponseCache uses application TTLs. Positive numeric freshness directives
   do not set the TTL. Choose a suitable TTL or bypass the cache. Only 200, 301
   and 308 qualify. This drops the previous default of caching 404. Custom keys

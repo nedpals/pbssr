@@ -196,7 +196,7 @@ func TestPublicNewsletterCacheWithHelpers(t *testing.T) {
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 		Renderer: pbssr.Config{Fetch: fetch.Config{AllowFetch: allow}},
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Visibility: pbssr.Public}, nil
+			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
 		},
 	})
 	site := pbssrtest.NewSite(t, cfg)

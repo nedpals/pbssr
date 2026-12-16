@@ -184,7 +184,7 @@ func TestItems1000Page(t *testing.T) {
 	}
 
 	req := items1000Request("full")
-	res, err := r.Fetch(req, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
+	res, err := r.Fetch(req, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
 	if err != nil {
 		t.Fatalf("fetch items page: %v", err)
 	}
@@ -235,12 +235,12 @@ func TestItems1000CachedPath(t *testing.T) {
 	}{
 		{
 			name:   "pooled",
-			opts:   pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true},
+			opts:   pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}},
 			pooled: true,
 		},
 		{
 			name: "fresh",
-			opts: pbssr.FetchOptions{Visibility: pbssr.Public},
+			opts: pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -306,7 +306,11 @@ func newItems1000BenchRenderer(b *testing.B, payloadRaw []byte) *pbssr.Renderer 
 
 func runItems1000Fetch(b *testing.B, r *pbssr.Renderer, stage string, fresh bool) int {
 	b.Helper()
-	opts := pbssr.FetchOptions{Visibility: pbssr.Public, FreshVM: fresh, AllowPooledVM: !fresh}
+	isolation := pbssr.IsolationAllowPooled
+	if fresh {
+		isolation = pbssr.IsolationFresh
+	}
+	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: isolation}}
 	var lastLen int
 	for i := 0; i < b.N; i++ {
 		res, err := r.Fetch(items1000Request(stage), opts)
@@ -369,7 +373,7 @@ func BenchmarkItems1000FullParallel(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
-		opts := pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}
+		opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
 		for pb.Next() {
 			res, err := r.Fetch(items1000Request("full"), opts)
 			if err != nil {
@@ -413,7 +417,7 @@ func BenchmarkItems1000FullCachedHit(b *testing.B) {
 	cache := newItems1000Cache(r)
 	b.Cleanup(func() { _ = cache.Close() })
 
-	opts := pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}
+	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
 	pageLen := warmItems1000Cache(b, cache, opts)
 
 	b.ReportAllocs()
@@ -433,7 +437,7 @@ func BenchmarkItems1000FullCachedHitParallel(b *testing.B) {
 	cache := newItems1000Cache(r)
 	b.Cleanup(func() { _ = cache.Close() })
 
-	opts := pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}
+	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
 	pageLen := warmItems1000Cache(b, cache, opts)
 
 	b.ReportAllocs()
@@ -494,7 +498,7 @@ func BenchmarkItems1000FullCachedMissPooled(b *testing.B) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	pageLen := runItems1000CachedMiss(b, cache, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
+	pageLen := runItems1000CachedMiss(b, cache, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
 	b.StopTimer()
 	b.ReportMetric(float64(len(payloadRaw)), "json-B")
 	b.ReportMetric(float64(pageLen), "page-B")
@@ -511,7 +515,7 @@ func BenchmarkItems1000FullCachedMissFresh(b *testing.B) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	pageLen := runItems1000CachedMiss(b, cache, pbssr.FetchOptions{Visibility: pbssr.Public})
+	pageLen := runItems1000CachedMiss(b, cache, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
 	b.StopTimer()
 	b.ReportMetric(float64(len(payloadRaw)), "json-B")
 	b.ReportMetric(float64(pageLen), "page-B")
@@ -601,7 +605,7 @@ func TestProfileItems1000(t *testing.T) {
 	if err := r.Warmup(ctx, 4); err != nil {
 		t.Fatalf("warmup: %v", err)
 	}
-	cacheOpts := pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}
+	cacheOpts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
 	cache := newItems1000Cache(r)
 	t.Cleanup(func() { _ = cache.Close() })
 	cachedPageBytes := warmItems1000Cache(t, cache, cacheOpts)
@@ -618,7 +622,7 @@ func TestProfileItems1000(t *testing.T) {
 	for _, stage := range items1000Stages {
 		phases := make(map[string][]float64)
 		wallSamples := make([]float64, 0, iterations)
-		opts := pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}
+		opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
 		for i := 0; i < warmupRenders+iterations; i++ {
 			start := time.Now()
 			res, err := r.Fetch(items1000Request(stage), opts)

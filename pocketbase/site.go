@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 	"github.com/nedpals/playground/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
@@ -52,7 +53,7 @@ type SiteConfig struct {
 	// Precedence & policy:
 	//   - The selected renderer Fetch handler (if non-nil) takes precedence over the default NewRouterHandler(app, e).
 	//   - When Handler.Stream is true, streaming bypasses Cache and FallbackOn5xx.
-	//   - Handler.FallbackOn5xx enables status fallback for buffered 5xx and non-HTML 2xx pages.
+	//   - Handler.FallbackOn5xx enables status fallback strictly for buffered 5xx pages.
 	Handler HandlerOptions
 	// FallbackToShell allows the built-in 200 shell fallback on GET and HEAD.
 	// It handles render errors and, with Handler.FallbackOn5xx, eligible buffered responses.
@@ -74,11 +75,12 @@ type SiteConfig struct {
 // Site wraps a core *pbssr.Site with PocketBase-aware helpers.
 // Use Close only when managing a Site outside RegisterSite.
 type Site struct {
-	core     *pbssr.Site
-	origin   string
-	onError  func(*core.RequestEvent, error)
-	fallback func(*core.RequestEvent, error) error
-	observer pbssr.DecisionObserver
+	core         *pbssr.Site
+	origin       string
+	onError      func(*core.RequestEvent, error)
+	fallback     func(*core.RequestEvent, error) error
+	observer     pbssr.DecisionObserver
+	allowMethods []string
 }
 
 // Renderer returns the underlying SSR Renderer.
@@ -109,7 +111,8 @@ func (s *Site) ServeShell(re *core.RequestEvent, status int) error {
 	return s.core.ServeShellForRequest(re.Response, re.Request, status)
 }
 
-// Fetch applies the site's cache policy, including FreshVM and BypassCache overrides.
+// Fetch applies the site's cache policy, including the render policy's
+// isolation and cache settings.
 func (s *Site) Fetch(req *http.Request, opts pbssr.FetchOptions) (*http.Response, error) {
 	return s.core.Fetch(req, opts)
 }
@@ -146,7 +149,9 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 		opts.Origin = resolveAppOrigin(re.App)
 	}
 
-	opts.Sensitive = opts.Sensitive || re.Auth != nil
+	if re != nil && re.Auth != nil {
+		opts.Policy.Visibility = pbssr.Private
+	}
 	res, committed, err := s.core.RenderPageResponse(re.Response, re.Request, opts)
 	if err != nil {
 		if committed {
@@ -170,11 +175,7 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 	defer res.Body.Close()
 	if s.core.ShouldFallback(res) {
 		err := &pbssr.PageStatusError{StatusCode: res.StatusCode, ContentType: res.Header.Get("Content-Type")}
-		triggerReason := "non_html_2xx"
-		if res.StatusCode >= http.StatusInternalServerError {
-			triggerReason = "status_5xx"
-		}
-		if handled, fallbackErr := s.tryPageFallback(re, err, triggerReason, res.StatusCode); handled {
+		if handled, fallbackErr := s.tryPageFallback(re, err, "status_5xx", res.StatusCode); handled {
 			return fallbackErr
 		}
 	}
@@ -197,6 +198,60 @@ func (s *Site) reportPageError(re *core.RequestEvent, err error) {
 	}
 }
 
+func (s *Site) fallbackDenied(re *core.RequestEvent) bool {
+	if re == nil || re.Request == nil || pbssr.IsSubrequest(re.Request) {
+		reason := "invalid_request"
+		if re != nil && re.Request != nil {
+			reason = "subrequest"
+		}
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "denied",
+			Reason:  reason,
+			Method:  reqMethod(reqOf(re)),
+		})
+		return true
+	}
+	if _, ok := s.core.SitePath(re.Request); !ok {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "denied",
+			Reason:  "private_path",
+			Method:  reqMethod(re.Request),
+		})
+		return true
+	}
+	if !s.methodAllowed(re.Request.Method) {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "method_not_allowed",
+			Method:  reqMethod(re.Request),
+		})
+		return true
+	}
+	return false
+}
+
+func reqOf(re *core.RequestEvent) *http.Request {
+	if re == nil {
+		return nil
+	}
+	return re.Request
+}
+
+func (s *Site) methodAllowed(method string) bool {
+	if len(s.allowMethods) == 0 {
+		return method == http.MethodGet || method == http.MethodHead
+	}
+	for _, allowed := range s.allowMethods {
+		if allowed == method {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason string, upstreamStatus int) (bool, error) {
 	s.reportPageError(re, err)
 	if re.Written() {
@@ -208,25 +263,18 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason s
 		})
 		return true, nil
 	}
-	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
-		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
-			Event:      pbssr.EventFallbackDecision,
-			Outcome:    "denied",
-			Reason:     "invalid_proxy_origin",
-			StatusCode: http.StatusBadRequest,
-			Method:     reqMethod(re.Request),
-		})
+	if s.fallbackDenied(re) {
 		return false, nil
 	}
-	if errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
+	disp := httpcontract.Classify(err, re.Request)
+	if disp.Action == httpcontract.ActionIgnoreCanceled {
 		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
-			Event:      pbssr.EventFallbackDecision,
-			Outcome:    "denied",
-			Reason:     "request_headers_too_large",
-			StatusCode: http.StatusRequestHeaderFieldsTooLarge,
-			Method:     reqMethod(re.Request),
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  disp.DenialReason,
+			Method:  reqMethod(re.Request),
 		})
-		return false, nil
+		return true, nil
 	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
@@ -238,6 +286,16 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason s
 			Method:     reqMethod(re.Request),
 		})
 		return true, apiErr
+	}
+	if disp.Action == httpcontract.ActionDeny {
+		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     disp.DenialReason,
+			StatusCode: disp.StatusCode,
+			Method:     reqMethod(re.Request),
+		})
+		return false, nil
 	}
 	if s.fallback != nil {
 		runtime.EmitDecision(s.observer, pbssr.DecisionEvent{
@@ -377,7 +435,7 @@ func RegisterSite(app core.App, config SiteConfig) {
 			Origin:            origin,
 			Stream:            config.Handler.Stream,
 			FallbackToShell:   config.FallbackToShell,
-			FallbackOn5xx:     &config.Handler.FallbackOn5xx,
+			FallbackOn5xx:     config.Handler.FallbackOn5xx,
 			IsPage:            config.IsPage,
 			AllowMethods:      config.AllowMethods,
 			Observer:          observer,
@@ -386,12 +444,17 @@ func RegisterSite(app core.App, config SiteConfig) {
 			return err
 		}
 
+		allowMethods := config.AllowMethods
+		if len(allowMethods) == 0 {
+			allowMethods = []string{http.MethodGet, http.MethodHead}
+		}
 		site := &Site{
-			core:     coreSite,
-			origin:   origin,
-			onError:  config.Handler.OnError,
-			fallback: config.Handler.Fallback,
-			observer: coreSite.Observer(),
+			core:         coreSite,
+			origin:       origin,
+			onError:      config.Handler.OnError,
+			fallback:     config.Handler.Fallback,
+			observer:     coreSite.Observer(),
+			allowMethods: append([]string(nil), allowMethods...),
 		}
 		if cache := site.Cache(); cache != nil && len(config.InvalidateCollections) > 0 {
 			for _, bind := range []func(...string) *hook.TaggedHook[*core.RecordEvent]{
@@ -470,13 +533,13 @@ func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.Request
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
 				if !re.Written() {
-					fetchOpts.Sensitive = true
+					fetchOpts.Policy.Visibility = pbssr.Private
 					input := eventFetchOptions(re, fetchOpts)
 					pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
 				}
 				site.reportPageError(re, err)
 				emitOptionsErrorFallback(site.observer, re, err)
-				if re.Written() {
+				if re.Written() || httpcontract.Classify(err, re.Request).Action == httpcontract.ActionIgnoreCanceled {
 					return nil
 				}
 				return handleRenderError(re, err, nil)

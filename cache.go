@@ -30,11 +30,11 @@ const (
 type CacheStatus string
 
 const (
-	CacheHit       CacheStatus = "HIT"
-	CacheStale     CacheStatus = "STALE"
-	CacheMiss      CacheStatus = "MISS"
-	CacheCoalesced CacheStatus = "COALESCED"
-	CacheBypass    CacheStatus = "BYPASS"
+	CacheHit          CacheStatus = "HIT"
+	CacheStale        CacheStatus = "STALE"
+	CacheMiss         CacheStatus = "MISS"
+	CacheCoalesced    CacheStatus = "COALESCED"
+	CacheBypass CacheStatus = "BYPASS"
 )
 
 // CacheConfig configures a ResponseCache.
@@ -100,14 +100,11 @@ func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision Requ
 }
 
 func bypassReasonForPrivacy(decision RequestPrivacyDecision) string {
-	if decision.Visibility == Private {
-		return "private_request"
-	}
 	switch {
 	case slices.Contains(decision.Reasons, ReasonBypassCache):
 		return "bypass_cache"
-	case slices.Contains(decision.Reasons, ReasonFreshVM):
-		return "fresh_vm"
+	case slices.Contains(decision.Reasons, ReasonInvalidCache):
+		return "invalid_cache"
 	case slices.Contains(decision.Reasons, ReasonUncacheableMethod):
 		return "method"
 	case slices.Contains(decision.Reasons, ReasonRequestCacheControl):
@@ -116,6 +113,8 @@ func bypassReasonForPrivacy(decision RequestPrivacyDecision) string {
 		return "missing_cache_partition"
 	case slices.Contains(decision.Reasons, ReasonHandlerOverride):
 		return "handler_override"
+	case decision.Visibility == Private:
+		return "private_request"
 	default:
 		return "not_eligible"
 	}

@@ -1,11 +1,11 @@
 package pbssr
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -47,7 +47,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			http.NotFound(w, req)
 			return
 		}
-		fail := func(err error, committed bool, triggerReason string, upstreamStatus int) {
+		fail := func(err error, committed bool, triggerReason string, upstreamStatus int, allowFallback bool) {
 			if opts.OnError != nil {
 				opts.OnError(req, err)
 			}
@@ -60,27 +60,32 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				})
 				return
 			}
-			if errors.Is(err, ErrInvalidProxyOrigin) {
+			disp := httpcontract.Classify(err, req)
+			if disp.Action == httpcontract.ActionIgnoreCanceled {
 				runtime.EmitDecision(obs, DecisionEvent{
-					Event:      EventFallbackDecision,
-					Outcome:    "denied",
-					Reason:     "invalid_proxy_origin",
-					StatusCode: http.StatusBadRequest,
-					Method:     reqMethod(req),
+					Event:   EventFallbackDecision,
+					Outcome: "skipped",
+					Reason:  disp.DenialReason,
+					Method:  reqMethod(req),
 				})
-				writeProxyOriginError(w)
 				return
 			}
-			if errors.Is(err, ErrRequestHeadersTooLarge) {
+			methodDisallowed := req != nil && !isSupportedDocumentMethod(req.Method)
+			if !allowFallback || disp.Action == httpcontract.ActionDeny || methodDisallowed {
+				reason := disp.DenialReason
+				if methodDisallowed && reason == "" {
+					reason = "method_not_allowed"
+				} else if reason == "" {
+					reason = triggerReason
+				}
 				runtime.EmitDecision(obs, DecisionEvent{
 					Event:      EventFallbackDecision,
 					Outcome:    "denied",
-					Reason:     "request_headers_too_large",
-					StatusCode: http.StatusRequestHeaderFieldsTooLarge,
+					Reason:     reason,
+					StatusCode: disp.StatusCode,
 					Method:     reqMethod(req),
 				})
-				RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
-				http.Error(w, http.StatusText(http.StatusRequestHeaderFieldsTooLarge), http.StatusRequestHeaderFieldsTooLarge)
+				writeHTTPError(w, disp)
 				return
 			}
 			if opts.Fallback != nil {
@@ -94,31 +99,17 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 				opts.Fallback(w, req, err)
 				return
 			}
-			code := http.StatusInternalServerError
-			switch {
-			case errors.Is(err, ErrBusy):
-				code = http.StatusServiceUnavailable
-				setBusyRetryAfter(w.Header())
-			case errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound):
-				code = http.StatusServiceUnavailable
-			case errors.Is(err, ErrRequestBodyTooLarge):
-				code = http.StatusRequestEntityTooLarge
-			case errors.Is(err, context.DeadlineExceeded):
-				code = http.StatusGatewayTimeout
-			case errors.Is(err, ErrResponseBodyTooLarge), errors.Is(err, ErrResponseHeadersTooLarge):
-				code = http.StatusBadGateway
-			}
 			runtime.EmitDecision(obs, DecisionEvent{
 				Event:      EventFallbackDecision,
 				Outcome:    "skipped",
 				Reason:     "no_fallback",
-				StatusCode: code,
+				StatusCode: disp.StatusCode,
 				Method:     reqMethod(req),
 			})
-			http.Error(w, http.StatusText(code), code)
+			writeHTTPError(w, disp)
 		}
 		if renderer == nil && (opts.Stream || opts.Cache == nil) {
-			fail(errors.New("pbssr: nil renderer"), false, "render_error", 0)
+			fail(errors.New("pbssr: nil renderer"), false, "render_error", 0, true)
 			return
 		}
 		input := FetchOptions{Origin: opts.Origin}
@@ -126,8 +117,8 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			var err error
 			input, err = opts.Options(req)
 			if err != nil {
-				evaluateRequestPrivacy(req, input, w.Header()).ApplyResponseHeaders(w.Header())
-				fail(err, false, "options_error", 0)
+				RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+				fail(err, false, "options_error", 0, false)
 				return
 			}
 			if input.Origin == "" {
@@ -139,7 +130,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 		if opts.Stream {
 			tracked := &responseTracker{ResponseWriter: w}
 			if err := renderer.serveFetch(tracked, req, input, decision); err != nil {
-				fail(err, tracked.Written(), "render_error", 0)
+				fail(err, tracked.Written(), "render_error", 0, true)
 			}
 			return
 		}
@@ -151,16 +142,16 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			res, err = renderer.fetch(req, input, decision)
 		}
 		if err != nil {
-			fail(err, false, "render_error", 0)
+			fail(err, false, "render_error", 0, true)
 			return
 		}
 		defer res.Body.Close()
 		if opts.FallbackOn5xx && res.StatusCode >= http.StatusInternalServerError {
-			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false, "status_5xx", res.StatusCode)
+			fail(fmt.Errorf("pbssr: upstream SSR status %d", res.StatusCode), false, "status_5xx", res.StatusCode, true)
 			return
 		}
 		if err := WritePageResponse(w, req, res); err != nil {
-			fail(err, true, "render_error", 0)
+			fail(err, true, "render_error", 0, true)
 		}
 	})
 }
@@ -173,9 +164,17 @@ func setBusyRetryAfter(h http.Header) {
 	}
 }
 
-func writeProxyOriginError(w http.ResponseWriter) {
-	RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
-	http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+func writeHTTPError(w http.ResponseWriter, disp httpcontract.Disposition) {
+	if disp.Action == httpcontract.ActionIgnoreCanceled || disp.StatusCode == 0 {
+		return
+	}
+	if disp.PrivateHeaders {
+		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+	}
+	if disp.RetryAfter {
+		setBusyRetryAfter(w.Header())
+	}
+	http.Error(w, http.StatusText(disp.StatusCode), disp.StatusCode)
 }
 
 // responseCommitState tracks the implicit open -> committed transition that

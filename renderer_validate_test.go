@@ -154,7 +154,7 @@ func TestRendererRejectsInvalidPublication(t *testing.T) {
 				t.Fatalf("rejection: err=%v starts=%d disposed=%d stats=%+v", err, starts.Load(), disposed.Load(), st)
 			}
 			files["entry"].Data = []byte(good)
-			_, body, err := fetchText(r, "/", FetchOptions{Visibility: Public, AllowPooledVM: true})
+			_, body, err := fetchText(r, "/", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 			if err != nil || body != "one" || r.Stats().VMCreations != 2 {
 				t.Fatalf("standby: %q %v %+v", body, err, r.Stats())
 			}
@@ -318,18 +318,18 @@ func TestSiteRejectsInvalidPublication(t *testing.T) {
 		}
 		defer site.Close()
 
-		res, err := site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Visibility: Public})
+		res, err := site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 		if err != nil || readBodyString(t, res) != "<h1>cached</h1>" {
 			t.Fatalf("initial fetch: %v", err)
 		}
 		before := site.Renderer().Stats()
 		files["server/entry-server.cjs"].Data = []byte(`var __PB_SSR__ = {}`)
-		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Visibility: Public})
+		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 		if err == nil || !strings.Contains(err.Error(), "fetch") || res != nil || site.Renderer().Runtime().Revision() != 1 || site.Cache().Stats().Entries != 1 {
 			t.Fatalf("rejected reload: err=%v rev=%d cache=%+v", err, site.Renderer().Runtime().Revision(), site.Cache().Stats())
 		}
 		files["server/entry-server.cjs"].Data = []byte(good)
-		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Visibility: Public})
+		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 		if err != nil || readBodyString(t, res) != "<h1>cached</h1>" || site.Renderer().Stats().TotalRenders != before.TotalRenders {
 			t.Fatalf("restored hit: err=%v before=%+v after=%+v", err, before, site.Renderer().Stats())
 		}

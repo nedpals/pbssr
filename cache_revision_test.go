@@ -34,7 +34,7 @@ func writeCacheBundle(t *testing.T, path, version string) {
 
 func checkCachePage(t *testing.T, c *ResponseCache, status CacheStatus, body string) {
 	t.Helper()
-	res, got, err := c.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
+	res, got, err := c.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestCacheRevisionLookup(t *testing.T) {
 	defer r.Close()
 	c := NewResponseCache(r, CacheConfig{TTL: time.Hour, KeyFunc: func(*http.Request, FetchOptions) (string, bool) { return "constant", true }})
 	defer c.Close()
-	key, ok := c.Key(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
+	key, ok := c.Key(httptest.NewRequest("GET", "/page", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 	if !ok || r.Runtime().Revision() != 0 {
 		t.Fatal("key should work before publication")
 	}
@@ -279,7 +279,7 @@ func TestCacheRejectsInvalidEntryBeforeHit(t *testing.T) {
 	checkCachePage(t, c, CacheMiss, "cached")
 	before := r.Stats()
 	files["entry"].Data = []byte(`var __PB_SSR__ = {fetch: false}`)
-	res, _, err := c.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{Visibility: Public})
+	res, _, err := c.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 	if err == nil || !strings.Contains(err.Error(), "fetch") || res != nil || r.Runtime().Revision() != 1 || c.Stats().Entries != 1 {
 		t.Fatalf("rejection: %v, renderer=%+v cache=%+v", err, r.Stats(), c.Stats())
 	}

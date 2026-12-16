@@ -110,13 +110,13 @@ func TestIsolationObserverDecisions(t *testing.T) {
 		{
 			name:    "public defaults to fresh VM",
 			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
-			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Visibility: pbssr.Public},
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}},
 			outcome: "fresh_vm", reason: "public_fresh_default",
 		},
 		{
 			name:    "public with explicit pooling",
 			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
-			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Visibility: pbssr.Public, AllowPooledVM: true},
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}},
 			outcome: "reusable_vm", reason: "public_pooled",
 		},
 		{
@@ -126,7 +126,7 @@ func TestIsolationObserverDecisions(t *testing.T) {
 				req.Header.Set("Cookie", "sid=secret")
 				return req
 			},
-			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Visibility: pbssr.Public, AllowPooledVM: true},
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}},
 			outcome: "fresh_vm", reason: "request_credentials",
 		},
 		{
@@ -275,7 +275,7 @@ func TestCacheObserverDecisions(t *testing.T) {
 	})
 	defer cache.Close()
 
-	pub := pbssr.FetchOptions{Origin: "https://app.example", Visibility: pbssr.Public}
+	pub := pbssr.FetchOptions{Origin: "https://app.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}
 
 	// 1. Bypass reasons: private_request, method, cache_control, bypass_cache
 	res, st, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/p", nil), pbssr.FetchOptions{Origin: "https://app.example"})
@@ -308,7 +308,8 @@ func TestCacheObserverDecisions(t *testing.T) {
 	}
 
 	res, st, err = cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/p", nil), pbssr.FetchOptions{
-		Origin: "https://app.example", Visibility: pbssr.Public, BypassCache: true,
+		Origin: "https://app.example",
+		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Cache: pbssr.CachePolicyBypass},
 	})
 	if err != nil || st != pbssr.CacheBypass {
 		t.Fatalf("explicit bypass = %v %v", st, err)
@@ -539,7 +540,7 @@ func TestFallbackObserverDecisions(t *testing.T) {
 				},
 			},
 			FallbackToShell: true,
-			FallbackOn5xx:   &fb5xx,
+			FallbackOn5xx:   fb5xx,
 			Observer:        cap.observe,
 		})
 		if err != nil {
@@ -681,7 +682,7 @@ func TestEndToEndRedactionAllDomains(t *testing.T) {
 		Options: func(r *http.Request) (pbssr.FetchOptions, error) {
 			if strings.Contains(r.URL.Path, "public") {
 				return pbssr.FetchOptions{
-					Visibility:      pbssr.Public,
+					Policy:          pbssr.RenderPolicy{Visibility: pbssr.Public},
 					ContextIsPublic: true,
 					CachePartition:  "v1",
 					Context:         map[string]any{"bootstrap": "SENTINEL_BOOTSTRAP"},
@@ -888,7 +889,7 @@ func TestObserverReentrantAndRace(t *testing.T) {
 		Cache:  respCache,
 		Options: func(req *http.Request) (pbssr.FetchOptions, error) {
 			if strings.HasPrefix(req.URL.Path, "/pub") {
-				return pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}, nil
+				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
 			}
 			return pbssr.FetchOptions{}, nil
 		},

@@ -51,8 +51,8 @@ func RegisterJSVM(vm *goja.Runtime, renderer *pbssr.Renderer, name ...string) er
 			if v := optsObj.Get("subrequestHeaders"); !isNullish(v) {
 				fetchOpts.SubrequestHeaders = extractHeaderMap(vm, v)
 			}
-			if v := optsObj.Get("freshVM"); !isNullish(v) {
-				fetchOpts.FreshVM = v.ToBoolean()
+			if v := optsObj.Get("freshVM"); !isNullish(v) && v.ToBoolean() {
+				fetchOpts.Policy.Visibility = pbssr.Private
 			}
 			if v := optsObj.Get("stream"); !isNullish(v) {
 				stream = v.ToBoolean()

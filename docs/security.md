@@ -59,16 +59,23 @@ permission predicates can access.
 ## When you need more performance
 
 **Pool only if the workload can safely reuse JavaScript state.** A pooled VM
-can retain values in closures and objects. For HTTP, `AllowPooledVM` requires a
-public workload and a review of the bundle and extensions for retained
+can retain values in closures and objects. For HTTP, set
+`FetchOptions.Policy.Isolation = pbssr.IsolationAllowPooled` only for a
+`Public` workload after reviewing the bundle and extensions for retained
 request data. Direct runtime callers can opt in with `AllowPooledVM: true` in
-`CallOptions` or `RunOptions` when they have made the same review.
+`CallOptions` or `RunOptions` when they have made the same review; the zero
+value is a fresh VM.
 
 **Cache only if the output is safe to share.** A public cache hit can serve a
 response without executing JavaScript. If output varies with application context, assert
 that the context is public and supply a partition that captures the relevant
-variants. For HTTP, explicit `FreshVM` forces execution and bypasses the response cache.
-`BypassCache` skips the response cache while preserving the VM choice.
+variants. `FetchOptions.Policy.Visibility = pbssr.Public` with the default
+`IsolationFresh` and `CachePolicyAuto` remains cache eligible: a hit skips VM creation
+and a miss renders in a fresh VM. Set `Policy.Cache = pbssr.CachePolicyBypass` to skip
+the response cache while preserving the applicable VM isolation choice; cache
+bypass never grants pooling. Host privacy signals always override Public and
+force private fresh execution, `Cache-Control: private, no-store`, and cache
+bypass.
 
 PBSSR also rechecks the response before sharing it. Late response headers can
 prevent sharing, so classify private routes before rendering to protect VM

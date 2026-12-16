@@ -292,8 +292,8 @@ func mountPages(mux *http.ServeMux, distFS fs.FS, api http.Handler, template str
 		Origin: "https://example.com",
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
 			return pbssr.FetchOptions{
-				Visibility: pbssr.Private,
-				Context:    map[string]any{"template": template},
+				Policy:  pbssr.RenderPolicy{Visibility: pbssr.Private},
+				Context: map[string]any{"template": template},
 			}, nil
 		},
 	}))
@@ -380,7 +380,7 @@ func main() {
 }
 ```
 
-`runtime.CallWithOptions`, `Invoke`, `InvokeWithOptions`, `CallBytes`, and `CallBytesWithOptions` cover typed JSON results, side-effect calls, and binary results. Pass `runtime.CallOptions{AllowPooledVM: true}` only for a stateless workload you have audited for retained JavaScript state; `FreshVM: true` overrides reuse. `runtime.BundleBytes` and `runtime.BundleFS` load bundles from memory or an `embed.FS`. See [Go runtime API](../DOCS.md#go-runtime-api) and [extension authoring](extensions.md) for custom modules.
+`runtime.CallWithOptions`, `Invoke`, `InvokeWithOptions`, `CallBytes`, and `CallBytesWithOptions` cover typed JSON results, side-effect calls, and binary results. Pass `runtime.CallOptions{AllowPooledVM: true}` only for a stateless workload you have audited for retained JavaScript state; `runtime.BundleBytes` and `runtime.BundleFS` load bundles from memory or an `embed.FS`. See [Go runtime API](../DOCS.md#go-runtime-api) and [extension authoring](extensions.md) for custom modules.
 
 ## Email rendering
 

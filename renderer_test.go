@@ -610,7 +610,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Warmup(0): stats = %+v", st)
 	}
 
-	status, body, err := fetchText(r, "/hello", FetchOptions{Visibility: Public, AllowPooledVM: true})
+	status, body, err := fetchText(r, "/hello", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 	if err != nil || status != 200 || body != "/hello" {
 		t.Fatalf("Fetch: got %d, %q, %v", status, body, err)
 	}
@@ -630,7 +630,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Close: IdleVMs = %d, want 0", st.IdleVMs)
 	}
 
-	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{Visibility: Public, AllowPooledVM: true}); !errors.Is(err, ErrClosed) {
+	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Fetch after Close: got %v, want ErrClosed", err)
 	}
 	if err := r.Warmup(t.Context(), 1); !errors.Is(err, ErrClosed) {
@@ -657,7 +657,7 @@ globalThis.__PB_SSR__ = {
 
 	var outputs []string
 	for i := 0; i < 5; i++ {
-		_, body, err := fetchText(r, "/", FetchOptions{Visibility: Public, AllowPooledVM: true})
+		_, body, err := fetchText(r, "/", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			t.Fatalf("Fetch %d: %v", i, err)
 		}
@@ -1085,10 +1085,10 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rClean.Close()
 
-	if _, body, err := fetchText(rClean, "/set", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "set:alice" {
+	if _, body, err := fetchText(rClean, "/set", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "set:alice" {
 		t.Fatalf("set fetch = %q, %v", body, err)
 	}
-	if _, body, err := fetchText(rClean, "/check", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "undefined:undefined" {
+	if _, body, err := fetchText(rClean, "/check", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "undefined:undefined" {
 		t.Fatalf("check fetch = %q, %v (expected clean global)", body, err)
 	}
 
@@ -1101,10 +1101,10 @@ globalThis.__PB_SSR__ = {
 	})
 	defer rDirty.Close()
 
-	if _, body, err := fetchText(rDirty, "/set", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "set:alice" {
+	if _, body, err := fetchText(rDirty, "/set", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "set:alice" {
 		t.Fatalf("dirty set fetch = %q, %v", body, err)
 	}
-	if _, body, err := fetchText(rDirty, "/check", FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil || body != "string:alice" {
+	if _, body, err := fetchText(rDirty, "/check", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "string:alice" {
 		t.Fatalf("dirty check fetch = %q, %v (expected preserved global)", body, err)
 	}
 }
@@ -1125,16 +1125,16 @@ globalThis.__PB_SSR__ = {
 	})
 	defer r.Close()
 
-	_, body1, err := fetchText(r, "/", FetchOptions{FreshVM: true})
+	_, body1, err := fetchText(r, "/", FetchOptions{})
 	if err != nil || body1 != "1" {
-		t.Fatalf("first FreshVM fetch = %q, %v", body1, err)
+		t.Fatalf("first fresh fetch = %q, %v", body1, err)
 	}
-	_, body2, err := fetchText(r, "/", FetchOptions{FreshVM: true})
+	_, body2, err := fetchText(r, "/", FetchOptions{})
 	if err != nil || body2 != "1" {
-		t.Fatalf("second FreshVM fetch = %q, %v", body2, err)
+		t.Fatalf("second fresh fetch = %q, %v", body2, err)
 	}
 	if st := r.Stats(); st.IdleVMs != 0 || st.VMCreations != 2 {
-		t.Fatalf("unexpected stats after FreshVM fetches: %+v", st)
+		t.Fatalf("unexpected stats after fresh fetches: %+v", st)
 	}
 }
 
@@ -1162,7 +1162,7 @@ globalThis.__PB_SSR__ = {
 
 	time.Sleep(35 * time.Millisecond)
 
-	_, body, err := fetchText(r, "/", FetchOptions{Visibility: Public, AllowPooledVM: true})
+	_, body, err := fetchText(r, "/", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 	if err != nil || body != "ok" {
 		t.Fatalf("Fetch after idle = %q, %v", body, err)
 	}

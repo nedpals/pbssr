@@ -168,10 +168,10 @@ renderer := pbssr.New(pbssr.Config{
 
 | `event` | Outcomes | Example `reason` values |
 | --- | --- | --- |
-| `isolation_decision` | `fresh_vm`, `reusable_vm`, `denied` | `auto`, `explicit_private`, `request_credentials`, `host_sensitive`, `public_fresh_default`, `public_pooled`, `invalid_proxy_origin`, `request_headers_too_large`, `request_body_too_large`, `unsupported_method` |
-| `cache_decision` | `hit`, `miss`, `stale`, `bypass`, `coalesced`, `store_rejected`, `invalidated` | `fresh`, `not_found`, `expired`, `stale_while_revalidate`, `inflight_shared`, `private_request`, `method`, `cache_control`, `status`, `set_cookie`, `vary`, `response_too_large`, `revision_mismatch`, `revision_changed`, `key`, `prefix`, `purge`, `close` |
+| `isolation_decision` | `fresh_vm`, `reusable_vm`, `denied` | `auto`, `explicit_private`, `invalid_visibility`, `invalid_isolation`, `invalid_cache`, `request_credentials`, `host_privacy_headers`, `uncacheable_method`, `public_fresh_default`, `public_pooled`, `invalid_proxy_origin`, `request_headers_too_large`, `request_body_too_large`, `unsupported_method` |
+| `cache_decision` | `hit`, `miss`, `stale`, `bypass`, `coalesced`, `store_rejected`, `invalidated` | `fresh`, `not_found`, `expired`, `stale_while_revalidate`, `inflight_shared`, `private_request`, `bypass_cache`, `invalid_cache`, `method`, `cache_control`, `missing_cache_partition`, `handler_override`, `status`, `set_cookie`, `vary`, `response_too_large`, `revision_mismatch`, `revision_changed`, `key`, `prefix`, `purge`, `close` |
 | `fetch_decision` | `allowed`, `denied`, `budget_exceeded`, `error` | `policy_allowed`, `policy_denied`, `no_policy`, `no_handler`, `js_credentials_denied`, `outbound_disabled`, `ssrf_blocked`, `max_fetch_count`, `max_concurrent_fetches`, `request_body_too_large`, `response_body_too_large`, `max_total_fetch_bytes`, `redirect_error`, `redirect_limit`, `transport_error` (`target_kind`: `in_process` or `outbound`) |
-| `fallback_decision` | `served`, `skipped`, `denied` | `explicit_shell`, `render_error`, `status_5xx`, `non_html_2xx`, `no_shell`, `no_fallback`, `headers_committed`, `privacy_denied`, `options_error`, `invalid_proxy_origin`, `request_headers_too_large` |
+| `fallback_decision` | `served`, `skipped`, `denied` | `explicit_shell`, `render_error`, `status_5xx`, `no_shell`, `no_fallback`, `headers_committed`, `request_canceled`, `privacy_denied`, `options_error`, `invalid_proxy_origin`, `request_headers_too_large`, `request_body_too_large`, `method_not_allowed`, `private_path`, `subrequest` |
 | `lifecycle` | `vm_created`, `vm_retired`, `revision_published`, `revision_rejected`, `closed` | `validation`, `warmup`, `fresh_vm`, `pool_miss`, `max_renders`, `idle_expired`, `revision_superseded`, `validation_complete`, `initial`, `reloaded`, `bundle_not_found`, `bundle_too_large`, `compile_error`, `missing_global`, `entry_invalid`, `close` |
 
 - **Default redaction.** Emitted events and `NewSlogObserver` records never include `Cookie`, `Cookie2`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, arbitrary headers, raw URLs, paths, query strings, URL userinfo, request/response bodies, `FetchOptions.Context` / bootstrap data, email props/recipients/bodies, raw JS arguments, JS exception text/stacks, bundle source code, or filesystem paths. Non-standard HTTP methods are recorded as `"OTHER"`.
@@ -249,10 +249,10 @@ For a workload audited for retained JavaScript state, opt into reuse with
 `runtime.CallOptions{AllowPooledVM: true}`. Pass call options after `ctx` to
 `runtime.CallWithOptions[T]`, `rt.CallWithOptions`, `rt.InvokeWithOptions` or
 `rt.CallBytesWithOptions`. Migrate existing callers that intentionally reuse
-state or rely on warmed VMs to those explicit options. `FreshVM: true` takes
-precedence over the pooling opt-in. `Warmup` prepares the pool for opted-in
-runs. Set `Timeout` to override the runtime deadline. Fresh VMs separate
-JavaScript state while Go services remain shared.
+state or rely on warmed VMs to those explicit options. The zero value uses a
+fresh single-use VM; there is no separate fresh override. `Warmup` prepares
+the pool for opted-in runs. Set `Timeout` to override the runtime deadline.
+Fresh VMs separate JavaScript state while Go services remain shared.
 
 **Typed results.** A missing JSON result, including `undefined`, is an error even for pointers. Top-level JSON `null` returns nil for a nil-capable type such as `*int`, a slice, a map or an interface. It fails for an `int`, struct or array. Other results follow Go's `encoding/json` rules, including nested nulls and missing fields. A decode failure returns the zero value and an error. Use `Invoke` for functions that return nothing.
 
@@ -423,41 +423,65 @@ err = renderer.ServeFetch(w, req, pbssr.FetchOptions{
 })
 ```
 
-### Request privacy
+### Request privacy and `RenderPolicy`
 
-| Host options and request signals | VM on execution | Shared response cache |
-| --- | --- | --- |
-| `Auto` (zero value), `Private`, or a mandatory privacy signal | Fresh | Bypass and send `Cache-Control: private, no-store` |
-| `Public` | Fresh | Eligible for buffered GET/HEAD, subject to cache policy |
-| `Public` with `AllowPooledVM: true` | Reuse permitted | Same eligibility as Public |
-| `FreshVM: true` | Fresh | Bypass and execute a render |
-| `BypassCache: true` | Use the otherwise applicable VM choice | Bypass |
+`FetchOptions.Policy` is the canonical `pbssr.RenderPolicy`:
 
-The host authorizes access before rendering. Public asserts that the URL,
-body, loader results, and rendered output are public. Set `Sensitive: true`
-when custom authentication identifies a user or when a route handles private
-data such as an invitation URL. PocketBase route adapters also treat a
-resolved `RequestEvent.Auth` as private. Incoming credentials, credentials
-explicitly exposed to JS or selected for subrequests, and restrictive or
-unrecognized host cache directives override Public. Writer-based paths check
-the host's response headers. For buffered calls without a writer, pass them in
-`HostResponseHeaders`. Header checks classify requests. Credential forwarding
-still requires the host's explicit header selection and Fetch permission.
+```go
+opts := pbssr.FetchOptions{
+	Policy: pbssr.RenderPolicy{
+		Visibility: pbssr.Public,              // Auto (zero: private), Public, Private
+		Isolation:  pbssr.IsolationFresh,      // Fresh (zero), AllowPooled
+		Cache:      pbssr.CachePolicyAuto,           // Auto (zero), Bypass
+	},
+}
+```
 
-Application `Context` needs `ContextIsPublic: true` with `Visibility: Public`.
-Use `CachePartition` separately to key shared responses by public context
-variants such as locale. Site classifies and partitions its own template when
-it supplies the entire context. The template never classifies application data.
+| Policy / signal | VM on cache miss | Shared response cache | Notes |
+| --- | --- | --- | --- |
+| Zero value `Policy{}` / `Visibility: Auto` | Fresh | Bypass; send `Cache-Control: private, no-store` | Deny by default; `ReasonAuto` |
+| `Visibility: Private` | Fresh | Bypass; send `Cache-Control: private, no-store` | `ReasonExplicitPrivate` |
+| `Visibility: Public`, `Isolation: IsolationFresh`, `Cache: CachePolicyAuto` | Fresh | Eligible for buffered GET/HEAD | A cache hit skips VM creation; a miss renders fresh and may store |
+| `Visibility: Public`, `Isolation: IsolationAllowPooled`, `Cache: CachePolicyAuto` | May reuse a pooled VM | Same eligibility as Public | Independent audited opt-in |
+| `Isolation: IsolationFresh` | Fresh | Unchanged by isolation | Explicit fresh does not imply cache bypass |
+| `Cache: CachePolicyBypass` | Otherwise applicable isolation | Skip lookup, sharing, storage and revalidation | Never grants pooling by itself |
+| Any host privacy signal | Fresh | Bypass; send `Cache-Control: private, no-store` | Overrides Public |
+| Unknown `Visibility` | Fresh | Bypass; private headers | Treated as Private; `ReasonInvalidVisibility` |
+| Unknown `Isolation` | Fresh | Otherwise eligible | Treated as `IsolationFresh`; `ReasonInvalidIsolation` |
+| Unknown `Cache` | Otherwise applicable isolation | Bypass | Treated as `CachePolicyBypass`; `ReasonInvalidCache` |
+
+The host authorizes access before rendering. `Public` asserts that the URL,
+body, loader results, and rendered output are public. Use
+`Policy.Visibility = pbssr.Private` when custom authentication identifies a
+user or when a route handles private data such as an invitation URL. PocketBase
+route adapters also treat a resolved `RequestEvent.Auth` as private. Incoming
+credentials, credentials explicitly exposed to JS or selected for subrequests,
+unclassified application context, mutating methods, and restrictive or
+unrecognized host cache directives or writer headers always override `Public`,
+forcing private fresh execution, `Cache-Control: private, no-store`, and cache
+bypass. Writer-based paths check the host's response headers. For buffered
+calls without a writer, pass them in `HostResponseHeaders`. Header checks
+classify requests. Credential forwarding still requires the host's explicit
+header selection and Fetch permission.
+
+Application `Context` needs `ContextIsPublic: true` with
+`Policy.Visibility: Public`. Use `CachePartition` separately to key shared
+responses by public context variants such as locale. Site classifies and
+partitions its own template when it supplies the entire context. The template
+never classifies application data.
 
 Call `pbssr.EvaluateRequestPrivacy(req, opts)` to inspect effective visibility,
-VM isolation, cache eligibility, and reason codes without running the bundle.
-For writer-based paths, include the host's headers in `opts.HostResponseHeaders`
-when inspecting the decision. A cache hit skips VM execution.
+VM isolation on a miss (`FreshVM`), cache eligibility, and reason codes without
+running the bundle. `RequestPrivacyDecision.FreshVM` describes execution on a
+cache miss only; it is independent of shared cache eligibility. For writer-based
+paths, include the host's headers in `opts.HostResponseHeaders` when inspecting
+the decision. A cache hit skips VM execution.
 
-Only set `AllowPooledVM` after auditing the bundle, its dependencies and native
-extensions for retained inputs, URLs and API results. A pooled VM can retain
-module state and mutations even after cleanup. A fresh VM gives the render its
-own JavaScript heap. Go memory, resources and services remain shared.
+Only set `Policy.Isolation = pbssr.IsolationAllowPooled` after auditing the
+bundle, its dependencies and native extensions for retained inputs, URLs and
+API results. A pooled VM can retain module state and mutations even after
+cleanup. A fresh VM gives the render its own JavaScript heap. Go memory,
+resources and services remain shared.
 
 ### Error sentinels and stats
 
@@ -471,6 +495,31 @@ Check errors with `errors.Is`:
 - `pbssr.ErrFetchLimitExceeded`: render exceeded `MaxFetchCount`.
 
 Call `renderer.Stats()` to inspect `ActiveRenders`, `IdleVMs`, `TotalRenders`, `VMCreations`, `VMRecycles`, `VMEvictions`, and `BundleReloads`.
+
+### HTTP error, commitment, and fallback contract
+
+`Handler`, `Site`, and `pocketbase.Handler` share one error-to-status mapping and
+fallback eligibility policy. Public error bodies are generic and redacted;
+diagnostic causes remain available to `OnError` and observers. Buffered
+adapters validate the JS `Response` status/headers/body before committing.
+Streaming commits the status and headers before the first chunk and reports
+later failures without a second response.
+
+| Condition | HTTP result (pre-commit) | Fallback |
+| --- | --- | --- |
+| Response already committed / stream started | Preserve status and bytes sent so far; report via `OnError` and observer | Never; no double commit |
+| `ErrInvalidProxyOrigin` | `400 Bad Request` + private headers | Never |
+| `ErrRequestHeadersTooLarge` | `431 Request Header Fields Too Large` + `Cache-Control: private, no-store` | Never |
+| `ErrRequestBodyTooLarge` | `413 Request Entity Too Large` | Never |
+| Client canceled (`errors.Is(err, context.Canceled)` and request context canceled) | Report via `OnError`/observer; write nothing | Never |
+| Unauthorized/private artifact path, disallowed method, `Options` error | Routing status / redacted mapped error; no shell | Never |
+| `ErrBusy` | `503 Service Unavailable` + `Retry-After: 1` unless host set | Allowed if configured |
+| `ErrClosed`, `ErrBundleNotFound`, `fs.ErrNotExist` | `503 Service Unavailable` | Allowed if configured |
+| `context.DeadlineExceeded` | `504 Gateway Timeout` | Allowed if configured |
+| `ErrResponseBodyTooLarge`, `ErrResponseHeadersTooLarge` | `502 Bad Gateway` | Allowed if configured |
+| Other execution or invalid JS response error | `500 Internal Server Error` (redacted) | Allowed if configured |
+| Valid app response (200 JSON/text/XML, 204, 303/redirect, 304, 404, 500, repeated headers, cookies) | Preserve status, headers, cookies, HEAD/bodyless rules | Only buffered 5xx when `FallbackOn5xx: true`; 2xx never status-fallback |
+| Stream fails after headers commit | Abort/report; cancel stream reader; clean up VM/generation | Never |
 
 ## fetch() routing, outbound transport, and security
 
@@ -686,7 +735,7 @@ policy before rendering. The callback can send its own response or call
 ```go
 mux.Handle("GET /login", site.Handle(func(w http.ResponseWriter, r *http.Request, render pbssr.RenderPage) {
 	w.Header().Set("Cache-Control", "no-store")
-	_ = render(pbssr.FetchOptions{BypassCache: true}) // ServePage writes the response or fallback.
+	_ = render(pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Cache: pbssr.CachePolicyBypass}}) // ServePage writes the response or fallback.
 }))
 ```
 
@@ -733,7 +782,7 @@ mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
 }))
 ```
 
-Set `FallbackOn5xx: true` in buffered mode when you want 5xx SSR responses to route through `OnError` and `Fallback` instead of passing through directly.
+Set `FallbackOn5xx: true` in buffered mode when you want buffered 5xx SSR responses to route through `OnError` and `Fallback` instead of passing through directly. `FallbackOn5xx` is a boolean (default false) in `HandlerOptions`, `SiteConfig`, and `pocketbase.HandlerOptions`; it never triggers fallback for 2xx JSON, text, or XML SSR responses.
 
 ## Caching and singleflight
 
@@ -748,13 +797,13 @@ cache := pbssr.NewResponseCache(renderer, pbssr.CacheConfig{
 })
 defer cache.Close()
 
-opts := pbssr.FetchOptions{Visibility: pbssr.Public} // Only for a host-classified public route.
+opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}} // Only for a host-classified public route.
 res, status, err := cache.FetchWithStatus(req, opts) // HIT, STALE, MISS, COALESCED, BYPASS
 ```
 
 Each Site owns a separate cache. Use a separate cache per renderer and site when composing handlers yourself.
 
-1. PBSSR checks request privacy and host response headers before lookup. Only buffered public GET and HEAD requests qualify. Explicit `RequestHeaders`, `SubrequestHeaders`, a per-request handler, `FreshVM` or `BypassCache` skip the cache. Classify public context separately and choose a partition that distinguishes every public data variant.
+1. PBSSR checks request privacy and host response headers before lookup. Only buffered public GET and HEAD requests qualify. Explicit `RequestHeaders`, `SubrequestHeaders`, a per-request handler, or `Policy.Cache: CachePolicyBypass` skip the cache. `Policy.Isolation` controls VM reuse on a miss independently: `IsolationFresh` with `Public` and `CachePolicyAuto` remains cache eligible, while a cache hit does not acquire a VM. Classify public context separately and choose a partition that distinguishes every public data variant.
 2. The key includes method, resolved canonical origin, path and query, partition and all Accept-Encoding values. `KeyFunc` receives the normalized origin in `opts.Origin` and can add a variant or veto caching by returning false or an empty key. Treat callback inputs as read-only. Use `cache.Key(req, opts)` with prepared options for exact invalidation. It uses the renderer's proxy policy. The standalone `DefaultCacheKey` uses the supplied origin or the local default. URL prefix invalidation covers encoding and custom variants.
 3. Only 200, 301 and 308 can be shared. Set `StatusCodes: []int{http.StatusOK}` to restrict this to 200. A nil slice keeps the defaults and an empty slice denies all statuses. PBSSR rejects cookies, restrictive or unknown cache directives, Pragma and unsupported Vary fields. Cookie and Authorization are always absent on eligible requests. Accept-Encoding is keyed.
 4. Responses larger than a quarter of `MaxBytes` skip storage. The optional `CacheableResponse` predicate can veto remaining candidates. Only a stored response reaches coalesced callers. Otherwise each waiter renders independently in a fresh VM and reports BYPASS. The initiating caller can still receive its own response.
@@ -828,7 +877,7 @@ import (
 
 func registerLogin(routes *router.RouterGroup[*core.RequestEvent], site *pbadapter.Site) {
 	routes.GET("/login", site.Handle(func(re *core.RequestEvent, render pbadapter.RenderPage) error {
-		return render(pbssr.FetchOptions{Visibility: pbssr.Private})
+		return render(pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Private}})
 	}))
 }
 ```
@@ -836,18 +885,20 @@ func registerLogin(routes *router.RouterGroup[*core.RequestEvent], site *pbadapt
 `Site.Handle` rejects private paths and recursive SSR subrequests before
 calling your callback. `render(opts)` uses the same `ServePage` path as the
 catch-all. The site supplies `context.template` and forwards the incoming
-`Content-Type` for body-bearing methods. Set `FreshVM: true` to render in a
-single-use VM even when a public response is already cached. Use
-`Handler.Options` to set `Visibility: pbssr.Public` on eligible catch-all pages.
+`Content-Type` for body-bearing methods. `IsolationFresh` (the zero value) renders on a
+single-use VM on a cache miss even when a public response is eligible for caching;
+set `Policy.Cache: pbssr.CachePolicyBypass` to skip the shared cache entirely. Use
+`Handler.Options` to set `Policy.Visibility: pbssr.Public` on eligible catch-all pages.
 
 Use `SiteConfig.Page` for policy shared by the site's catch-all pages. For
 policy that should run on both explicit routes and the catch-all, bind
 PocketBase middleware to the site group inside `Routes`.
 
-In buffered mode, the site falls back on render errors, 5xx responses, and
-2xx responses with an explicit non-HTML content type, except 204. Set
-`Handler.Fallback` to supply your own fallback. By default the site tries the
-SPA shell with status 200 and `Cache-Control: no-store`. With
+In buffered mode, the site falls back on pre-commit render errors and, when
+`Handler.FallbackOn5xx: true` is explicitly enabled, on buffered 5xx responses
+(or render failures). Intentional 2xx JSON, text, or XML responses pass
+through. Set `Handler.Fallback` to supply your own fallback. By default the site
+tries the SPA shell with status 200 and `Cache-Control: no-store`. With
 `Handler.Stream` enabled, the site bypasses the response cache and can fall
 back when rendering fails before headers are sent. Once the stream commits,
 a failure is reported through `Handler.OnError` if configured.
@@ -902,14 +953,7 @@ config. A configured callback takes precedence over the built-in shell. The
 built-in shell uses HTTP 200 and `Cache-Control: no-store` (or the host's more
 restrictive policy). In development it adds `X-PBSSR-Fallback: 1`.
 
-In buffered mode, separately enable `FallbackOn5xx` to consider SSR 5xx and
-body-bearing 2xx responses with a declared non-HTML content type. Set it to
-`new(true)` for net/http Site or `true` in PocketBase Site's `Handler` options.
-The callback receives a `*pbssr.PageStatusError` for those responses. If no
-replacement is configured or the built-in shell is unavailable, Site forwards
-the original response. Redirects, client errors, and bodyless 2xx responses
-keep their statuses. Streaming sends the SSR status directly. After any
-response commits, Site reports subsequent errors without writing a fallback.
+In buffered mode, separately enable `FallbackOn5xx: true` (boolean, default false) in `pbssr.SiteConfig` or `pocketbase.SiteConfig.Handler` to consider ONLY buffered SSR responses with `StatusCode >= 500`. Intentional 2xx JSON, text, or XML SSR responses now pass through unchanged (behavior change from earlier pre-release builds that also fell back on non-HTML 2xx responses). The callback receives a `*pbssr.PageStatusError` for 5xx responses. If no replacement is configured or the built-in shell is unavailable, Site forwards the original response. Redirects, client errors, 2xx responses, and bodyless statuses keep their statuses. Options errors, authorization denials, disallowed methods, private/artifact paths, and client cancellations never invoke fallback. Streaming sends the SSR status directly. After any response commits, adapters report subsequent errors without writing a fallback.
 
 Call `site.ServeShell` directly on deliberate SPA routes and supply the
 desired status. The static `/index.html` route remains available for PWA precaching.
@@ -953,7 +997,7 @@ Middleware that commits before calling a renderer can expose `Written() bool`
 on its writer so PBSSR can detect that prior commitment.
 
 The outgoing `Cache-Control` header controls HTTP caching. To skip PBSSR's
-in-memory response cache for a request, set `BypassCache: true` in its render
+in-memory response cache for a request, set `Policy.Cache: pbssr.CachePolicyBypass` in its render
 options.
 
 ### Low-level PocketBase adapters
@@ -1093,7 +1137,7 @@ export default createRequestHandler(async () => ({
 Applications often mix rendering modes across routes while sharing one build and service worker:
 
 - **Public SSR** can use `ResponseCache` for host-classified public `GET` and `HEAD` routes.
-- **Authenticated SSR** uses private rendering. Set `Sensitive: true` for application sessions PBSSR cannot identify from the request or PocketBase auth.
+- **Authenticated SSR** uses private rendering. Set `Policy.Visibility: pbssr.Private` for application sessions PBSSR cannot identify from the request or PocketBase auth.
 - **Metadata-only (`headOnly`) rendering:** private or interactive routes can pass a flag in `Context` (or handle the route in `entry-server.tsx`) to emit `<title>` and `<meta>` tags with an empty root shell, letting the client mount the full UI.
 - **Client-only SPA shells:** Call `site.ServeShell` to serve the built document with `Cache-Control: no-store` on a deliberate SPA route.
 - **Native HTML form actions:** add `"POST"` to `AllowMethods` so non-JS form submissions reach `entry-server.tsx` and return redirects or validation HTML.

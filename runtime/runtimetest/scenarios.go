@@ -194,7 +194,7 @@ func StatsDelta(before, after runtime.Stats) runtime.Stats {
 type Scenario string
 
 const (
-	// ScenarioFresh runs workload on single-use fresh VMs (FreshVM: true) and
+	// ScenarioFresh runs workload on single-use fresh VMs (zero-value AllowPooledVM) and
 	// verifies every run creates and immediately retires its own VM without
 	// pooling. Use for sensitive or tenant-scoped workloads.
 	ScenarioFresh Scenario = "fresh"
@@ -274,7 +274,7 @@ func runFreshScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFun
 	cfg, obs := WithObserver(baseCfg)
 	rt := New(t, cfg)
 	ctx := Context(t)
-	opts := runtime.CallOptions{FreshVM: true}
+	opts := runtime.CallOptions{}
 
 	if err := workload(ctx, rt, opts); err != nil {
 		t.Fatalf("fresh run 1 failed: %v", err)

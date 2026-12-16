@@ -16,6 +16,7 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr/internal/entry"
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 )
 
 const (
@@ -25,13 +26,13 @@ const (
 )
 
 // ErrBundleNotFound is returned when the configured bundle file does not exist.
-var ErrBundleNotFound = errors.New("pbssr: SSR bundle not found")
+var ErrBundleNotFound = httpcontract.ErrBundleNotFound
 
 // ErrBusy indicates that all configured render slots are in use.
-var ErrBusy = errors.New("pbssr: render capacity exhausted")
+var ErrBusy = httpcontract.ErrBusy
 
 // ErrClosed is returned when Run, Call, Validate, or Warmup is called on a closed Runtime.
-var ErrClosed = errors.New("pbssr: renderer is closed")
+var ErrClosed = httpcontract.ErrClosed
 
 // Module extends a pooled VM with additional Web APIs or host bindings.
 // Modules run after core Web APIs, before OnInitVM, before bundle execution,
@@ -110,8 +111,6 @@ type Stats struct {
 
 // RunOptions configures a single Runtime.Run invocation.
 type RunOptions struct {
-	// FreshVM forces a new VM even if AllowPooledVM is set.
-	FreshVM bool
 	// AllowPooledVM permits reuse for a workload audited for shared JS state.
 	// The zero value uses a fresh VM.
 	AllowPooledVM bool
@@ -120,8 +119,6 @@ type RunOptions struct {
 
 // CallOptions configures a single Call, Invoke, or CallBytes invocation.
 type CallOptions struct {
-	// FreshVM forces a new VM even if AllowPooledVM is set.
-	FreshVM bool
 	// AllowPooledVM permits reuse for a workload audited for shared JS state.
 	// The zero value uses a fresh VM.
 	AllowPooledVM bool
@@ -790,7 +787,7 @@ func (r *Runtime) run(ctx context.Context, opts RunOptions, method string, fn fu
 		return err
 	}
 	load.method = method
-	fresh := opts.FreshVM || !opts.AllowPooledVM
+	fresh := !opts.AllowPooledVM
 	var v *VM
 	if !load.candidate {
 		if err := ctx.Err(); err != nil {

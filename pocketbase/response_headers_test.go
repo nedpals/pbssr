@@ -97,7 +97,7 @@ func TestPocketBaseResponseHeaderOwnership(t *testing.T) {
 						}
 					}
 					setFixtureHostHeaders(re.Response.Header())
-					return site.ServePage(re, pbssr.FetchOptions{Visibility: pbssr.Public})
+					return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
 				},
 			})
 

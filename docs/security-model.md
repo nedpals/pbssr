@@ -16,10 +16,10 @@ Go code has to honor cancellation. PBSSR can't impose a hard heap or CPU limit o
 
 The defaults below describe the current library. See the [verification evidence](#verification-evidence) for the revision tested and the deployment checks still due.
 
-- [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires `AllowPooledVM`. Email Render and Templates use fresh VMs and leave Fetch out by default. Direct runtime calls use fresh VMs by default.
-- Incoming credentials, credentials selected by the host for JS or subrequests, unclassified application context, PocketBase authentication, and restrictive host response headers force private rendering. Private responses use `Cache-Control: private, no-store`. `ContextIsPublic` classifies application context independently of `CachePartition`. Site can classify its own template metadata.
+- [Request privacy](../privacy.go) is resolved before template injection, cache lookup and VM execution. `FetchOptions.Policy` is the canonical `RenderPolicy`. HTTP Auto and Private use fresh VMs. Public is a host assertion and defaults to fresh execution on a miss. Public pooling requires explicit `Isolation: IsolationAllowPooled`. Isolation and shared caching are independent: `Public + IsolationFresh + CachePolicyAuto` can serve a cache hit without a VM and runs a fresh VM on a miss. Email Render and Templates use fresh VMs and leave Fetch out by default. Direct runtime calls use fresh VMs by default.
+- Incoming credentials, credentials selected by the host for JS or subrequests, unclassified application context, mutating methods, PocketBase authentication, and restrictive host response headers force private rendering, fresh execution and cache bypass. Private responses use `Cache-Control: private, no-store`. `ContextIsPublic` classifies application context independently of `CachePartition`. Site can classify its own template metadata.
 - HTTP rendering resolves one [canonical origin](../DOCS.md#canonical-origin-and-trusted-proxies) before cache key selection or VM execution. Host configuration takes precedence. A host may explicitly allow a directly connected proxy to select among approved origins. Requests without either source use the in-memory loopback origin.
-- The optional [ResponseCache](../cache.go) applies request privacy before its key callback. FreshVM and BypassCache skip lookup, sharing, storage and revalidation. Streaming skips the cache. Only stored responses can reach waiting callers. Other waiters render independently.
+- The optional [ResponseCache](../cache.go) applies request privacy before its key callback. `Policy.Cache: CachePolicyBypass` skips lookup, sharing, storage and revalidation without granting VM pooling. `FreshVM` describes execution on a cache miss only and no longer affects cache eligibility. Streaming skips the cache. Only stored responses can reach waiting callers. Other waiters render independently.
 - [Fetch](../fetch/transport.go) requires an explicit method and route grant plus a handler for in-process dispatch. The host selects which headers the handler receives and runs its normal authorization middleware. The internal marker lets adapters stop recursive renders. JS-supplied Cookie and Authorization are rejected by default on in-process calls.
 - Outbound Fetch requires an explicit destination grant and is subject to `DisableOutboundFetch`. PBSSR rechecks each followed redirect and discards selected headers and context values on origin changes. The [built-in transport](../fetch/outbound.go) ignores ambient proxies and transport hooks and connects only to eligible resolved addresses. A custom transport is trusted and owns the connection-level checks.
 - PBSSR checks the [manifest](../manifest.go) version and path syntax. Disk-backed Sites use [rooted static access](#disk-static-asset-containment). The HTTP and PocketBase adapters share response header validation, host header precedence and framing rules. The [document helpers](../js/server.ts) escape IDs and serialize bootstrap JSON separately from raw HTML.
@@ -79,18 +79,34 @@ Treat a request as private if any of these apply, even when the host chose Publi
 
 The most restrictive rule wins. The host still authorizes access before asserting Public. Application context needs a separate `ContextIsPublic` assertion even when a partition is set. Bypassing the cache means skipping lookup, sharing work in progress, storage and revalidation.
 
-| Call or option | VM choice | Shared response cache |
-| --- | --- | --- |
-| HTTP Auto (default with a valid bundle), even for anonymous requests | Fresh | Off |
-| Private or uncertain | Fresh. Send `Cache-Control: private, no-store` | Bypass |
-| Public, with all inputs and outputs known to be public | Fresh on a miss by default | Only if configured and all checks pass |
-| Public, with the host opting into reuse of an audited bundle | May reuse a VM | Same checks as Public |
-| FreshVM set explicitly | Always run in a fresh VM | Bypass |
-| BypassCache set explicitly | Keep the VM choice above | Bypass |
-| Email | Render and Templates use fresh VMs. Direct calls through the exposed runtime have separate reuse semantics; use them only with an audited, public, stateless workload if pooling. Warmup does not accelerate fresh email calls. | None |
-| Direct runtime `Call` or `Run` | Fresh. Audited workloads may set `AllowPooledVM: true` in `CallOptions` or `RunOptions`. `FreshVM: true` overrides reuse. | No HTTP policy or response cache |
+### `RenderPolicy` decision table
 
-A public cache hit can skip rendering entirely. Set FreshVM explicitly to force a new render. Setting the pool size only controls how many VMs the pool can hold.
+`RenderPolicy{}` is the deny-by-default zero value: `Visibility: Auto`
+(evaluates private), `Isolation: IsolationFresh`, `Cache: CachePolicyAuto` (cache
+denied because the render is private). Unknown enum values fail closed:
+unknown `Visibility` becomes `Private` (`invalid_visibility`), unknown
+`Isolation` becomes `IsolationFresh` (`invalid_isolation`), and unknown `Cache`
+becomes `CachePolicyBypass` (`invalid_cache`).
+
+| Policy / host signal | Visibility | VM on a cache miss | Shared response cache |
+| --- | --- | --- | --- |
+| Zero value `RenderPolicy{}` / `Visibility: Auto` | Private | Fresh | Bypass; `Cache-Control: private, no-store` |
+| `Visibility: Private` | Private | Fresh | Bypass; `Cache-Control: private, no-store` |
+| `Visibility: Public`, `Isolation: IsolationFresh`, `Cache: CachePolicyAuto` | Public | Fresh | Eligible for buffered GET/HEAD; a hit skips VM creation and a miss stores eligible output |
+| `Visibility: Public`, `Isolation: IsolationAllowPooled`, `Cache: CachePolicyAuto` | Public | May reuse a pooled VM | Same checks as Public |
+| Any public policy with `Cache: CachePolicyBypass` | Unchanged | Otherwise applicable isolation; never grants pooling by itself | Skip lookup, coalescing, storage and revalidation |
+| Host privacy signal overriding Public (credentials, `re.Auth != nil`, unclassified context, mutating method, host/writer privacy headers, restrictive cache directives) | Private | Fresh | Bypass; `Cache-Control: private, no-store` |
+| Unknown `Visibility` / `Isolation` / `Cache` | Private / unchanged / unchanged | Fresh / Fresh / otherwise | Bypass / unchanged / Bypass |
+
+`RequestPrivacyDecision.FreshVM` describes execution on a cache miss only, not
+cache eligibility. A public cache hit can skip rendering entirely. Use
+`Policy.Cache: CachePolicyBypass` to force actual execution without granting pooling.
+Setting the pool size only controls how many VMs the pool can hold.
+
+| Other call or option | VM choice | Shared response cache |
+| --- | --- | --- |
+| Email | Render and Templates use fresh VMs. Direct calls through the exposed runtime have separate reuse semantics; use them only with an audited, public, stateless workload if pooling. Warmup does not accelerate fresh email calls. | None |
+| Direct runtime `Call` or `Run` | Fresh. Audited workloads may set `AllowPooledVM: true` in `CallOptions` or `RunOptions`; zero value is fresh. | No HTTP policy or response cache |
 
 Callers migrating from implicit reuse can opt in through the runtime options.
 Warmup prepares VMs for opted-in calls. Continue measuring fresh and pooled
@@ -183,11 +199,35 @@ headers commit, both before the first chunk and after it flushes. The
 receives the error after a flush and that PocketBase preserves the partial response.
 
 Site preserves SSR responses by default. A host can configure a callback or
-opt in to the built shell for render failures, and separately opt in to fallback
-for buffered 5xx or non-HTML 2xx responses. Options errors, authorization denials,
-redirects and committed responses cannot trigger Site fallback. See the
-[Goja Site tests](../site_fallback_test.go), [PocketBase Site tests](../pocketbase/site_fallback_test.go)
-and [fallback configuration](../DOCS.md#page-fallback).
+opt in to the built shell for render failures, and separately opt in with
+`FallbackOn5xx: true` (boolean, default false) for buffered 5xx responses only.
+Intentional 2xx JSON, text and XML responses pass through; the earlier
+non-HTML 2xx fallback behavior has been removed. The shared error contract
+below maps errors and commitment consistently through Renderer, Handler, Site and
+PocketBase.
+
+| Condition | Expected contract |
+| --- | --- |
+| Invalid build | Validation/startup failure; no misleading successful SSR |
+| Capacity exhausted (`ErrBusy`) | `503 Service Unavailable` + `Retry-After: 1` unless host set or a configured fallback handles it |
+| `ErrInvalidProxyOrigin` | `400 Bad Request` with private response headers; never fallback |
+| `ErrRequestHeadersTooLarge` | `431 Request Header Fields Too Large` + `Cache-Control: private, no-store`; never fallback |
+| `ErrRequestBodyTooLarge` | `413 Request Entity Too Large`; never fallback |
+| Deadline (`context.DeadlineExceeded`) | `504 Gateway Timeout` unless configured fallback handles it |
+| `ErrClosed`, `ErrBundleNotFound`, `fs.ErrNotExist` | `503 Service Unavailable` unless configured fallback handles it |
+| Oversized SSR response/headers | `502 Bad Gateway` unless configured fallback handles it |
+| JS execution / invalid response | Sanitized redacted pre-commit failure (`500`), never exposing stacks/details |
+| Client canceled (`context.Canceled` and request context canceled) | Report to `OnError`/observer; write nothing; never fallback |
+| Valid app 404/redirect/500/200 JSON/204/304 response | Preserve status, repeated headers, cookies and framing unless host explicitly enabled `FallbackOn5xx` for a buffered 5xx |
+| Options errors, authorization denials, private artifact paths, disallowed methods | Never invoke fallback; preserve host/PocketBase API status or canonical redacted error |
+| Response already committed / stream started | Preserve committed bytes; abort/report and clean up reader/VM/generation; never substitute shell or double-commit |
+| Stream fails after commitment | Abort/terminate appropriately and report; never fallback |
+| Authorized shell fallback | Explicit host opt-in, GET/HEAD, before commitment only |
+
+See the [Goja Site tests](../site_fallback_test.go), [HTTP contract tests](../http_contract_test.go),
+[PocketBase Site tests](../pocketbase/site_fallback_test.go),
+[PocketBase HTTP contract tests](../pocketbase/http_contract_test.go) and
+[fallback configuration](../DOCS.md#page-fallback).
 
 ### Build files and public assets (#128, #129, #134)
 

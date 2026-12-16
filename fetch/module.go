@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -26,9 +27,9 @@ var (
 	// ErrFetchBytesExceeded indicates insufficient aggregate body budget.
 	ErrFetchBytesExceeded = errors.New("pbssr: total fetch byte limit exceeded")
 	// ErrRequestBodyTooLarge is returned when a streamed or buffered request body exceeds MaxRequestBodyBytes.
-	ErrRequestBodyTooLarge = errors.New("pbssr: request body too large")
+	ErrRequestBodyTooLarge = httpcontract.ErrRequestBodyTooLarge
 	// ErrResponseBodyTooLarge is returned when a fetch subresponse exceeds MaxFetchResponseBytes.
-	ErrResponseBodyTooLarge = errors.New("pbssr: response body too large")
+	ErrResponseBodyTooLarge = httpcontract.ErrResponseBodyTooLarge
 	// ErrFetchLimitExceeded is returned when a single run exceeds MaxFetchCount.
 	ErrFetchLimitExceeded = errors.New("pbssr: fetch subrequest limit exceeded")
 )

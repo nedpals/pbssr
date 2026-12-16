@@ -207,7 +207,7 @@ func Eval[Out any](tb testing.TB, ctx context.Context, cfg runtime.Config, body 
 	tb.Helper()
 	rt := newEvalRuntime(cfg, body)
 	defer shutdownRuntime(rt)
-	return runtime.CallWithOptions[Out](rt, evalContext(tb, ctx), runtime.CallOptions{FreshVM: true}, SnippetEntry, args...)
+	return runtime.CallWithOptions[Out](rt, evalContext(tb, ctx), runtime.CallOptions{}, SnippetEntry, args...)
 }
 
 // EvalRaw evaluates body inside an explicit ES2020 async function wrapper on a
@@ -217,7 +217,7 @@ func EvalRaw(tb testing.TB, ctx context.Context, cfg runtime.Config, body string
 	tb.Helper()
 	rt := newEvalRuntime(cfg, body)
 	defer shutdownRuntime(rt)
-	return rt.CallWithOptions(evalContext(tb, ctx), runtime.CallOptions{FreshVM: true}, SnippetEntry, args...)
+	return rt.CallWithOptions(evalContext(tb, ctx), runtime.CallOptions{}, SnippetEntry, args...)
 }
 
 // EvalBytes evaluates body inside an explicit ES2020 async function wrapper on a
@@ -228,7 +228,7 @@ func EvalBytes(tb testing.TB, ctx context.Context, cfg runtime.Config, body stri
 	tb.Helper()
 	rt := newEvalRuntime(cfg, body)
 	defer shutdownRuntime(rt)
-	return rt.CallBytesWithOptions(evalContext(tb, ctx), runtime.CallOptions{FreshVM: true}, SnippetEntry, args...)
+	return rt.CallBytesWithOptions(evalContext(tb, ctx), runtime.CallOptions{}, SnippetEntry, args...)
 }
 
 // Exec evaluates body inside an explicit ES2020 async function wrapper on a
@@ -238,13 +238,13 @@ func Exec(tb testing.TB, ctx context.Context, cfg runtime.Config, body string, a
 	tb.Helper()
 	rt := newEvalRuntime(cfg, body)
 	defer shutdownRuntime(rt)
-	return rt.InvokeWithOptions(evalContext(tb, ctx), runtime.CallOptions{FreshVM: true}, SnippetEntry, args...)
+	return rt.InvokeWithOptions(evalContext(tb, ctx), runtime.CallOptions{}, SnippetEntry, args...)
 }
 
 // RunFresh executes fn on a single-use fresh VM. Use for sensitive or
 // tenant-scoped workloads that require JS heap isolation across runs.
 func RunFresh(rt *runtime.Runtime, ctx context.Context, fn func(context.Context, *runtime.VM) error) error {
-	return rt.Run(ctx, runtime.RunOptions{FreshVM: true}, fn)
+	return rt.Run(ctx, runtime.RunOptions{}, fn)
 }
 
 // RunPooled executes fn on a pooled VM (reusing an idle VM when available).
@@ -257,7 +257,7 @@ func RunPooled(rt *runtime.Runtime, ctx context.Context, fn func(context.Context
 // into Out. Use for sensitive or tenant-scoped workloads that require JS heap
 // isolation across runs.
 func CallFresh[Out any](rt *runtime.Runtime, ctx context.Context, method string, args ...any) (Out, error) {
-	return runtime.CallWithOptions[Out](rt, ctx, runtime.CallOptions{FreshVM: true}, method, args...)
+	return runtime.CallWithOptions[Out](rt, ctx, runtime.CallOptions{}, method, args...)
 }
 
 // CallPooled invokes method on a pooled VM (reusing an idle VM when available)
@@ -270,7 +270,7 @@ func CallPooled[Out any](rt *runtime.Runtime, ctx context.Context, method string
 // CallBytesFresh invokes method on a single-use fresh VM and returns a Go-owned
 // copy of its returned binary view or ArrayBuffer.
 func CallBytesFresh(rt *runtime.Runtime, ctx context.Context, method string, args ...any) ([]byte, error) {
-	return rt.CallBytesWithOptions(ctx, runtime.CallOptions{FreshVM: true}, method, args...)
+	return rt.CallBytesWithOptions(ctx, runtime.CallOptions{}, method, args...)
 }
 
 // CallBytesPooled invokes method on a pooled VM and returns a Go-owned copy of
@@ -281,7 +281,7 @@ func CallBytesPooled(rt *runtime.Runtime, ctx context.Context, method string, ar
 
 // InvokeFresh invokes method on a single-use fresh VM for its side effects.
 func InvokeFresh(rt *runtime.Runtime, ctx context.Context, method string, args ...any) error {
-	return rt.InvokeWithOptions(ctx, runtime.CallOptions{FreshVM: true}, method, args...)
+	return rt.InvokeWithOptions(ctx, runtime.CallOptions{}, method, args...)
 }
 
 // InvokePooled invokes method on a pooled VM for its side effects.

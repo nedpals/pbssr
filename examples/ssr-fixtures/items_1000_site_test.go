@@ -96,7 +96,7 @@ func (c *items1000FakeClock) Advance(d time.Duration) {
 }
 
 func defaultItems1000SiteOptions(_ *http.Request) (pbssr.FetchOptions, error) {
-	return pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}, nil
+	return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
 }
 
 func items1000SiteFS(tb testing.TB) fstest.MapFS {
@@ -181,7 +181,7 @@ func warmItems1000Site(tb testing.TB, site *pbssr.Site) []byte {
 
 func items1000SiteCacheKey(tb testing.TB, site *pbssr.Site, req *http.Request) string {
 	tb.Helper()
-	opts := pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}
+	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
 	prepared, err := site.PreparePageOptions(req, opts)
 	if err != nil {
 		tb.Fatalf("PreparePageOptions: %v", err)

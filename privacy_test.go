@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 func TestEvaluateRequestPrivacy(t *testing.T) {
@@ -24,12 +27,16 @@ func TestEvaluateRequestPrivacy(t *testing.T) {
 		reason PrivacyReason
 	}
 	tests := []testCase{
-		{"auto", func(_ *http.Request, o *FetchOptions) { o.Visibility = Auto }, private, ReasonAuto},
-		{"explicit private", func(_ *http.Request, o *FetchOptions) { o.Visibility = Private }, private, ReasonExplicitPrivate},
-		{"invalid visibility", func(_ *http.Request, o *FetchOptions) { o.Visibility = 99 }, private, ReasonInvalidVisibility},
+		{"auto", func(_ *http.Request, o *FetchOptions) { o.Policy.Visibility = Auto }, private, ReasonAuto},
+		{"explicit private", func(_ *http.Request, o *FetchOptions) { o.Policy.Visibility = Private }, private, ReasonExplicitPrivate},
+		{"invalid visibility", func(_ *http.Request, o *FetchOptions) { o.Policy.Visibility = 99 }, private, ReasonInvalidVisibility},
 		{"public audited pooling", nil, pooled, ""},
-		{"public fresh on a miss", func(_ *http.Request, o *FetchOptions) { o.AllowPooledVM = false }, fresh, ""},
-		{"custom auth or private URL", func(_ *http.Request, o *FetchOptions) { o.Sensitive = true }, private, ReasonHostSensitive},
+		{"public fresh on a miss", func(_ *http.Request, o *FetchOptions) { o.Policy.Isolation = IsolationFresh }, fresh, ""},
+		{"public cache auto stays eligible when fresh", func(_ *http.Request, o *FetchOptions) {
+			o.Policy.Isolation = IsolationFresh
+			o.Policy.Cache = CachePolicyAuto
+		}, fresh, ""},
+		{"custom auth or private URL", func(_ *http.Request, o *FetchOptions) { o.Policy.Visibility = Private }, private, ReasonExplicitPrivate},
 		{"request cookie", func(r *http.Request, _ *FetchOptions) { r.Header.Set("Cookie", "session=fake") }, private, ReasonRequestCredentials},
 		{"authorization with non-canonical key", func(r *http.Request, _ *FetchOptions) {
 			r.Header = http.Header{"authorization": {"synthetic"}}
@@ -56,14 +63,20 @@ func TestEvaluateRequestPrivacy(t *testing.T) {
 		{"classified context without partition", func(_ *http.Request, o *FetchOptions) {
 			o.Context, o.ContextIsPublic = "en", true
 		}, RequestPrivacyDecision{Visibility: Public}, ReasonMissingCachePartition},
-		{"forced fresh", func(_ *http.Request, o *FetchOptions) { o.FreshVM = true },
-			RequestPrivacyDecision{Visibility: Public, FreshVM: true}, ReasonFreshVM},
-		{"cache bypass keeps pooling", func(_ *http.Request, o *FetchOptions) { o.BypassCache = true },
+		{"invalid isolation fails closed to fresh", func(_ *http.Request, o *FetchOptions) { o.Policy.Isolation = 99 },
+			RequestPrivacyDecision{Visibility: Public, FreshVM: true, SharedCacheEligible: true}, ReasonInvalidIsolation},
+		{"invalid cache fails closed to bypass", func(_ *http.Request, o *FetchOptions) { o.Policy.Cache = 99 },
+			RequestPrivacyDecision{Visibility: Public}, ReasonInvalidCache},
+		{"cache bypass keeps pooling", func(_ *http.Request, o *FetchOptions) { o.Policy.Cache = CachePolicyBypass },
 			RequestPrivacyDecision{Visibility: Public}, ReasonBypassCache},
+		{"cache bypass without pooling stays fresh", func(_ *http.Request, o *FetchOptions) {
+			o.Policy.Isolation = IsolationFresh
+			o.Policy.Cache = CachePolicyBypass
+		}, RequestPrivacyDecision{Visibility: Public, FreshVM: true}, ReasonBypassCache},
 		{"client cache bypass keeps pooling", func(r *http.Request, _ *FetchOptions) { r.Header.Set("Cache-Control", "no-cache") },
 			RequestPrivacyDecision{Visibility: Public}, ReasonRequestCacheControl},
-		{"post bypasses cache", func(r *http.Request, _ *FetchOptions) { r.Method = http.MethodPost },
-			RequestPrivacyDecision{Visibility: Public}, ReasonUncacheableMethod},
+		{"post is private and bypasses cache", func(r *http.Request, _ *FetchOptions) { r.Method = http.MethodPost },
+			private, ReasonUncacheableMethod},
 		{"handler override bypasses cache", func(_ *http.Request, o *FetchOptions) { o.Handler = http.NotFoundHandler() },
 			RequestPrivacyDecision{Visibility: Public}, ReasonHandlerOverride},
 	}
@@ -75,7 +88,7 @@ func TestEvaluateRequestPrivacy(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			opts := FetchOptions{Visibility: Public, AllowPooledVM: true}
+			opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}
 			if test.edit != nil {
 				test.edit(req, &opts)
 			}
@@ -87,6 +100,50 @@ func TestEvaluateRequestPrivacy(t *testing.T) {
 			if decision.Visibility != test.want.Visibility || decision.FreshVM != test.want.FreshVM ||
 				decision.SharedCacheEligible != test.want.SharedCacheEligible || !slices.Equal(decision.Reasons, reasons) {
 				t.Fatalf("decision = %+v, want %+v with reasons %v", decision, test.want, reasons)
+			}
+		})
+	}
+}
+
+func TestRenderPolicyZeroValueAndInvalidEnums(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	decision := EvaluateRequestPrivacy(req, FetchOptions{})
+	if decision.Visibility != Private || !decision.FreshVM || decision.SharedCacheEligible ||
+		!slices.Contains(decision.Reasons, ReasonAuto) {
+		t.Fatalf("zero policy decision = %+v, want private fresh cache-denied with auto reason", decision)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		policy RenderPolicy
+		want   RequestPrivacyDecision
+		reason PrivacyReason
+	}{
+		{
+			name:   "invalid visibility fails closed to private",
+			policy: RenderPolicy{Visibility: 250, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
+			want:   RequestPrivacyDecision{Visibility: Private, FreshVM: true},
+			reason: ReasonInvalidVisibility,
+		},
+		{
+			name:   "invalid isolation fails closed to fresh and stays cache eligible",
+			policy: RenderPolicy{Visibility: Public, Isolation: 250, Cache: CachePolicyAuto},
+			want:   RequestPrivacyDecision{Visibility: Public, FreshVM: true, SharedCacheEligible: true},
+			reason: ReasonInvalidIsolation,
+		},
+		{
+			name:   "invalid cache fails closed to bypass and keeps isolation",
+			policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: 250},
+			want:   RequestPrivacyDecision{Visibility: Public, FreshVM: false},
+			reason: ReasonInvalidCache,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := EvaluateRequestPrivacy(req, FetchOptions{Policy: tc.policy})
+			if decision.Visibility != tc.want.Visibility || decision.FreshVM != tc.want.FreshVM ||
+				decision.SharedCacheEligible != tc.want.SharedCacheEligible ||
+				!slices.Contains(decision.Reasons, tc.reason) {
+				t.Fatalf("decision = %+v, want %+v containing reason %q", decision, tc.want, tc.reason)
 			}
 		})
 	}
@@ -118,7 +175,7 @@ func TestPrivateResponseHeadersThroughRenderPaths(t *testing.T) {
 				rec := httptest.NewRecorder()
 				rec.Header().Set("Content-Security-Policy", "default-src 'none'")
 				rec.Header()["cache-control"] = []string{"no-store"}
-				opts := FetchOptions{Visibility: Public, AllowPooledVM: true}
+				opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}
 				var body string
 				var cc []string
 				switch path {
@@ -186,13 +243,13 @@ func TestSitePrivacyPrecedesTemplateAndCustomCacheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = site.Close() })
-	public := FetchOptions{Visibility: Public, AllowPooledVM: true}
+	public := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}
 	opaque := public
 	opaque.Context, opaque.CachePartition = map[string]any{"data": "opaque"}, "shared"
 	nilContext := public
 	nilContext.Context = map[string]any(nil)
-	claimedPublic := public
-	claimedPublic.Sensitive = true
+	claimedPrivate := public
+	claimedPrivate.Policy.Visibility = Private
 	for _, step := range []struct {
 		opts       FetchOptions
 		cookie     bool
@@ -200,10 +257,10 @@ func TestSitePrivacyPrecedesTemplateAndCustomCacheKey(t *testing.T) {
 		private    bool
 	}{
 		{opts: public}, // Populate cache and pool.
-		{opts: FetchOptions{AllowPooledVM: true}, private: true},
+		{opts: FetchOptions{Policy: RenderPolicy{Isolation: IsolationAllowPooled}}, private: true},
 		{opts: opaque, private: true},
 		{opts: nilContext, private: true},
-		{opts: claimedPublic, private: true},
+		{opts: claimedPrivate, private: true},
 		{opts: public, cookie: true, private: true},
 		{opts: public, hostHeader: "no-store", private: true},
 		{opts: public}, // Reuse the original public response.
@@ -229,5 +286,67 @@ func TestSitePrivacyPrecedesTemplateAndCustomCacheKey(t *testing.T) {
 	}
 	if stats := site.Cache().Stats(); keyCalls != 2 || stats.Hits != 1 || stats.Misses != 1 || stats.Bypasses != 6 || stats.Entries != 1 {
 		t.Fatalf("custom key called %d times, cache stats %+v", keyCalls, stats)
+	}
+}
+
+// TestRenderPolicyPublicFreshIsCacheEligible verifies that Public +
+// IsolationFresh + CachePolicyAuto serves cache hits without acquiring a VM and
+// renders misses on a fresh VM before storing the shared response.
+func TestRenderPolicyPublicFreshIsCacheEligible(t *testing.T) {
+	bundle := `
+let moduleCount = 0;
+globalThis.__PB_SSR__ = {
+  fetch() {
+    moduleCount += 1;
+    return new Response("count=" + moduleCount, {
+      headers: { "Content-Type": "text/html", "Cache-Control": "public, max-age=60" }
+    });
+  }
+};`
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+		},
+	})
+	t.Cleanup(func() { _ = r.Close() })
+	cache := NewResponseCache(r, CacheConfig{TTL: time.Minute})
+	t.Cleanup(func() { _ = cache.Close() })
+
+	opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationFresh, Cache: CachePolicyAuto}}
+	res, status, err := cache.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), opts)
+	if err != nil || status != CacheMiss {
+		t.Fatalf("miss = %q %v", status, err)
+	}
+	if body := readBodyString(t, res); body != "count=1" {
+		t.Fatalf("miss body = %q, want count=1", body)
+	}
+	afterMiss := r.Stats()
+	if afterMiss.IdleVMs != 0 || afterMiss.TotalRenders != 1 {
+		t.Fatalf("fresh miss stats = %+v, want one fresh render and no idle reuse", afterMiss)
+	}
+
+	res, status, err = cache.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), opts)
+	if err != nil || status != CacheHit {
+		t.Fatalf("hit = %q %v", status, err)
+	}
+	if body := readBodyString(t, res); body != "count=1" {
+		t.Fatalf("hit body = %q, want count=1", body)
+	}
+	if st := r.Stats(); st.VMCreations != afterMiss.VMCreations || st.TotalRenders != afterMiss.TotalRenders || st.IdleVMs != 0 {
+		t.Fatalf("cache hit acquired a VM: %+v (after miss %+v)", st, afterMiss)
+	}
+
+	// CachePolicyBypass skips lookup/storage/coalescing and does not grant pooling.
+	bypassOpts := opts
+	bypassOpts.Policy.Cache = CachePolicyBypass
+	res, status, err = cache.FetchWithStatus(httptest.NewRequest("GET", "/page", nil), bypassOpts)
+	if err != nil || status != CacheBypass {
+		t.Fatalf("bypass = %q %v", status, err)
+	}
+	if body := readBodyString(t, res); body != "count=1" {
+		t.Fatalf("fresh bypass body = %q, want fresh module count=1", body)
+	}
+	if st := r.Stats(); st.IdleVMs != 0 {
+		t.Fatalf("CachePolicyBypass used pooled VM: %+v", st)
 	}
 }

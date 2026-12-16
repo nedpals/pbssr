@@ -226,7 +226,7 @@ func TestDefensiveCloningAtConstruction(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			got, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{FreshVM: true}, "check")
+			got, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{}, "check")
 			if err != nil {
 				errs <- err
 				return

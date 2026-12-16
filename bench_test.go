@@ -37,7 +37,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/bench", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -85,7 +85,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/items/42", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -129,7 +129,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -155,7 +155,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/cold", nil)
-		res, err := r.Fetch(req, FetchOptions{FreshVM: true})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -186,7 +186,7 @@ globalThis.__PB_SSR__ = {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			req := httptest.NewRequest(http.MethodGet, "/parallel", nil)
-			res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+			res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -241,7 +241,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -298,7 +298,7 @@ globalThis.__PB_SSR__ = {
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
 		rw := &discardFlushWriter{header: make(http.Header)}
-		if err := r.ServeFetch(rw, req, FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil {
+		if err := r.ServeFetch(rw, req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -330,7 +330,7 @@ func BenchmarkColdCompileAndVMInit(b *testing.B) {
 			},
 		})
 		req := httptest.NewRequest(http.MethodGet, "/cold-compile", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 		if err != nil {
 			_ = r.Close()
 			b.Fatal(err)
@@ -361,7 +361,7 @@ func BenchmarkSSRMatchedFresh(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -391,7 +391,7 @@ func BenchmarkSSRMatchedFreshParallel(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-			res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+			res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -451,7 +451,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/upload", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -489,7 +489,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/max-response", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -519,7 +519,7 @@ func BenchmarkSSRMatchedPooled(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -558,7 +558,7 @@ globalThis.__PB_SSR__ = {
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
 		rw := &discardFlushWriter{header: make(http.Header)}
-		if err := r.ServeFetch(rw, req, FetchOptions{Visibility: Public, AllowPooledVM: true}); err != nil {
+		if err := r.ServeFetch(rw, req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -613,7 +613,7 @@ func BenchmarkRuntimeCallPooled(b *testing.B) {
 	}
 }
 
-// BenchmarkRuntimeCallFresh measures typed JSON runtime.CallWithOptions(FreshVM: true).
+// BenchmarkRuntimeCallFresh measures typed JSON runtime.CallWithOptions (fresh default).
 func BenchmarkRuntimeCallFresh(b *testing.B) {
 	rt := runtime.New(runtime.Config{
 		Bundle: runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
@@ -628,7 +628,7 @@ func BenchmarkRuntimeCallFresh(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		out, err := runtime.CallWithOptions[benchCallResult](rt, ctx, runtime.CallOptions{FreshVM: true}, "jsonEcho", arg)
+		out, err := runtime.CallWithOptions[benchCallResult](rt, ctx, runtime.CallOptions{}, "jsonEcho", arg)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -663,7 +663,7 @@ func BenchmarkRuntimeCallBytesPooled(b *testing.B) {
 	}
 }
 
-// BenchmarkRuntimeCallBytesFresh measures binary runtime.CallBytesWithOptions(FreshVM: true).
+// BenchmarkRuntimeCallBytesFresh measures binary runtime.CallBytesWithOptions (fresh default).
 func BenchmarkRuntimeCallBytesFresh(b *testing.B) {
 	rt := runtime.New(runtime.Config{
 		Bundle: runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
@@ -677,7 +677,7 @@ func BenchmarkRuntimeCallBytesFresh(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		raw, err := rt.CallBytesWithOptions(ctx, runtime.CallOptions{FreshVM: true}, "binarySlice", 16, 128)
+		raw, err := rt.CallBytesWithOptions(ctx, runtime.CallOptions{}, "binarySlice", 16, 128)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -713,7 +713,7 @@ func BenchmarkRetainedHeapPooled(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, AllowPooledVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -747,7 +747,7 @@ func BenchmarkRetainedHeapFresh(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Visibility: Public, FreshVM: true})
+		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
 		if err != nil {
 			b.Fatal(err)
 		}

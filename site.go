@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -74,9 +74,9 @@ type SiteConfig struct {
 	// FallbackToShell allows the built-in 200 shell fallback on GET and HEAD.
 	// It handles render errors and, with FallbackOn5xx, eligible buffered responses.
 	FallbackToShell bool
-	// FallbackOn5xx enables fallback for buffered 5xx or non-HTML 2xx responses with a
-	// declared Content-Type and a body-bearing status. Defaults to false.
-	FallbackOn5xx *bool
+	// FallbackOn5xx enables fallback strictly for buffered responses with
+	// StatusCode >= 500. Non-HTML 2xx SSR responses pass through. Defaults to false.
+	FallbackOn5xx bool
 	// OnError observes page render errors and fallback triggers.
 	OnError func(*http.Request, error)
 	// Observer receives structured decision events across all site domains
@@ -319,10 +319,7 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	if len(allowMethods) == 0 {
 		allowMethods = []string{http.MethodGet, http.MethodHead}
 	}
-	fallbackOn5xx := false
-	if cfg.FallbackOn5xx != nil {
-		fallbackOn5xx = *cfg.FallbackOn5xx
-	}
+	fallbackOn5xx := cfg.FallbackOn5xx
 
 	site := &Site{
 		cfg:              cfg,
@@ -597,11 +594,6 @@ func isBodyBearingMethod(method string) bool {
 	}
 }
 
-func isHTMLContentType(ct string) bool {
-	mediaType, _, err := mime.ParseMediaType(ct)
-	return err == nil && (mediaType == "text/html" || mediaType == "application/xhtml+xml")
-}
-
 func (s *Site) reportError(req *http.Request, err error) {
 	if s.cfg.OnError != nil {
 		s.cfg.OnError(req, err)
@@ -708,6 +700,41 @@ func (s *Site) tryServeFallbackShell(w http.ResponseWriter, req *http.Request, t
 	return tracked.Written(), err
 }
 
+func (s *Site) fallbackDenied(req *http.Request) bool {
+	if req == nil || IsSubrequest(req) {
+		reason := "invalid_request"
+		if req != nil {
+			reason = "subrequest"
+		}
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "denied",
+			Reason:  reason,
+			Method:  reqMethod(req),
+		})
+		return true
+	}
+	if _, ok := s.SitePath(req); !ok {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "denied",
+			Reason:  "private_path",
+			Method:  reqMethod(req),
+		})
+		return true
+	}
+	if !s.isMethodAllowed(req.Method) {
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  "method_not_allowed",
+			Method:  reqMethod(req),
+		})
+		return true
+	}
+	return false
+}
+
 func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, triggerReason string, upstreamStatus int) bool {
 	s.reportError(req, err)
 	if responseCommitted(w) {
@@ -719,22 +746,25 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, 
 		})
 		return true
 	}
-	if errors.Is(err, ErrInvalidProxyOrigin) {
-		s.emit(DecisionEvent{
-			Event:      EventFallbackDecision,
-			Outcome:    "denied",
-			Reason:     "invalid_proxy_origin",
-			StatusCode: http.StatusBadRequest,
-			Method:     reqMethod(req),
-		})
+	if s.fallbackDenied(req) {
 		return false
 	}
-	if errors.Is(err, ErrRequestHeadersTooLarge) {
+	disp := httpcontract.Classify(err, req)
+	switch disp.Action {
+	case httpcontract.ActionIgnoreCanceled:
+		s.emit(DecisionEvent{
+			Event:   EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  disp.DenialReason,
+			Method:  reqMethod(req),
+		})
+		return true
+	case httpcontract.ActionDeny:
 		s.emit(DecisionEvent{
 			Event:      EventFallbackDecision,
 			Outcome:    "denied",
-			Reason:     "request_headers_too_large",
-			StatusCode: http.StatusRequestHeaderFieldsTooLarge,
+			Reason:     disp.DenialReason,
+			StatusCode: disp.StatusCode,
 			Method:     reqMethod(req),
 		})
 		return false
@@ -757,29 +787,8 @@ func (s *Site) tryFallback(w http.ResponseWriter, req *http.Request, err error, 
 	return handled
 }
 
-func writeSiteError(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrInvalidProxyOrigin) {
-		writeProxyOriginError(w)
-		return
-	}
-	code := http.StatusInternalServerError
-	switch {
-	case errors.Is(err, ErrBusy):
-		code = http.StatusServiceUnavailable
-		setBusyRetryAfter(w.Header())
-	case errors.Is(err, ErrClosed), errors.Is(err, ErrBundleNotFound), errors.Is(err, fs.ErrNotExist):
-		code = http.StatusServiceUnavailable
-	case errors.Is(err, ErrRequestHeadersTooLarge):
-		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
-		code = http.StatusRequestHeaderFieldsTooLarge
-	case errors.Is(err, ErrRequestBodyTooLarge):
-		code = http.StatusRequestEntityTooLarge
-	case errors.Is(err, context.DeadlineExceeded):
-		code = http.StatusGatewayTimeout
-	case errors.Is(err, ErrResponseBodyTooLarge), errors.Is(err, ErrResponseHeadersTooLarge):
-		code = http.StatusBadGateway
-	}
-	http.Error(w, http.StatusText(code), code)
+func writeSiteError(w http.ResponseWriter, req *http.Request, err error) {
+	writeHTTPError(w, httpcontract.Classify(err, req))
 }
 
 // NormalizeMountPath validates a literal public path for mounting a site.
@@ -954,14 +963,10 @@ func (e *PageStatusError) Error() string {
 	return fmt.Sprintf("pbssr: SSR returned status %d (%s)", e.StatusCode, e.ContentType)
 }
 
-// ShouldFallback reports whether an SSR response is eligible for page-status fallback.
+// ShouldFallback reports whether a buffered SSR response is eligible for
+// status fallback. Only 5xx responses qualify when FallbackOn5xx is enabled.
 func (s *Site) ShouldFallback(res *http.Response) bool {
-	if !s.fallbackOn5xx || res == nil {
-		return false
-	}
-	nonHTML := res.StatusCode >= 200 && res.StatusCode < 300 && statusAllowsBody(res.StatusCode) &&
-		res.Header.Get("Content-Type") != "" && !isHTMLContentType(res.Header.Get("Content-Type"))
-	return res.StatusCode >= 500 || nonHTML
+	return s.fallbackOn5xx && res != nil && res.StatusCode >= http.StatusInternalServerError
 }
 
 // RenderPage serves the current request using the site's page rendering policy.
@@ -1044,7 +1049,7 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 				Method:  reqMethod(req),
 			})
 		} else if !s.tryFallback(w, req, err, "render_error", 0) {
-			writeSiteError(w, err)
+			writeSiteError(w, req, err)
 		}
 		return err
 	}
@@ -1055,11 +1060,7 @@ func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOpt
 
 	if s.ShouldFallback(res) {
 		err := &PageStatusError{StatusCode: res.StatusCode, ContentType: res.Header.Get("Content-Type")}
-		triggerReason := "non_html_2xx"
-		if res.StatusCode >= http.StatusInternalServerError {
-			triggerReason = "status_5xx"
-		}
-		if s.tryFallback(w, req, err, triggerReason, res.StatusCode) {
+		if s.tryFallback(w, req, err, "status_5xx", res.StatusCode) {
 			return err
 		}
 	}
@@ -1099,7 +1100,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		opts, err = s.cfg.Options(r)
 		if err != nil {
 			if !responseCommitted(w) {
-				opts.Sensitive = true
+				forcePrivatePolicy(&opts)
 				evaluateRequestPrivacy(r, opts, w.Header()).ApplyResponseHeaders(w.Header())
 			}
 			s.reportError(r, err)
@@ -1110,6 +1111,13 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					Reason:  "headers_committed",
 					Method:  reqMethod(r),
 				})
+			} else if disp := httpcontract.Classify(err, r); disp.Action == httpcontract.ActionIgnoreCanceled {
+				s.emit(DecisionEvent{
+					Event:   EventFallbackDecision,
+					Outcome: "skipped",
+					Reason:  disp.DenialReason,
+					Method:  reqMethod(r),
+				})
 			} else {
 				s.emit(DecisionEvent{
 					Event:   EventFallbackDecision,
@@ -1117,7 +1125,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					Reason:  "options_error",
 					Method:  reqMethod(r),
 				})
-				writeSiteError(w, err)
+				writeSiteError(w, r, err)
 			}
 			return
 		}

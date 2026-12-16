@@ -467,7 +467,7 @@ func TestPocketBaseHandlerAndSiteErrorStatusAndRetryAfter(t *testing.T) {
 		{"/err-busy", pbssr.ErrBusy, "", http.StatusServiceUnavailable, "1"},
 		{"/err-busy-host", pbssr.ErrBusy, "11", http.StatusServiceUnavailable, "11"},
 		{"/err-closed", pbssr.ErrClosed, "", http.StatusServiceUnavailable, ""},
-		{"/err-missing", pbssr.ErrBundleNotFound, "", http.StatusNotFound, ""},
+		{"/err-missing", pbssr.ErrBundleNotFound, "", http.StatusServiceUnavailable, ""},
 		{"/err-timeout", context.DeadlineExceeded, "", http.StatusGatewayTimeout, ""},
 		{"/err-generic", errors.New("boom"), "", http.StatusInternalServerError, ""},
 	}

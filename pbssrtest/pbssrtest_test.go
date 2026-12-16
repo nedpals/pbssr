@@ -481,7 +481,7 @@ func TestRunRendererScenarios(t *testing.T) {
 		pbssrtest.RunRendererScenarios(t, cfg, []pbssrtest.Scenario{pbssrtest.ScenarioFresh}, func(ctx context.Context, r *pbssr.Renderer, opts pbssr.FetchOptions) error {
 			user := fmt.Sprintf("user-%d", seq.Add(1))
 			req := httptest.NewRequest(http.MethodGet, "/account?user="+user, nil).WithContext(ctx)
-			opts.Sensitive = true
+			opts.Policy.Visibility = pbssr.Private
 			res, err := r.Fetch(req, opts)
 			if err != nil {
 				return err
@@ -517,7 +517,7 @@ func TestWithObserversPreserveExistingCallbacksAndDoNotMutateCacheConfig(t *test
 			existingSiteObs.Add(1)
 		},
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}, nil
+			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
 		},
 	}
 
@@ -566,7 +566,7 @@ func TestParallelSafetyNoSharedGlobalState(t *testing.T) {
 				PublicFS: pbssrtest.SiteFS(minimalIndexHTML, bundle),
 				Origin:   "https://example.test",
 				Options: func(*http.Request) (pbssr.FetchOptions, error) {
-					return pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}, nil
+					return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
 				},
 			})
 			site := pbssrtest.NewSite(t, cfg)

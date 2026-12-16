@@ -52,7 +52,7 @@ func TestPocketBaseSiteFallbackPolicy(t *testing.T) {
 				Handler: pbadapter.HandlerOptions{
 					FallbackOn5xx: mode != "default",
 					Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
-						opts := pbssr.FetchOptions{Visibility: pbssr.Private}
+						opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Private}}
 						switch re.Request.URL.Path {
 						case "/auth-required":
 							re.Response.Header().Set("WWW-Authenticate", "Bearer")
@@ -100,13 +100,14 @@ func TestPocketBaseSiteFallbackPolicy(t *testing.T) {
 
 			switch mode {
 			case "shell":
-				for _, path := range []string{"/throw", "/503", "/json"} {
+				for _, path := range []string{"/throw", "/503"} {
 					assertResponse(path, 200, "shell marker", "Retry-After", "")
 				}
+				assertResponse("/json", 200, `{"page":true}`, "Content-Type", "application/json")
 			case "callback":
 				assertResponse("/throw", 502, "render fallback", "Retry-After", "")
 				assertResponse("/503", 502, "fallback status 503", "Retry-After", "")
-				assertResponse("/json", 502, "fallback status 200", "Retry-After", "")
+				assertResponse("/json", 200, `{"page":true}`, "Content-Type", "application/json")
 			default:
 				assertResponse("/throw", 500, `"status":500`, "X-PBSSR-Fallback", "")
 				assertResponse("/503", 503, "ssr unavailable", "Retry-After", "60")
@@ -138,7 +139,7 @@ func TestPocketBaseHandlerOptionErrorPreservesAuthorizationStatus(t *testing.T) 
 	denied := router.NewForbiddenError("", nil)
 	handler := pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 		Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Visibility: pbssr.Public}, denied
+			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, denied
 		},
 		Fallback: func(*core.RequestEvent, error) error {
 			t.Error("fallback ran after authorization failed")

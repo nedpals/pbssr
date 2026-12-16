@@ -71,7 +71,7 @@ func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
 		},
 	}, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}, Handler: pbadapter.HandlerOptions{
 		Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Visibility: pbssr.Public}, nil
+			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
 		},
 	}})
 	mux := buildTestMux(t, app)
@@ -418,10 +418,10 @@ globalThis.__PB_SSR__ = {
 			case "/preserve-headers":
 				re.Response.Header().Set("Cache-Control", "no-store")
 				re.Response.Header().Add("Vary", "Cookie")
-				return site.ServePage(re, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
+				return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
 			case "/embed-authed":
 				re.Auth = authRecord
-				return site.ServePage(re, pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
+				return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
 			default:
 				return site.ServePage(re, pbssr.FetchOptions{})
 			}
@@ -452,8 +452,8 @@ globalThis.__PB_SSR__ = {
 		t.Fatalf("/custom-tpl: %d %s", w.Code, w.Body.String())
 	}
 
-	// 4. Error, 5xx, and non-HTML 2xx fall back to ServeShell(re, 200).
-	for _, p := range []string{"/err", "/500", "/json"} {
+	// 4. Error and 5xx fall back to ServeShell(re, 200); non-HTML 2xx passes through.
+	for _, p := range []string{"/err", "/500"} {
 		w = httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", p, nil))
 		if w.Code != 200 || w.Body.String() != "<html><body>shell</body></html>" {
@@ -462,6 +462,11 @@ globalThis.__PB_SSR__ = {
 		if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
 			t.Fatalf("fallback %s Cache-Control = %q, want private, no-store", p, cc)
 		}
+	}
+	wJSON := httptest.NewRecorder()
+	mux.ServeHTTP(wJSON, httptest.NewRequest("GET", "/json", nil))
+	if wJSON.Code != 200 || wJSON.Body.String() != `{"ok":true}` || wJSON.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("passthrough /json: %d %s %v", wJSON.Code, wJSON.Body.String(), wJSON.Header())
 	}
 
 	// 5. Host privacy headers override Public while both Vary values survive.
@@ -517,7 +522,7 @@ globalThis.__PB_SSR__ = {
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 			siteRef = site
-			return site.ServePage(re, pbssr.FetchOptions{Visibility: pbssr.Public})
+			return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
 		},
 	})
 
@@ -1096,7 +1101,7 @@ func TestSiteDevFallbackHeaderAndMissingBuildWarning(t *testing.T) {
 	prodMux := buildTestMux(t, prodApp)
 	wProd := httptest.NewRecorder()
 	prodMux.ServeHTTP(wProd, httptest.NewRequest("GET", "/", nil))
-	if wProd.Code != http.StatusNotFound || strings.Contains(wProd.Body.String(), "SHELL") {
+	if wProd.Code != http.StatusServiceUnavailable || strings.Contains(wProd.Body.String(), "SHELL") {
 		t.Fatalf("prod missing bundle = %d %q", wProd.Code, wProd.Body.String())
 	}
 	if got := wProd.Header().Get("X-PBSSR-Fallback"); got != "" {

@@ -270,8 +270,7 @@ func TestNodeJSAsyncHooksWithPBSSRRendererAndConcurrentPool(t *testing.T) {
 			id := fmt.Sprintf("p%02d", idx)
 			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/?id="+id, nil).WithContext(t.Context())
 			resp, err := r.Fetch(req, pbssr.FetchOptions{
-				Visibility:    pbssr.Public,
-				AllowPooledVM: true,
+				Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
 			})
 			if err != nil {
 				errs <- fmt.Errorf("%s: %w", id, err)

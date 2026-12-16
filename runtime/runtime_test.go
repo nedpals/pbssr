@@ -200,7 +200,6 @@ func TestCallFormatsAndGenerics(t *testing.T) {
 		}{
 			{"pooled", pooled, 1},
 			{"zero options", runtime.CallOptions{}, 1},
-			{"explicit fresh overrides pooling", runtime.CallOptions{FreshVM: true, AllowPooledVM: true}, 1},
 			{"pooled again", pooled, 2},
 		} {
 			if got, err := runtime.CallWithOptions[int](r, ctx, tc.opts, "inc"); err != nil || got != tc.want {
@@ -222,7 +221,7 @@ func TestCallFormatsAndGenerics(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if st := r.Stats(); st.VMCreations != 5 || st.IdleVMs != 1 {
+		if st := r.Stats(); st.VMCreations != 4 || st.IdleVMs != 1 {
 			t.Fatalf("unexpected pool stats: %+v", st)
 		}
 	})

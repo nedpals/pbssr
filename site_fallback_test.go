@@ -115,7 +115,7 @@ func TestSiteExplicitFallbackPolicy(t *testing.T) {
 		{name: "callback receives render error and takes precedence", method: "GET", path: "/throw", body: "callback", shell: true, callback: true, wantStatus: 502},
 		{name: "callback alone forwards 5xx", method: "GET", path: "/unavailable", body: "upstream unavailable", callback: true, wantStatus: 503},
 		{name: "callback receives status error", method: "GET", path: "/unavailable", body: "callback", shell: true, statuses: true, callback: true, wantStatus: 502, fallbackStatus: 503},
-		{name: "HEAD shell", method: "HEAD", path: "/json", shell: true, statuses: true, wantStatus: 200},
+		{name: "HEAD JSON passes through", method: "HEAD", path: "/json", shell: true, statuses: true, wantStatus: 200},
 		{name: "POST render error keeps status", method: "POST", path: "/throw", body: "Internal Server Error\n", shell: true, statuses: true, wantStatus: 500},
 		{name: "denial keeps status", method: "GET", path: "/denied", body: "denied", shell: true, statuses: true, callback: true, wantStatus: 403},
 		{name: "redirect keeps status", method: "GET", path: "/redirect", shell: true, statuses: true, callback: true, wantStatus: 303},
@@ -130,7 +130,7 @@ func TestSiteExplicitFallbackPolicy(t *testing.T) {
 					},
 				},
 				AllowMethods:    []string{"GET", "HEAD", "POST"},
-				FallbackToShell: tc.shell, FallbackOn5xx: &tc.statuses,
+				FallbackToShell: tc.shell, FallbackOn5xx: tc.statuses,
 			}
 			if tc.callback {
 				cfg.Fallback = func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -159,8 +159,8 @@ func TestSiteExplicitFallbackPolicy(t *testing.T) {
 			if tc.path == "/redirect" && w.Header().Get("Location") != "https://example.test/login" {
 				t.Fatalf("Location = %q", w.Header().Get("Location"))
 			}
-			if tc.method == "HEAD" && (w.Header().Get("Content-Length") != "12" || w.Header().Get("Cache-Control") != "private, no-store") {
-				t.Fatalf("HEAD shell headers = %v", w.Header())
+			if tc.method == "HEAD" && (w.Header().Get("Content-Length") != "13" || w.Header().Get("Cache-Control") != "private, no-store" || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json")) {
+				t.Fatalf("HEAD JSON headers = %v", w.Header())
 			}
 		})
 	}
@@ -178,7 +178,7 @@ func TestSiteStatusFallbackWithoutShellPreservesResponse(t *testing.T) {
 				Bundle: runtime.BundleBytes("", []byte(fallbackTestBundle)).WithDevReload(),
 			},
 		},
-		FallbackToShell: true, FallbackOn5xx: new(true),
+		FallbackToShell: true, FallbackOn5xx: true,
 	})
 	if err != nil {
 		t.Fatal(err)

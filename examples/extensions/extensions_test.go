@@ -97,8 +97,8 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 		t.Fatalf("Invoke failed: %v", err)
 	}
 
-	// FreshVM run creates a separate VM (runCount=1) and disposes it immediately on exit.
-	rFresh, err := runtime.CallWithOptions[tagResult](rt, t.Context(), runtime.CallOptions{FreshVM: true}, "tag", "gamma")
+	// A fresh run (zero-value options) creates a separate VM (runCount=1) and disposes it immediately on exit.
+	rFresh, err := runtime.CallWithOptions[tagResult](rt, t.Context(), runtime.CallOptions{}, "tag", "gamma")
 	if err != nil {
 		t.Fatalf("fresh call failed: %v", err)
 	}

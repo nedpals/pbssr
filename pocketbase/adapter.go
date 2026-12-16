@@ -2,7 +2,6 @@
 package pocketbase
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 	"github.com/nedpals/playground/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/plugins/jsvm"
@@ -93,7 +93,12 @@ type HandlerOptions struct {
 // eventFetchOptions carries PocketBase authentication and the host's response
 // headers into buffered rendering. Authentication grants no forwarding rights.
 func eventFetchOptions(re *core.RequestEvent, opts pbssr.FetchOptions) pbssr.FetchOptions {
-	opts.Sensitive = opts.Sensitive || re.Auth != nil
+	if re != nil && re.Auth != nil {
+		opts.Policy.Visibility = pbssr.Private
+	}
+	if re == nil {
+		return opts
+	}
 	if len(opts.HostResponseHeaders) == 0 {
 		opts.HostResponseHeaders = re.Response.Header()
 	} else {
@@ -126,6 +131,15 @@ func emitOptionsErrorFallback(obs pbssr.DecisionObserver, re *core.RequestEvent,
 			Event:   pbssr.EventFallbackDecision,
 			Outcome: "skipped",
 			Reason:  "headers_committed",
+			Method:  reqMethod(re.Request),
+		})
+		return
+	}
+	if disp := httpcontract.Classify(err, re.Request); disp.Action == httpcontract.ActionIgnoreCanceled {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  disp.DenialReason,
 			Method:  reqMethod(re.Request),
 		})
 		return
@@ -177,6 +191,16 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 				})
 				return nil
 			}
+			disp := httpcontract.Classify(err, re.Request)
+			if disp.Action == httpcontract.ActionIgnoreCanceled {
+				runtime.EmitDecision(obs, pbssr.DecisionEvent{
+					Event:   pbssr.EventFallbackDecision,
+					Outcome: "skipped",
+					Reason:  disp.DenialReason,
+					Method:  reqMethod(re.Request),
+				})
+				return nil
+			}
 			return handleRenderErrorObserved(re, err, opts.Fallback, obs, triggerReason, upstreamStatus)
 		}
 		if renderer == nil && (opts.Stream || opts.Cache == nil) {
@@ -189,7 +213,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
 				if !re.Written() {
-					fetchOpts.Sensitive = true
+					fetchOpts.Policy.Visibility = pbssr.Private
 					input := eventFetchOptions(re, fetchOpts)
 					pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
 				}
@@ -197,7 +221,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 					opts.OnError(re, err)
 				}
 				emitOptionsErrorFallback(obs, re, err)
-				if re.Written() {
+				if re.Written() || httpcontract.Classify(err, re.Request).Action == httpcontract.ActionIgnoreCanceled {
 					return nil
 				}
 				return handleRenderError(re, err, nil)
@@ -283,17 +307,6 @@ func handleRenderError(re *core.RequestEvent, err error, fallback func(*core.Req
 }
 
 func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*core.RequestEvent, error) error, obs pbssr.DecisionObserver, triggerReason string, upstreamStatus int) error {
-	if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
-		runtime.EmitDecision(obs, pbssr.DecisionEvent{
-			Event:      pbssr.EventFallbackDecision,
-			Outcome:    "denied",
-			Reason:     "invalid_proxy_origin",
-			StatusCode: http.StatusBadRequest,
-			Method:     reqMethod(re.Request),
-		})
-		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
-		return router.NewBadRequestError("", nil)
-	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
 		runtime.EmitDecision(obs, pbssr.DecisionEvent{
@@ -305,16 +318,41 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		})
 		return apiErr
 	}
-	if errors.Is(err, pbssr.ErrRequestHeadersTooLarge) {
+	disp := httpcontract.Classify(err, re.Request)
+	switch disp.Action {
+	case httpcontract.ActionIgnoreCanceled:
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:   pbssr.EventFallbackDecision,
+			Outcome: "skipped",
+			Reason:  disp.DenialReason,
+			Method:  reqMethod(re.Request),
+		})
+		return nil
+	case httpcontract.ActionDeny:
 		runtime.EmitDecision(obs, pbssr.DecisionEvent{
 			Event:      pbssr.EventFallbackDecision,
 			Outcome:    "denied",
-			Reason:     "request_headers_too_large",
-			StatusCode: http.StatusRequestHeaderFieldsTooLarge,
+			Reason:     disp.DenialReason,
+			StatusCode: disp.StatusCode,
 			Method:     reqMethod(re.Request),
 		})
-		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
-		return router.NewApiError(http.StatusRequestHeaderFieldsTooLarge, "", nil)
+		if disp.PrivateHeaders {
+			pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
+		}
+		if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
+			return router.NewBadRequestError("", nil)
+		}
+		return router.NewApiError(disp.StatusCode, "", nil)
+	}
+	if re.Request != nil && !httpcontract.IsSupportedDocumentMethod(re.Request.Method) {
+		runtime.EmitDecision(obs, pbssr.DecisionEvent{
+			Event:      pbssr.EventFallbackDecision,
+			Outcome:    "denied",
+			Reason:     "method_not_allowed",
+			StatusCode: disp.StatusCode,
+			Method:     reqMethod(re.Request),
+		})
+		return router.NewInternalServerError("", nil)
 	}
 	if fallback != nil {
 		runtime.EmitDecision(obs, pbssr.DecisionEvent{
@@ -326,43 +364,26 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		})
 		return fallback(re, err)
 	}
-	status := http.StatusInternalServerError
-	switch {
-	case errors.Is(err, pbssr.ErrBusy), errors.Is(err, pbssr.ErrClosed):
-		status = http.StatusServiceUnavailable
-	case errors.Is(err, pbssr.ErrBundleNotFound):
-		status = http.StatusNotFound
-	case errors.Is(err, pbssr.ErrRequestBodyTooLarge):
-		status = http.StatusRequestEntityTooLarge
-	case errors.Is(err, context.DeadlineExceeded):
-		status = http.StatusGatewayTimeout
-	case errors.Is(err, pbssr.ErrResponseHeadersTooLarge), errors.Is(err, pbssr.ErrResponseBodyTooLarge):
-		status = http.StatusBadGateway
-	}
 	runtime.EmitDecision(obs, pbssr.DecisionEvent{
 		Event:      pbssr.EventFallbackDecision,
 		Outcome:    "skipped",
 		Reason:     "no_fallback",
-		StatusCode: status,
+		StatusCode: disp.StatusCode,
 		Method:     reqMethod(re.Request),
 	})
-	if errors.Is(err, pbssr.ErrBundleNotFound) {
-		return router.NewNotFoundError("", renderErrorDetails(re.App, err))
+	if disp.PrivateHeaders {
+		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
 	}
-	switch {
-	case errors.Is(err, pbssr.ErrBusy):
-		if re.Response != nil && re.Response.Header().Get("Retry-After") == "" {
-			re.Response.Header().Set("Retry-After", "1")
-		}
-		return router.NewApiError(http.StatusServiceUnavailable, "", renderErrorDetails(re.App, err))
-	case errors.Is(err, pbssr.ErrClosed):
-		return router.NewApiError(http.StatusServiceUnavailable, "", renderErrorDetails(re.App, err))
-	case errors.Is(err, pbssr.ErrRequestBodyTooLarge):
-		return router.NewApiError(http.StatusRequestEntityTooLarge, "", nil)
-	case errors.Is(err, context.DeadlineExceeded):
-		return router.NewApiError(http.StatusGatewayTimeout, "", renderErrorDetails(re.App, err))
-	case errors.Is(err, pbssr.ErrResponseHeadersTooLarge), errors.Is(err, pbssr.ErrResponseBodyTooLarge):
+	if disp.RetryAfter && re.Response != nil && re.Response.Header().Get("Retry-After") == "" {
+		re.Response.Header().Set("Retry-After", "1")
+	}
+	switch disp.StatusCode {
+	case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return router.NewApiError(disp.StatusCode, "", renderErrorDetails(re.App, err))
+	case http.StatusBadGateway:
 		return router.NewApiError(http.StatusBadGateway, "", nil)
+	case http.StatusRequestEntityTooLarge:
+		return router.NewApiError(http.StatusRequestEntityTooLarge, "", nil)
 	}
 	return router.NewInternalServerError("", renderErrorDetails(re.App, err))
 }

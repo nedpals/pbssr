@@ -220,7 +220,7 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 			Missing: []string{name},
 		}
 	}
-	msg, err := runtime.CallWithOptions[Message](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "render", name, props)
+	msg, err := runtime.CallWithOptions[Message](r.rt, ctx, runtime.CallOptions{}, "render", name, props)
 	if err != nil {
 		var jsErr *runtime.JSError
 		if errors.As(err, &jsErr) && jsErr.Code == "PBSSR_EMAIL_TEMPLATE_NOT_FOUND" {
@@ -240,7 +240,7 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 
 // Templates lists the templates exposed by the email bundle in a fresh VM.
 func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
-	return runtime.CallWithOptions[[]TemplateInfo](r.rt, ctx, runtime.CallOptions{FreshVM: true}, "list")
+	return runtime.CallWithOptions[[]TemplateInfo](r.rt, ctx, runtime.CallOptions{}, "list")
 }
 
 // Validate checks both email exports in one fresh VM without listing

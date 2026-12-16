@@ -802,7 +802,7 @@ globalThis.__PB_SSR__ = {
 		e.Router.GET("/cached", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Cache: cache,
 			Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-				return pbssr.FetchOptions{Visibility: pbssr.Public}, nil
+				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
 			},
 		}))
 		return e.Next()
@@ -895,7 +895,7 @@ globalThis.__PB_SSR__ = {
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		e.Router.GET("/state", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-				return pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}, nil
+				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
 			},
 		})).BindFunc(func(re *core.RequestEvent) error {
 			if re.Request.Header.Get("X-Test-Auth") == "1" {

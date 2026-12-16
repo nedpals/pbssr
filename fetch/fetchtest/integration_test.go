@@ -87,7 +87,7 @@ func TestGojaSSRResponseCacheMissHitAndCoalescing(t *testing.T) {
 			Origin: "https://app.example",
 			Cache:  cache,
 			Options: func(*http.Request) (pbssr.FetchOptions, error) {
-				return pbssr.FetchOptions{Visibility: pbssr.Public}, nil
+				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
 			},
 		})
 
@@ -148,8 +148,8 @@ func TestGojaSSRResponseCacheMissHitAndCoalescing(t *testing.T) {
 				defer wg.Done()
 				req := httptest.NewRequest(http.MethodGet, "https://app.example/posts", nil).WithContext(ctx)
 				res, status, err := cache.FetchWithStatus(req, pbssr.FetchOptions{
-					Origin:     "https://app.example",
-					Visibility: pbssr.Public,
+					Origin: "https://app.example",
+					Policy: pbssr.RenderPolicy{Visibility: pbssr.Public},
 				})
 				if err != nil {
 					errs[idx] = err

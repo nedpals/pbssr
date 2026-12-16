@@ -14,29 +14,29 @@ import (
 type Scenario string
 
 const (
-	// ScenarioFresh runs the workload twice with FreshVM: true and verifies
+	// ScenarioFresh runs the workload twice with private fresh isolation and verifies
 	// that every render uses a single-use VM (IdleVMs == 0, VMCreations
 	// increments, and fresh_vm isolation/retirement events are observed).
 	// Required for sensitive, authenticated, or tenant-scoped routes.
 	ScenarioFresh Scenario = "fresh"
 
 	// ScenarioCold runs the workload once on a cold renderer (Revision == 0,
-	// zero prior warmup or validation) with Public + AllowPooledVM options and
+	// zero prior warmup or validation) with Public + IsolationAllowPooled options and
 	// verifies initial bundle publication.
 	ScenarioCold Scenario = "cold"
 
 	// ScenarioWarm pre-warms idle VMs via Warmup and verifies the workload
 	// executes on an already-warm pooled VM (VMCreations delta == 0) using
-	// explicit Public + AllowPooledVM options.
+	// explicit Public + IsolationAllowPooled options.
 	ScenarioWarm Scenario = "warm"
 
 	// ScenarioPooled runs the workload twice sequentially on a PoolSize=1
-	// renderer with explicit Public + AllowPooledVM options and verifies the
+	// renderer with explicit Public + IsolationAllowPooled options and verifies the
 	// same pooled VM is reused without creating a second VM.
 	ScenarioPooled Scenario = "pooled"
 
 	// ScenarioConcurrent releases barrier-synchronized goroutines against a
-	// shared renderer simultaneously with Public + AllowPooledVM options and
+	// shared renderer simultaneously with Public + IsolationAllowPooled options and
 	// verifies clean concurrent execution with ActiveRenders returning to 0.
 	ScenarioConcurrent Scenario = "concurrent"
 )
@@ -58,8 +58,8 @@ func PublicScenarios() []Scenario {
 
 // RendererWorkloadFunc executes one SSR test operation against r using opts.
 // Callers may add request-specific fields (such as Origin or Context with
-// ContextIsPublic) on top of opts, but must preserve opts.Visibility,
-// opts.AllowPooledVM, and opts.FreshVM so scenario invariants remain intact.
+// ContextIsPublic) on top of opts, but must preserve opts.Policy so scenario
+// invariants remain intact.
 //
 // Implementations used with ScenarioConcurrent must be concurrency-safe and
 // return errors rather than calling testing.TB methods off the test goroutine.
@@ -103,7 +103,7 @@ func runFreshScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorkl
 	cfg, obs := WithRendererObserver(baseCfg)
 	r := newRendererUnvalidated(t, cfg)
 	ctx := Context(t)
-	opts := pbssr.FetchOptions{FreshVM: true}
+	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Private, Isolation: pbssr.IsolationFresh, Cache: pbssr.CachePolicyBypass}}
 
 	if err := workload(ctx, r, opts); err != nil {
 		t.Fatalf("fresh run 1 failed: %v", err)
@@ -148,8 +148,7 @@ func runColdScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorklo
 	}
 
 	opts := pbssr.FetchOptions{
-		Visibility:    pbssr.Public,
-		AllowPooledVM: true,
+		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
 	}
 	if err := workload(ctx, r, opts); err != nil {
 		t.Fatalf("cold run failed: %v", err)
@@ -180,8 +179,7 @@ func runWarmScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorklo
 	}
 
 	opts := pbssr.FetchOptions{
-		Visibility:    pbssr.Public,
-		AllowPooledVM: true,
+		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
 	}
 	if err := workload(ctx, r, opts); err != nil {
 		t.Fatalf("warm run failed: %v", err)
@@ -209,8 +207,7 @@ func runPooledScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWork
 	}
 	ctx := Context(t)
 	opts := pbssr.FetchOptions{
-		Visibility:    pbssr.Public,
-		AllowPooledVM: true,
+		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
 	}
 
 	if err := workload(ctx, r, opts); err != nil {
@@ -255,8 +252,7 @@ func runConcurrentScenario(t *testing.T, baseCfg pbssr.Config, workload Renderer
 	}
 	ctx := Context(t)
 	opts := pbssr.FetchOptions{
-		Visibility:    pbssr.Public,
-		AllowPooledVM: true,
+		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
 	}
 
 	err := runtimetest.RunConcurrent(ctx, workers, func(ctx context.Context, _ int) error {

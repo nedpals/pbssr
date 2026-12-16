@@ -88,7 +88,7 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 		Origin:          "https://site.example",
 		Cache:           &CacheConfig{TTL: time.Minute},
 		FallbackToShell: true,
-		FallbackOn5xx:   new(true),
+		FallbackOn5xx:   true,
 	})
 	if err != nil {
 		t.Fatalf("NewSite: %v", err)
@@ -160,13 +160,16 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 		t.Fatalf("POST /sub = %d, want 405", wPost.Code)
 	}
 
-	// Fallback on 500 and non-HTML 200 to ServeShell (Cache-Control: no-store).
-	for _, path := range []string{"/err500", "/json200"} {
-		w := httptest.NewRecorder()
-		site.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "SHELL") || w.Header().Get("Cache-Control") != "private, no-store" {
-			t.Fatalf("fallback %s = %d %q cc=%q", path, w.Code, w.Body.String(), w.Header().Get("Cache-Control"))
-		}
+	// Fallback on 500 to ServeShell (Cache-Control: no-store); non-HTML 2xx passes through.
+	w500 := httptest.NewRecorder()
+	site.ServeHTTP(w500, httptest.NewRequest(http.MethodGet, "/err500", nil))
+	if w500.Code != http.StatusOK || !strings.Contains(w500.Body.String(), "SHELL") || w500.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("fallback /err500 = %d %q cc=%q", w500.Code, w500.Body.String(), w500.Header().Get("Cache-Control"))
+	}
+	wJSON := httptest.NewRecorder()
+	site.ServeHTTP(wJSON, httptest.NewRequest(http.MethodGet, "/json200", nil))
+	if wJSON.Code != http.StatusOK || wJSON.Body.String() != `{"ok":true}` || wJSON.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("passthrough /json200 = %d %q ct=%q", wJSON.Code, wJSON.Body.String(), wJSON.Header().Get("Content-Type"))
 	}
 
 	// Redirect 303 should pass through without triggering non-HTML fallback.
@@ -305,7 +308,7 @@ func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
 			},
 		},
 		FallbackToShell: true,
-		FallbackOn5xx:   new(true),
+		FallbackOn5xx:   true,
 	})
 	if err != nil {
 		t.Fatalf("NewSite(split): %v", err)
@@ -477,7 +480,7 @@ func TestSiteStreamingAndFallback(t *testing.T) {
 		Stream:          true,
 		Cache:           &CacheConfig{TTL: time.Minute},
 		FallbackToShell: true,
-		FallbackOn5xx:   new(true),
+		FallbackOn5xx:   true,
 		OnError: func(_ *http.Request, err error) {
 			mu.Lock()
 			observed = append(observed, err)
@@ -556,7 +559,7 @@ func TestSiteDevErrorVisibility(t *testing.T) {
 	devSite, err := NewSite(SiteConfig{
 		PublicDir:     dir,
 		Dev:           true,
-		FallbackOn5xx: new(true),
+		FallbackOn5xx: true,
 		Renderer: Config{
 			Runtime: runtime.Config{
 				Logger: func(level string, args ...any) {
@@ -678,7 +681,7 @@ func TestSiteDevFallbackHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	devSite, err := NewSite(SiteConfig{PublicDir: dir, Dev: true, FallbackToShell: true, FallbackOn5xx: new(true)})
+	devSite, err := NewSite(SiteConfig{PublicDir: dir, Dev: true, FallbackToShell: true, FallbackOn5xx: true})
 	if err != nil {
 		t.Fatal(err)
 	}

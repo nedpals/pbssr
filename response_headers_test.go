@@ -51,7 +51,7 @@ func TestHTTPResponseHeaderOwnership(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			handler := Handler(renderer, HandlerOptions{Stream: stream, Options: func(*http.Request) (FetchOptions, error) {
-				return FetchOptions{Visibility: Public}, nil
+				return FetchOptions{Policy: RenderPolicy{Visibility: Public}}, nil
 			}})
 			for _, tc := range []struct {
 				method, path, body, length string
@@ -311,7 +311,7 @@ func TestHTTPResponseLengthOnCacheHit(t *testing.T) {
 	cache := NewResponseCache(r, CacheConfig{})
 	t.Cleanup(func() { _ = cache.Close() })
 	handler := Handler(r, HandlerOptions{Cache: cache, Options: func(*http.Request) (FetchOptions, error) {
-		return FetchOptions{Visibility: Public}, nil
+		return FetchOptions{Policy: RenderPolicy{Visibility: Public}}, nil
 	}})
 	for range 2 {
 		w := httptest.NewRecorder()

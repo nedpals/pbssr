@@ -288,7 +288,7 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
     // headers, Cache-Control: no-cache, and other mandatory checks still
     // bypass the shared cache.
     Options: func(*http.Request) (pbssr.FetchOptions, error) {
-        return pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}, nil
+        return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
     },
 })
 ```
@@ -296,7 +296,7 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 A data-change hook invalidates the prepared Site key:
 
 ```go
-opts := pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true}
+opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
 prepared, _ := site.PreparePageOptions(req, opts)
 if key, ok := site.Cache().Key(req, prepared); ok {
     site.Cache().Invalidate(key)

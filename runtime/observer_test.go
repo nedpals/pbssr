@@ -218,7 +218,7 @@ func TestLifecycleObserverEvents(t *testing.T) {
 	}
 
 	// 6. Fresh VM run -> vm_created(fresh_vm) + vm_retired(fresh_vm)
-	if _, err := rt.CallWithOptions(context.Background(), runtime.CallOptions{FreshVM: true}, "render", "a"); err != nil {
+	if _, err := rt.CallWithOptions(context.Background(), runtime.CallOptions{}, "render", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if !cap.has(runtime.EventLifecycle, "vm_created", "fresh_vm") || !cap.has(runtime.EventLifecycle, "vm_retired", "fresh_vm") {
@@ -341,7 +341,7 @@ func TestLifecycleObserverReentrantAndRedaction(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			if idx%2 == 0 {
-				_, _ = rt.CallWithOptions(context.Background(), runtime.CallOptions{FreshVM: true}, "run", map[string]any{
+				_, _ = rt.CallWithOptions(context.Background(), runtime.CallOptions{}, "run", map[string]any{
 					"secret": "SENTINEL_JS_ARG",
 					"fail":   true,
 				})

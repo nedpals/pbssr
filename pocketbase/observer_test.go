@@ -127,8 +127,8 @@ func TestPocketBaseObserverFallbackAndRedaction(t *testing.T) {
 					return pbssr.FetchOptions{}, nil
 				case "/public":
 					return pbssr.FetchOptions{
-						Origin:     "https://app.example",
-						Visibility: pbssr.Public,
+						Origin: "https://app.example",
+						Policy: pbssr.RenderPolicy{Visibility: pbssr.Public},
 					}, nil
 				default:
 					return pbssr.FetchOptions{

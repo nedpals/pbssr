@@ -106,8 +106,7 @@ globalThis.__PB_SSR__ = {
 		},
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
 			return pbssr.FetchOptions{
-				Visibility:    pbssr.Public,
-				AllowPooledVM: true,
+				Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
 			}, nil
 		},
 	})
@@ -228,12 +227,11 @@ globalThis.__PB_SSR__ = {
 		},
 		Options: func(r *http.Request) (pbssr.FetchOptions, error) {
 			if strings.HasPrefix(r.URL.Path, "/invite/") {
-				return pbssr.FetchOptions{Sensitive: true}, nil
+				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Private}}, nil
 			}
 			opts := pbssr.FetchOptions{
-				// Even if a route mistakenly asked for Public, Cookie forces Private + FreshVM.
-				Visibility:    pbssr.Public,
-				AllowPooledVM: true,
+				// Even if a route mistakenly asked for Public, Cookie forces Private + fresh VM.
+				Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
 			}
 			if cookie := r.Header.Get("Cookie"); cookie != "" {
 				opts.SubrequestHeaders = http.Header{"Cookie": {cookie}}

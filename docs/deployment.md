@@ -274,7 +274,7 @@ For PocketBase, call `RegisterSite` once per build with `MountPath`, for example
 
 - Set `Origin` explicitly, or configure `TrustedProxy` with exact peer IPs and allowed origins. Do not treat client `Host` or forwarded headers as trusted origin input.
 - Set HTTP server read, write, header, and idle deadlines, and choose `MaxConcurrent`, `AcquireTimeout`, `MaxResponseBodyBytes`, and Fetch budgets for the process. These limits cap work and I/O; they do not impose a hard Go heap quota. Size container memory and process limits for the whole application.
-- Keep private routes on `Auto` or `Private` rendering. Set `Visibility: Public` only after verifying the route, context, and response can be shared, and add a `CachePartition` for public context variants. Review `AllowPooledVM` separately from caching.
+- Keep private routes on `Auto` or `Private` rendering. Set `Policy.Visibility: Public` only after verifying the route, context, and response can be shared, and add a `CachePartition` for public context variants. Review `Policy.Isolation: IsolationAllowPooled` separately from `Policy.Cache`.
 - Serve `/api` and `/console` through the same canonical origin and check that reverse proxy headers, cookies, and caching rules match the Go configuration.
 - Run `pbssr-check` on the built output in CI, run Go tests with `-race` against prebuilt bundles, and keep browser hydration tests in Playwright or another browser runner. See the [testing guide](testing.md).
 - Keep `dist/server/`, source maps, development preview routes such as `/__emails`, and `Dev: true` out of production. Use synthetic data in development logs and previews.

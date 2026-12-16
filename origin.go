@@ -10,11 +10,12 @@ import (
 
 	whatwg "github.com/nationallibraryofnorway/whatwg-url/url"
 	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 )
 
 // ErrInvalidProxyOrigin indicates missing, malformed, or unapproved origin
 // metadata from a configured proxy peer.
-var ErrInvalidProxyOrigin = errors.New("pbssr: invalid trusted proxy origin")
+var ErrInvalidProxyOrigin = httpcontract.ErrInvalidProxyOrigin
 
 // TrustedProxyPolicy allows an explicitly configured, directly connected proxy
 // to select a canonical origin. Its zero value trusts no peers.

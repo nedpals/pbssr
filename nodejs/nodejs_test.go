@@ -121,7 +121,7 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 	defer r.Close()
 
 	for i := 0; i < 4; i++ {
-		body := fetchBodyWithOptions(t, r, fmt.Sprintf("/p%d", i), pbssr.FetchOptions{Visibility: pbssr.Public, AllowPooledVM: true})
+		body := fetchBodyWithOptions(t, r, fmt.Sprintf("/p%d", i), pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
 		wantPrefix := fmt.Sprintf("hello-/p%d|", i)
 		if !strings.HasPrefix(body, wantPrefix) {
 			t.Fatalf("fetch %d body = %q, want prefix %q", i, body, wantPrefix)
