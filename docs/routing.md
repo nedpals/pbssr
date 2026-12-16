@@ -88,27 +88,27 @@ The loaders call root-relative `/api/...` URLs. During SSR, `pbssr` sends those 
 
 ```tsx
 // web/src/entry-server.tsx
-import { createRequestHandler } from 'pbssr/server';
-import { renderReactPage } from 'pbssr/react-server';
+import { defineReactServer } from 'pbssr/react-server';
 import { App } from './App';
-import { loadRoute } from './routes';
+import { loadRoute, type RouteData } from './routes';
 
-export default createRequestHandler(async (request) => {
-  const { pathname } = new URL(request.url);
-  const data = await loadRoute(pathname);
-  return {
-    ...renderReactPage(<App initial={data} />),
-    bootstrap: data,
-    status: data.page === 'notFound' ? 404 : 200,
-  };
+export default defineReactServer<unknown, RouteData, RouteData>({
+  load: (request) => {
+    const { pathname } = new URL(request.url);
+    return loadRoute(pathname);
+  },
+  render: (data) => <App initial={data} />,
+  bootstrap: (data) => data,
+  response: (data) => ({ status: data.page === 'notFound' ? 404 : 200 }),
 });
 ```
 
-The React tree includes `<title>{route.title}</title>`. `renderReactPage` moves React 19's hoisted head tags into the template's head slot, so each route sends its own title in the HTML.
+`defineReactServer` delegates to `createRequestHandler` and `renderReactPage` / `renderReactPageStream`. It only serializes bootstrap JSON when `bootstrap` is supplied. The React tree includes `<title>{route.title}</title>`; React 19's hoisted head tags are moved into the template's head slot, so each route sends its own title in the HTML.
+
 
 ## 3. Hydrate and navigate on the client
 
-`web/src/main.tsx` passes the shared parser to `mountReact`. The initial render uses the server bootstrap data, so hydration does not fetch the route data again.
+`web/src/main.tsx` passes the shared parser to `mountReact` (the fragment-app counterpart to `defineReactServer`). The initial render uses the server bootstrap data, so hydration does not fetch the route data again. Full-document apps use `mountReactDocument` with an explicit `shouldHydrate()` instead; if the app keeps auth or offline state in a store, create one store per server request and provide it through React context rather than sharing a module singleton.
 
 ```tsx
 // web/src/main.tsx

@@ -2,6 +2,9 @@
 
 The [standalone example](examples/tanstack-router/README.md) runs TanStack Router
 and Query inside Goja, serves the result through Go, and hydrates it in Chromium.
+For fragment React apps, use `defineReactServer` + `mountReact` from `pbssr/react-server`
+and `pbssr/react`; this full-document example uses TanStack's native server Response
+and mounts it with `mountReactDocument`.
 It pins `@tanstack/react-router` 1.170.46, `@tanstack/react-query` 5.104.1,
 and `@tanstack/react-router-ssr-query` 1.167.3. The lockfile resolves router-core
 1.171.39 and router-ssr-query-core 1.169.3. TanStack Start has separate runtime
@@ -52,41 +55,40 @@ and breaks when a later build changes the filename.
 
 The root layout renders `<html>`, `<head>`, and `<body>`, with `<HeadContent />`
 in the head and `<Scripts />` in the body. `HeadContent` supplies route metadata.
-`Scripts` emits the router bootstrap. Mount the document directly with React and
-TanStack Router:
+`Scripts` emits the router bootstrap. Mount the full document with
+`mountReactDocument`, using the framework's `window.$_TSR` flag as the explicit
+hydration detector:
 
 ```tsx
 import { StrictMode } from 'react';
-import { createRoot, hydrateRoot } from 'react-dom/client';
 import { RouterProvider } from '@tanstack/react-router';
 import { RouterClient } from '@tanstack/react-router/ssr/client';
+import { mountReactDocument } from 'pbssr/react';
+import { restoreNotes } from './cache';
 
-const hydrated = Boolean((window as Window & { $_TSR?: unknown }).$_TSR);
+const router = createAppRouter();
 
-if (hydrated) {
-  hydrateRoot(
-    document,
-    <StrictMode>
-      <RouterClient router={router} />
-    </StrictMode>,
-  );
-} else {
-  restoreNotes(router.options.context.queryClient);
-  createRoot(document).render(
-    <StrictMode>
-      <RouterProvider router={router} />
-    </StrictMode>,
-  );
-}
+void mountReactDocument({
+  shouldHydrate: () => Boolean((window as Window & { $_TSR?: unknown }).$_TSR),
+  hydrate: () => <RouterClient router={router} />,
+  render: () => <RouterProvider router={router} />,
+  wrap: (children) => <StrictMode>{children}</StrictMode>,
+  beforeRender: () => restoreNotes(router.options.context.queryClient),
+});
 ```
 
-Subscriptions needing cleanup belong in normal React effects.
+Subscriptions needing cleanup belong in normal React effects. `mountReactDocument`
+wraps both trees with the shared `StrictMode`, runs `beforeRender` only for a
+non-hydrated shell, and `onMounted({ hydrated })` once after commit without
+removing `[data-pbssr-head]` markers, Vite assets, CSP nonces, or `$_TSR` payloads.
+`mountReact`/`defineReactServer` remain the pair for fragment apps mounted into
+`<div id="root">`; TanStack's server entry keeps returning its native full-document
+`Response`, so do not wrap it in `renderDocument`.
 
 React owns the head and body in both paths. During a fresh document mount,
 React replaces old metadata and retains existing scripts and stylesheets. The
 client entry needs no head selectors, tag removal, or HTML string replacement.
-[`main.tsx`](examples/tanstack-router/web/src/main.tsx) shows the setup. PBSSR's
-`mountReact` helper targets an element by ID for fragment applications.
+[`main.tsx`](examples/tanstack-router/web/src/main.tsx) shows the setup.
 
 ## Use TanStack's Query integration
 
@@ -162,8 +164,11 @@ rules remain application decisions. See [selective SSR and PWA integration](DOCS
 
 The example has no login flow. An authenticated application must validate the
 session on the server and choose which fields the first browser render needs.
-RouteTwelve hands off a sanitized user profile and expiry time, restores them
-before hydration, and keeps credentials out of HTML. Authenticated server renders
+RouteTwelve uses a Zustand store factory (`createAuthStore(initialSession)`) to
+create a fresh per-request auth store on the server and a single browser store
+client-side, provides it through React context, hands off only the sanitized user
+profile and expiry time, restores them before hydration, and keeps credentials out
+of HTML. Authenticated server renders
 also need isolation and cache rules appropriate to the session.
 
 RouteTwelve maps permission failures to 404 responses to avoid revealing private

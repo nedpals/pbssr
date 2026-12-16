@@ -62,17 +62,24 @@ export default defineConfig({
 
 ```tsx
 // web/src/entry-server.tsx
-import { createRequestHandler } from 'pbssr/server';
-import { renderReactPage } from 'pbssr/react-server';
+import { defineReactServer } from 'pbssr/react-server';
 import { App } from './App';
 
-export default createRequestHandler(async () => {
-  const response = await fetch('/api/hello');
-  if (!response.ok) {
-    throw new Error(`GET /api/hello returned ${response.status}`);
-  }
-  const data = (await response.json()) as { message: string };
-  return { ...renderReactPage(<App message={data.message} />), bootstrap: data };
+interface HelloData {
+  message: string;
+}
+
+export default defineReactServer<unknown, HelloData, HelloData>({
+  load: async () => {
+    const response = await fetch('/api/hello');
+    if (!response.ok) {
+      throw new Error(`GET /api/hello returned ${response.status}`);
+    }
+    return (await response.json()) as HelloData;
+  },
+  render: (data) => <App message={data.message} />,
+  // Explicit opt-in: omit `bootstrap` to keep all data out of the HTML.
+  bootstrap: (data) => data,
 });
 ```
 
@@ -97,6 +104,8 @@ mountReact<{ message: string }>((data) => (
   <App message={data?.message ?? 'Loading'} />
 ));
 ```
+
+`defineReactServer` + `mountReact` is the canonical pair for fragment apps mounted into `<div id="root">`. Full-document apps that own `<html>` (or hydrate with a framework router) use the same server handler and `mountReactDocument` from `pbssr/react` with an explicit `shouldHydrate` check, shared `wrap`, and optional `beforeRender`/`onMounted` hooks. Omitting `bootstrap` is the safe default: no `__PB_SSR_DATA__` script is emitted. Applications with per-request state should create fresh store instances per server request and provide them through React context; keep only one browser store instance and restore sanitized handoff state before hydration.
 
 ```html
 <!-- web/index.html -->

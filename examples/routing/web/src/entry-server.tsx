@@ -1,14 +1,13 @@
-import { createRequestHandler } from 'pbssr/server';
-import { renderReactPage } from 'pbssr/react-server';
+import { defineReactServer } from 'pbssr/react-server';
 import { App } from './App';
-import { loadRoute } from './routes';
+import { loadRoute, type RouteData } from './routes';
 
-export default createRequestHandler(async (request) => {
-  const { pathname } = new URL(request.url);
-  const data = await loadRoute(pathname);
-  return {
-    ...renderReactPage(<App initial={data} />),
-    bootstrap: data,
-    status: data.page === 'notFound' ? 404 : 200,
-  };
+export default defineReactServer<unknown, RouteData, RouteData>({
+  load: (request) => {
+    const { pathname } = new URL(request.url);
+    return loadRoute(pathname);
+  },
+  render: (data) => <App initial={data} />,
+  bootstrap: (data) => data,
+  response: (data) => ({ status: data.page === 'notFound' ? 404 : 200 }),
 });

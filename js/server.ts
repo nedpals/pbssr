@@ -22,6 +22,8 @@ export interface DocumentPage<T> {
   bootstrap?: T;
   status?: number;
   headers?: HeadersInit;
+  /** Optional per-request CSP nonce for the serialized bootstrap script. */
+  nonce?: string;
 }
 
 export interface HeadOnlyDocumentPage {
@@ -54,6 +56,8 @@ export interface StreamDocumentPage<T = unknown> {
   bootstrap?: T;
   status?: number;
   headers?: HeadersInit;
+  /** Optional per-request CSP nonce for the serialized bootstrap script. */
+  nonce?: string;
 }
 
 export function escapeHtml(value: string): string {
@@ -160,7 +164,7 @@ function applyReplacements(text: string, replacements: Replacement[]): string {
 
 function splitDocumentTemplate<T>(
   template: string,
-  page: Pick<DocumentPage<T>, 'headHtml' | 'bootstrap'>,
+  page: Pick<DocumentPage<T>, 'headHtml' | 'bootstrap' | 'nonce'>,
   options: DocumentOptions = {},
 ): { prefix: string; suffix: string } {
   const rootId = options.rootId ?? 'root';
@@ -173,7 +177,7 @@ function splitDocumentTemplate<T>(
     throw new Error('pbssr: document template requires exactly one root/outlet');
   }
   const bootstrap = page.bootstrap === undefined ? '' :
-    `\n${createBootstrapScript(page.bootstrap, { id: options.bootstrapId, nonce: options.nonce })}`;
+    `\n${createBootstrapScript(page.bootstrap, { id: options.bootstrapId, nonce: page.nonce ?? options.nonce })}`;
 
   const rootIndex = template.indexOf(root);
   const afterRootOffset = rootIndex + root.length;

@@ -1100,7 +1100,7 @@ Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020
 
 ### `pbssr/server`
 
-- `createRequestHandler(render, options?)`: wraps a function returning a `Response`, a `DocumentPage` (`{ html, headHtml?, bootstrap?, status?, headers? }`), or a `StreamDocumentPage` (`{ stream, headHtml?, bootstrap?, status?, headers? }`). Raw `Response` objects pass through untouched.
+- `createRequestHandler(render, options?)`: wraps a function returning a `Response`, a `DocumentPage` (`{ html, headHtml?, bootstrap?, status?, headers?, nonce? }`), or a `StreamDocumentPage` (`{ stream, headHtml?, bootstrap?, status?, headers?, nonce? }`). Raw `Response` objects pass through untouched; a per-page `nonce` overrides the handler-level nonce for that request's bootstrap script.
 - `renderDocument(template, page, options?)`: assembles HTML into `<div id="root"></div>` or Vite's `<!--ssr-outlet-->` and serializes `bootstrap` for the `<script id="__PB_SSR_DATA__" type="application/json">` context via `createBootstrapScript`. When `index.html` has no head marker and `headHtml` is non-empty, `headHtml` is injected right before `</head>`. You can also wrap static fallback tags in `<!--pbssr-head-->...<!--/pbssr-head-->` in `index.html` so SPA and offline shells ship default metadata while SSR replaces the entire block with route-specific tags.
 - `renderHeadOnlyDocument(template, page?, options?)`, `renderShellDocument(template, page?, options?)`, `renderDocumentMode(template, input, options?)`, and `createHtmlResponse(html, options?)`: small framework-neutral helpers for `full`, `head-only`, and `shell` render modes while keeping route matching, metadata computation, branding, and privacy policies application-owned. `head-only` and `shell` never emit body HTML or bootstrap payloads; `shell` preserves template assets and fallback branding/head unless `headHtml` is explicitly provided.
 - `renderDocumentStream(template, page, options?)`: splits `template` around the root/outlet, flushes the `<head>` and Vite CSS/JS prefix immediately, pipes chunks from `page.stream` with backpressure and cancellation propagation, then appends closing tags and the serialized bootstrap script.
@@ -1110,12 +1110,25 @@ Run `pbssr-check` against `dist/` before deploying to verify the compiled ES2020
 ### `pbssr/react-server`
 
 - `DocumentHeadAssets` and `DocumentBodyAssets` (also exported from `pbssr/react` for shared full-document layouts): render extracted `TemplateAssets` `<link>` and `<script>` tags in template order with allowlisted attributes, Vite dev inline preambles, and optional per-request CSP `nonce`, without duplicating asset insertion.
-- `renderReactPage(app, options?)`: runs `renderToString` and extracts React 19's hoisted `<title>`, `<meta>`, and `<link>` elements into `headHtml` (marked with `data-pbssr-head`).
-- `renderReactPageStream(app, options?)`: runs `renderToReadableStream` and returns a `StreamDocumentPage` so React 19 `<Suspense>` streams directly into Vite's `index.html` via `createRequestHandler`.
+- `defineReactServer(options)` (`pbssr/react-server`): symmetric React server entry point returning a `RequestHandler<Context>`. `load(request, context)` may return loaded data or a raw `Response` (redirect/404/503) that short-circuits rendering. `render(data, request, context)` returns the React tree. `bootstrap(data, request, context)` is explicit opt-in projection: when omitted (or when it returns `undefined`) no `<script id="__PB_SSR_DATA__">` payload is emitted and `load`/`context` values never leak into HTML. `response(data, request, context)` returns optional `{ status, headers, headHtml, nonce }`; `stream: true` uses `renderReactPageStream`, otherwise buffered `renderReactPage`. Bootstrap JSON uses the shared XSS-safe serializer and supports per-request CSP `nonce`.
+- `renderReactPage(app, options?)`: runs `renderToString` and extracts React 19's hoisted `<title>`, `<meta>`, and `<link>` elements into `headHtml` (marked with `data-pbssr-head`). Retained as a lower-level primitive.
+- `renderReactPageStream(app, options?)`: runs `renderToReadableStream` and returns a `StreamDocumentPage` so React 19 `<Suspense>` streams directly into Vite's `index.html` via `createRequestHandler`. Retained as a lower-level primitive.
 - `renderReactStream(app, options?)`: runs `renderToReadableStream` and returns a raw streaming `Response` for full-document `<html>` React trees.
 
 ```tsx
-// Streaming React 19 <Suspense> into Vite's index.html
+// Canonical fragment React server entry: explicit load/render/bootstrap.
+import { defineReactServer } from 'pbssr/react-server';
+import { App, type Post } from './App';
+
+export default defineReactServer<unknown, Post[], Post[]>({
+  load: async () => (await fetch('/api/posts')).json() as Promise<Post[]>,
+  render: (posts) => <App posts={posts} />,
+  bootstrap: (posts) => posts,
+});
+```
+
+```tsx
+// Streaming React 19 <Suspense> into Vite's index.html (lower-level primitive).
 import { createRequestHandler } from 'pbssr/server';
 import { renderReactPageStream } from 'pbssr/react-server';
 import { App } from './App';
@@ -1129,7 +1142,8 @@ export default createRequestHandler(async () => ({
 ### `pbssr/client` and `pbssr/react`
 
 - `DocumentHeadAssets` and `DocumentBodyAssets` (`pbssr/react` and `pbssr/react-server`): composable React components for full-document layouts (`<html><head>...</head><body>...</body></html>`) that emit `TemplateAssets` stylesheets, modulepreloads, inline Vite dev scripts, and entry scripts in order with safe attribute allowlisting and optional CSP `nonce`.
-- `mountReact(app, options?)` (`pbssr/react`): accepts either a static `ReactNode` or a `(bootstrap) => ReactNode` factory, checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__` (calling `onBootstrapError` or `console.warn` when rejected in `auto` mode), awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted.
+- `mountReact(app, options?)` (`pbssr/react`): fragment-app client entry paired with `defineReactServer`. Accepts a static `ReactNode` or a `(bootstrap) => ReactNode` factory, checks `hasRenderedMarkup(root)` (ignoring unreplaced `<!--ssr-outlet-->` comments and whitespace), parses and validates `__PB_SSR_DATA__` (calling `onBootstrapError` or `console.warn` when rejected in `auto` mode; explicit `null`, missing, or malformed JSON is rejected when `parse` returns `undefined`/throws), awaits `prepare(bootstrap)`, removes `[data-pbssr-head]` tags right before mount, and calls `hydrateRoot` or `createRoot`. Skips any wrapper component when `onMounted` is omitted. Raw `hydrateRoot`/`createRoot` remain escape hatches.
+- `mountReactDocument(options)` (`pbssr/react`): full-document client entry for framework-owned `<html>` trees (TanStack Router, full-document React layouts, and offline shells). `shouldHydrate()` explicitly selects mode; `hydrate()` and `render()` return the respective whole-document trees; `wrap(children)` shares `StrictMode`/providers around both; `beforeHydrate`/`beforeRender` prepare async work before the root is created; `onMounted({ hydrated })` fires once after commit (including under StrictMode) while preserving `StrictMode` effect replay and `useId` stability. It never strips `[data-pbssr-head]`, Vite assets, CSP nonces, framework `<head>`/`<body>` tags, or serialized hydration payloads, and never treats an empty shell or `headOnly` response as hydrated unless `shouldHydrate()` says so.
 - `mountDocument(options)` (`pbssr/client`): framework-agnostic version accepting `hydrate(root, bootstrap)` and `render(root)` callbacks for Vue, Preact, or custom renderers.
 
 ## Selective SSR and PWA integration
@@ -1149,7 +1163,7 @@ React and other client hydrators compare the server-rendered DOM against the fir
 
 - **Clock skew and relative timestamps:** capture a single server `now` timestamp in `bootstrap` and pass it into relative-time formatters so SSR and the initial client pass compute the same strings.
 - **Locale and `Intl` differences:** `pbssr` uses Go-backed `Intl` for common Gregorian/Latin formatting, but unsupported locales or specialized options can still differ from browsers. Pass the resolved locale and timezone explicitly and verify formatted output in a browser.
-- **Auth session handoff:** serialize only the sanitized session fields needed for the first render into `bootstrap`, and use the same fields when initializing the client store before hydration.
+- **Auth session handoff (native per-request store pattern):** keep auth/offline state in Zustand but create store instances with a factory such as `createAuthStore(initialSession)`. The server entry creates a fresh store per request from sanitized fields only and provides it through React context; the client reuses one browser store instance, restores the sanitized handoff before `hydrateRoot`, and keeps no request state in module singletons. Browser storage, expiry timers, and legacy-session migration remain browser-only side effects after hydration.
 - **Query cache freshness:** dehydrate query results into `bootstrap` and hydrate the query client inside `prepare` before `hydrateRoot` runs so the first client render sees the same data without triggering an immediate refetch mismatch.
 - **Offline and browser storage restoration:** defer reading IndexedDB, `localStorage`, or offline queues until `onMounted` when hydrating, because those values do not exist on the server.
 - **Module-level request state:** pooled VMs keep module-level variables across renders. Create stores, routers, and query clients inside `fetch()`, never at module scope.

@@ -3,7 +3,13 @@ import ReactDOMServer, {
   type ServerOptions,
 } from 'react-dom/server';
 import type { ReactNode } from 'react';
-import { extractHoistedHeadTags, type DocumentPage, type StreamDocumentPage } from './server.js';
+import {
+  createRequestHandler,
+  extractHoistedHeadTags,
+  type DocumentPage,
+  type RequestHandler,
+  type StreamDocumentPage,
+} from './server.js';
 
 export {
   DocumentBodyAssets,
@@ -40,6 +46,73 @@ export async function renderReactPageStream<State = unknown>(
     await stream.allReady;
   }
   return { stream, status, headers };
+}
+
+export interface DefineReactServerOptions<Context = unknown, Data = unknown, Bootstrap = unknown> {
+  /** Optional request loader. Returning a Response short-circuits rendering (e.g. redirect, 404, 503). */
+  load?: (request: Request, context: Context) => Data | Response | Promise<Data | Response>;
+  /** Render the React tree from loaded data (or undefined when load is omitted). */
+  render: (data: Data, request: Request, context: Context) => ReactNode;
+  /**
+   * Explicit opt-in projection for browser-visible bootstrap JSON.
+   * Safe default: when omitted, NO data/context is serialized into HTML.
+   */
+  bootstrap?: (data: Data, request: Request, context: Context) => Bootstrap | undefined;
+  /** Optional response metadata (status, headers, headHtml, nonce, etc.). */
+  response?: (data: Data, request: Request, context: Context) => {
+    status?: number;
+    headers?: HeadersInit;
+    headHtml?: string;
+    nonce?: string;
+  };
+  /** When true, streams via renderReactPageStream; otherwise buffered renderReactPage. */
+  stream?: boolean;
+  /** Optional React server render options. */
+  reactOptions?: ServerOptions | RenderReactStreamOptions;
+}
+
+function mergeHeadHtml(rendered: string | undefined, supplied: string | undefined): string | undefined {
+  if (!supplied) return rendered;
+  if (!rendered) return supplied;
+  return `${rendered}\n${supplied}`;
+}
+
+/**
+ * Define a React SSR request handler: load data, render the React tree, and opt
+ * into browser bootstrap JSON explicitly. Returns a framework-compatible
+ * `(request, context) => Response` handler backed by `createRequestHandler`.
+ */
+export function defineReactServer<Context = unknown, Data = unknown, Bootstrap = unknown>(
+  options: DefineReactServerOptions<Context, Data, Bootstrap>,
+): RequestHandler<Context> {
+  return createRequestHandler<Context>(async (request, context) => {
+    const loaded = options.load ? await options.load(request, context) : undefined;
+    if (loaded instanceof Response) return loaded;
+    const data = loaded as Data;
+
+    const tree = options.render(data, request, context);
+    const meta = options.response?.(data, request, context) ?? {};
+
+    const page = options.stream
+      ? await renderReactPageStream(tree, options.reactOptions as RenderReactStreamOptions | undefined)
+      : renderReactPage(tree, options.reactOptions as ServerOptions | undefined);
+
+    const headHtml = mergeHeadHtml(page.headHtml, meta.headHtml);
+    const status = meta.status ?? page.status;
+    const headers = meta.headers ?? page.headers;
+    const bootstrap = options.bootstrap
+      ? options.bootstrap(data, request, context)
+      : undefined;
+
+    return {
+      ...page,
+      ...(headHtml !== undefined ? { headHtml } : {}),
+      ...(bootstrap !== undefined ? { bootstrap } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(headers !== undefined ? { headers } : {}),
+      ...(meta.nonce !== undefined ? { nonce: meta.nonce } : {}),
+    };
+  });
 }
 
 /** Render a React tree to a streaming HTML Response using React's Web Streams server renderer. */

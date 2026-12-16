@@ -1,15 +1,14 @@
-import { createRequestHandler } from 'pbssr/server';
-import { renderReactPage } from 'pbssr/react-server';
+import { defineReactServer } from 'pbssr/react-server';
 import { App, type Post } from './App';
 
-export default createRequestHandler(async () => {
-  const response = await fetch('/api/posts');
-  if (!response.ok) {
-    throw new Error(`failed to load posts: ${response.status}`);
-  }
-  const posts = (await response.json()) as Post[];
-  return {
-    ...renderReactPage(<App posts={posts} />),
-    bootstrap: posts,
-  };
+export default defineReactServer<unknown, Post[], Post[]>({
+  load: async () => {
+    const response = await fetch('/api/posts');
+    if (!response.ok) {
+      throw new Error(`failed to load posts: ${response.status}`);
+    }
+    return (await response.json()) as Post[];
+  },
+  render: (posts) => <App posts={posts} />,
+  bootstrap: (posts) => posts,
 });
