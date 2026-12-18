@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 
@@ -678,6 +679,163 @@ func TestCheckManifestCapabilitiesAndKind(t *testing.T) {
 		err = check(ctx, checkOptions{dir: dir, compileOnly: true, output: &out})
 		if err == nil || !strings.HasPrefix(err.Error(), "manifest:") || !errors.Is(err, pbssr.ErrUnsupportedCapability) {
 			t.Fatalf("library unsupported capability: got %v, want manifest: ErrUnsupportedCapability", err)
+		}
+	})
+}
+
+func TestRuntimeHint(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{
+			name: "browser window global",
+			err:  errors.New("ReferenceError: window is not defined"),
+			want: []string{"browser-only global", "window", "useEffect", "clientOnlyPackages", "clientStubs"},
+		},
+		{
+			name: "browser document global",
+			err:  &runtime.JSError{Name: "ReferenceError", Message: "document is not defined"},
+			want: []string{"browser-only global", "document", "useEffect", "clientOnlyPackages", "clientStubs"},
+		},
+		{
+			name: "browser localStorage global",
+			err:  errors.New("ReferenceError: localStorage is not defined"),
+			want: []string{"browser-only global", "localStorage", "clientOnlyPackages"},
+		},
+		{
+			name: "browser navigator global",
+			err:  errors.New("ReferenceError: navigator is not defined"),
+			want: []string{"browser-only global", "navigator", "clientOnlyPackages"},
+		},
+		{
+			name: "browser HTMLElement global",
+			err:  errors.New("ReferenceError: HTMLElement is not defined"),
+			want: []string{"browser-only global", "HTMLElement", "clientOnlyPackages"},
+		},
+		{
+			name: "Node Buffer global",
+			err:  errors.New("ReferenceError: Buffer is not defined"),
+			want: []string{"Node-only global", "Buffer", "pbssr/nodejs", "Go host"},
+		},
+		{
+			name: "Node process global",
+			err:  &runtime.JSError{Name: "ReferenceError", Message: "process is not defined"},
+			want: []string{"Node-only global", "process", "pbssr/nodejs", "Go host"},
+		},
+		{
+			name: "__dirname global",
+			err:  errors.New("ReferenceError: __dirname is not defined"),
+			want: []string{"Node-only global", "__dirname", "Go host", "pbssr/nodejs"},
+		},
+		{
+			name: "__filename global",
+			err:  errors.New("ReferenceError: __filename is not defined"),
+			want: []string{"Node-only global", "__filename", "Go host"},
+		},
+		{
+			name: "require global",
+			err:  errors.New("ReferenceError: require is not defined"),
+			want: []string{"Node-only global", "require", "Go host"},
+		},
+		{
+			name: "ungranted in-process fetch",
+			err:  errors.New("TypeError: fetch: GET /api/posts: subrequest is not allowed during SSR"),
+			want: []string{"fetch.AllowRoutes", "fetch.Config.AllowFetch", "-fixture"},
+		},
+		{
+			name: "disabled outbound fetch",
+			err:  errors.New("TypeError: fetch: GET https://example.com/: external network requests are disabled during SSR"),
+			want: []string{"fetch.AllowRoutes", "fetch.Config.AllowFetch", "-fixture"},
+		},
+		{
+			name: "denied outbound fetch",
+			err:  errors.New("TypeError: fetch: GET https://example.com/: outbound request is not allowed during SSR"),
+			want: []string{"fetch.AllowRoutes", "fetch.Config.AllowFetch", "-fixture"},
+		},
+		{
+			name: "client stub called",
+			err: &runtime.JSError{
+				Code:    "PBSSR_CLIENT_STUB_CALLED",
+				Message: "pbssr: client-only stub \"browser-charts.renderChart\" cannot be called during SSR",
+			},
+			want: []string{"PBSSR_CLIENT_STUB_CALLED", "client-only", "SSR", "client lifecycle", "replace"},
+		},
+		{
+			name: "node stream stub called",
+			err: &runtime.JSError{
+				Code:    "PBSSR_NODE_STREAM_UNSUPPORTED",
+				Message: "pbssr: \"Readable\" from \"node:stream\" is unavailable in the Goja SSR runtime",
+			},
+			want: []string{"PBSSR_NODE_STREAM_UNSUPPORTED", "SSR", "client lifecycle", "readable-stream"},
+		},
+		{
+			name: "unrelated error",
+			err:  errors.New("some other failure"),
+			want: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hint := runtimeHint(tc.err)
+			if len(tc.want) == 0 {
+				if hint != "" {
+					t.Fatalf("runtimeHint(%v) = %q, want empty", tc.err, hint)
+				}
+				return
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(hint, want) {
+					t.Fatalf("runtimeHint(%v) = %q, missing %q", tc.err, hint, want)
+				}
+			}
+		})
+	}
+
+	if hint := runtimeHint(nil); hint != "" {
+		t.Fatalf("runtimeHint(nil) = %q, want empty", hint)
+	}
+}
+
+func TestCheckRuntimeHintAppendedToStageErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	t.Run("browser global render failure", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		src := `globalThis.__PB_SSR__ = { fetch() { return new Response(String(window.location.href)); } };`
+		if err := os.WriteFile(bundle, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundle, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "render:") {
+			t.Fatalf("got %v, want render: error", err)
+		}
+		for _, want := range []string{"hint:", "browser-only global", "window", "clientOnlyPackages"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error=%q missing %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("ungranted fetch failure", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "entry.js")
+		src := `globalThis.__PB_SSR__ = { async fetch() { await fetch('https://example.com/'); return new Response('ok'); } };`
+		if err := os.WriteFile(bundle, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err := check(ctx, checkOptions{bundle: bundle, requestURL: "http://127.0.0.1/", wantStatus: 200, output: &out})
+		if err == nil || !strings.HasPrefix(err.Error(), "render:") {
+			t.Fatalf("got %v, want render: error", err)
+		}
+		for _, want := range []string{"hint:", "fetch.AllowRoutes", "fetch.Config.AllowFetch", "-fixture"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error=%q missing %q", err.Error(), want)
+			}
 		}
 	})
 }

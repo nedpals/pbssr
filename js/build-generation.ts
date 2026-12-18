@@ -82,7 +82,7 @@ function toPosixPath(value: string): string {
 
 function portablePath(manifestPath: string, field: string, value: unknown, required: boolean): string | undefined {
   if (value === undefined || value === '') {
-    if (required) throw new Error(`pb-ssr: build manifest ${manifestPath} is missing required field ${field}`);
+    if (required) throw new Error(`pbssr: build manifest ${manifestPath} is missing required field ${field}`);
     return undefined;
   }
   if (
@@ -93,7 +93,7 @@ function portablePath(manifestPath: string, field: string, value: unknown, requi
     value.includes('\0') ||
     value.split('/').some((part) => part === '' || part === '.' || part === '..')
   ) {
-    throw new Error(`pb-ssr: build manifest ${manifestPath} has invalid portable path ${JSON.stringify(value)} in ${field}`);
+    throw new Error(`pbssr: build manifest ${manifestPath} has invalid portable path ${JSON.stringify(value)} in ${field}`);
   }
   return value;
 }
@@ -101,7 +101,7 @@ function portablePath(manifestPath: string, field: string, value: unknown, requi
 function validatePublishManifest(manifestPath: string, data: Record<string, unknown>): Record<string, unknown> {
   const manifest = { ...data };
   const fail = (message: string): never => {
-    throw new Error(`pb-ssr: build manifest ${manifestPath}: ${message}`);
+    throw new Error(`pbssr: build manifest ${manifestPath}: ${message}`);
   };
   if (manifest.version !== 2) fail(`unsupported version ${JSON.stringify(manifest.version)} (expected 2)`);
   const kind = manifest.kind;
@@ -164,8 +164,8 @@ function validatePublishManifest(manifestPath: string, data: Record<string, unkn
 
 function assertStagedFile(filePath: string, label: string): void {
   const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
-  if (!stat || !stat.isFile()) throw new Error(`pb-ssr: build did not produce expected ${label} ${filePath}`);
-  if (stat.size === 0) throw new Error(`pb-ssr: build produced an empty ${label} ${filePath}`);
+  if (!stat || !stat.isFile()) throw new Error(`pbssr: build did not produce expected ${label} ${filePath}`);
+  if (stat.size === 0) throw new Error(`pbssr: build produced an empty ${label} ${filePath}`);
 }
 
 function validateStagedMap(mapPath: string): void {
@@ -174,10 +174,10 @@ function validateStagedMap(mapPath: string): void {
   try {
     parsed = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
   } catch (error) {
-    throw new Error(`pb-ssr: staged source map ${mapPath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`pbssr: staged source map ${mapPath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || (parsed as { version?: unknown }).version !== 3) {
-    throw new Error(`pb-ssr: staged source map ${mapPath} is not a valid version 3 source map`);
+    throw new Error(`pbssr: staged source map ${mapPath} is not a valid version 3 source map`);
   }
 }
 
@@ -312,7 +312,7 @@ interface StableBackup {
 function backupRegularFile(target: string, tag: string): StableBackup {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat) return { target };
-  if (!stat.isFile()) throw new Error(`pb-ssr: expected a regular file at stable path ${target}`);
+  if (!stat.isFile()) throw new Error(`pbssr: expected a regular file at stable path ${target}`);
   const backup = path.join(path.dirname(target), `.${path.basename(target)}.${tag}.bak`);
   try {
     // Prefer a metadata-only hardlink; fall back to copying on filesystems

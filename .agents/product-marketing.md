@@ -7,7 +7,7 @@
 
 **One-liner:** Peanut Butter Sandwich Spread Renderer (pbssr, aka PocketBase SSR) renders trusted Vite and JavaScript web apps inside a Go process using Goja, without running a separate Node.js server.
 **What it does:** The core Go library runs JavaScript Fetch handlers (`fetch(request, context) -> Response`) inside Goja VMs and serves rendered pages through `net/http`, while an optional PocketBase module (`pbssr/pocketbase`) integrates with PocketBase's router, record hooks, and lifecycle. Same-origin `fetch()` calls dispatch into your Go `http.Handler` in memory when granted; outbound `fetch()` is denied by default and uses dial-time address filtering on the built-in transport when granted. The `pbssr` npm package provides Vite build integration (`dist/client/` public, `dist/server/` private), server document assembly, and client hydration helpers. Separate APIs support email template rendering (`pbssr/email`) and direct Go-to-JS runtime calls (`pbssr/runtime`).
-**Product category:** Go SSR library and embedded JavaScript runtime integration.
+**Product category:** Server-side rendering library for Go applications.
 **Product type:** Open-source Go modules and npm package (`pbssr`).
 **Business model:** Free, open-source software (MIT).
 
@@ -64,7 +64,7 @@ State plainly what pbssr runs, where it runs, and what the Go host must configur
 ## Vocabulary & Language
 
 **Words to use:** single binary, Goja, in-process `fetch`, PocketBase, Vite, zero Node process at runtime, Fetch handler, explicit Fetch grants, fresh VMs by default, pooling for audited bundles, opt-in response caching for public pages.
-**Words to avoid:** next-gen, seamless, robust, revolutionary, magic, drop-in replacement for every framework, SSRF-safe (describe dial-time address filtering instead), strict sandbox (Goja is for trusted bundles).
+**Words to avoid:** next-gen, revolutionary, magic, drop-in replacement for every framework, SSRF-safe (describe dial-time address filtering instead), strict sandbox (Goja is for trusted bundles), and generic hype adjectives.
 
 ## Brand Voice
 
@@ -104,5 +104,5 @@ No customer quotes or third-party outcomes are approved for public copy. When pe
 ## Changelog
 
 - v3 (2026-12-18) Clarified VM reuse, cache ownership and SSR positioning.
-- v2 (2026-12-16) — Repositioned SSR as the lead use, clarified advanced runtime and email use, corrected AsyncLocalStorage scope, removed unsupported customer quotes and competitor claims, and reconciled v1 positioning depth (core problem, differentiators, objections, brand voice table) based on founder decisions.
-- v1 (2026-12-06) — Initial product marketing context auto-drafted from codebase and founder naming direction.
+- v2 (2026-12-16): Repositioned SSR as the lead use, clarified advanced runtime and email use, corrected AsyncLocalStorage scope, removed unsupported customer quotes and competitor claims, and reconciled v1 positioning depth (core problem, differentiators, objections, brand voice table) based on founder decisions.
+- v1 (2026-12-06): Initial product marketing context auto-drafted from codebase and founder naming direction.

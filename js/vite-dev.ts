@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
+import { createCompatibilityError } from './diagnostics.js';
 import { escapeHtml } from './server.js';
 import {
   buildAndPublishGojaBundle,
@@ -12,6 +13,7 @@ import {
   createPolyfillPlugin,
   extractFetchHandler,
   filterInheritedPlugins,
+  isClientOnlyModuleFile,
   resolvePluginOptions,
   shouldHandleDevRequest,
   tryResolveEntryPath,
@@ -114,11 +116,115 @@ export interface NodeDevSupport {
     opts?: { ssr?: boolean },
   ): Promise<string | { id: string } | null> | string | null;
   load(id: string): string | null;
+  transform?(
+    this: unknown,
+    code: string,
+    id: string,
+    opts?: { ssr?: boolean },
+  ): Promise<void> | void;
+}
+
+function isNodeModulesPath(value: string): boolean {
+  const clean = value.split('?', 1)[0] ?? value;
+  return clean.split(/[\\/]+/).some((segment) => segment === 'node_modules' || segment === '.pnpm');
+}
+
+function isAppSourceImporter(importer: string | undefined): importer is string {
+  if (!importer || importer.startsWith('\0')) return false;
+  return !isNodeModulesPath(importer);
+}
+
+function isAppSourceFile(id: string): boolean {
+  const clean = id.split('?', 1)[0] ?? id;
+  if (!clean || clean.startsWith('\0')) return false;
+  if (!path.isAbsolute(clean)) return false;
+  if (isNodeModulesPath(clean)) return false;
+  return /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(clean);
+}
+
+type AstRecord = Record<string, unknown>;
+
+function isAstRecord(value: unknown): value is AstRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stringLiteralValue(node: unknown): string | undefined {
+  if (typeof node === 'string') return node;
+  if (!isAstRecord(node)) return undefined;
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+  return undefined;
+}
+
+function collectImportSpecifiers(node: unknown, out: string[], seen: WeakSet<object>): void {
+  if (Array.isArray(node)) {
+    for (const child of node) collectImportSpecifiers(child, out, seen);
+    return;
+  }
+  if (!isAstRecord(node)) return;
+  if (seen.has(node)) return;
+  seen.add(node);
+
+  const type = node.type;
+  if (type === 'ImportDeclaration' && node.importKind !== 'type') {
+    const source = stringLiteralValue(node.source);
+    if (source) out.push(source);
+  } else if ((type === 'ExportNamedDeclaration' || type === 'ExportAllDeclaration') && node.exportKind !== 'type') {
+    const source = stringLiteralValue(node.source);
+    if (source) out.push(source);
+  } else if (type === 'ImportExpression') {
+    const source = stringLiteralValue(node.source);
+    if (source) out.push(source);
+  } else if (type === 'CallExpression') {
+    const callee = node.callee;
+    const isRequire = isAstRecord(callee) && callee.type === 'Identifier' && callee.name === 'require';
+    const isDynamicImport = isAstRecord(callee) && callee.type === 'Import';
+    if ((isRequire || isDynamicImport) && Array.isArray(node.arguments)) {
+      const source = stringLiteralValue(node.arguments[0]);
+      if (source) out.push(source);
+    }
+  }
+
+  for (const value of Object.values(node)) {
+    if (value && typeof value === 'object') collectImportSpecifiers(value, out, seen);
+  }
+}
+
+function extractImportSpecifiersFallback(code: string): string[] {
+  const specifiers: string[] = [];
+  const seen = new Set<string>();
+  const patterns = [
+    /\b(?:import|export)\s+(?:type\s+)?(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of code.matchAll(pattern)) {
+      const specifier = match[1];
+      if (specifier && !seen.has(specifier)) {
+        seen.add(specifier);
+        specifiers.push(specifier);
+      }
+    }
+  }
+  return specifiers;
+}
+
+function extractImportSpecifiers(code: string, parse?: (code: string) => unknown): string[] {
+  if (parse) {
+    try {
+      const out: string[] = [];
+      collectImportSpecifiers(parse(code), out, new WeakSet());
+      return [...new Set(out)];
+    } catch {
+      // Fall back to a lightweight scan when the parser is unavailable.
+    }
+  }
+  return extractImportSpecifiersFallback(code);
 }
 
 /**
  * Build the fast-Node dev support hooks (polyfills, native shims, client stubs,
- * and app:* boundary checks). Only used for explicit `dev.mode: 'node'`.
+ * and app-source boundary checks). Only used for explicit `dev.mode: 'node'`.
  */
 export function createNodeDevSupport(
   target: ResolvedPbSsrTarget,
@@ -132,6 +238,7 @@ export function createNodeDevSupport(
   const devStubPlugin = createClientStubPlugin(target.clientOnlyPackages, target.clientStubs);
   const devBoundaryGuard = createBoundaryGuardPlugin('ssr', {
     nativeModules: new Set(target.nativeModules.keys()),
+    root: getRoot,
   });
 
   const devPolyfillResolve = devPolyfillPlugin?.resolveId as
@@ -146,27 +253,45 @@ export function createNodeDevSupport(
     | ((id: string, importer?: string, opts?: { ssr?: boolean }) => string | null)
     | undefined;
 
-  return {
-    async resolveId(this: unknown, id, importer, opts) {
-      if (!opts?.ssr) return null;
-      if (devPolyfillResolve) {
-        const polyfilled = await devPolyfillResolve.call(this, id, importer);
-        if (polyfilled) return polyfilled as string | { id: string };
-      }
-      if (devNativeResolve) {
-        const nativeResolved = devNativeResolve(id);
-        if (nativeResolved) return nativeResolved;
-      }
-      if (devStubResolve) {
-        const stubbed = devStubResolve(id);
-        if (stubbed) return stubbed;
-      }
+  const resolveId = async function (
+    this: unknown,
+    id: string,
+    importer: string | undefined,
+    opts?: { ssr?: boolean },
+  ): Promise<string | { id: string } | null> {
+    if (!opts?.ssr) return null;
+    if (devPolyfillResolve) {
+      const polyfilled = await devPolyfillResolve.call(this, id, importer);
+      if (polyfilled) return polyfilled as string | { id: string };
+    }
+    if (devNativeResolve) {
+      const nativeResolved = devNativeResolve(id);
+      if (nativeResolved) return nativeResolved;
+    }
+    if (devStubResolve) {
+      const stubbed = devStubResolve(id);
+      if (stubbed) return stubbed;
+    }
+    if (target.enforceBoundaries && devBoundaryResolve) {
       const cleanId = id.split('?', 1)[0] ?? id;
-      if (target.enforceBoundaries && cleanId.startsWith('app:') && devBoundaryResolve) {
+      if (cleanId.startsWith('app:')) {
         return devBoundaryResolve(id, importer, opts);
       }
-      return null;
-    },
+      if (isClientOnlyModuleFile(cleanId)) {
+        if (!importer || !isNodeModulesPath(importer)) {
+          return devBoundaryResolve(id, importer, opts);
+        }
+        return null;
+      }
+      if (isAppSourceImporter(importer)) {
+        return devBoundaryResolve(id, importer, opts);
+      }
+    }
+    return null;
+  };
+
+  return {
+    resolveId,
     load(id) {
       if (devPolyfillLoad) {
         const polyfilled = devPolyfillLoad(id);
@@ -180,6 +305,16 @@ export function createNodeDevSupport(
         return devStubLoad(id);
       }
       return null;
+    },
+    async transform(this: unknown, code, id, opts) {
+      if (opts?.ssr === false) return;
+      if (!target.enforceBoundaries) return;
+      if (!isAppSourceFile(id)) return;
+      const parse = (this as { parse?: (code: string) => unknown } | undefined)?.parse;
+      const specifiers = extractImportSpecifiers(code, typeof parse === 'function' ? parse.bind(this) : undefined);
+      for (const specifier of specifiers) {
+        await resolveId.call(this, specifier, id, { ssr: true });
+      }
     },
   };
 }
@@ -281,7 +416,7 @@ export async function configureNativeDevServer(
             ? await server.transformIndexHtml('/', fs.readFileSync(indexHtmlPath, 'utf8'))
             : undefined;
           if (isClosed()) {
-            throw new Error('pb-ssr: dev server closed before publish');
+            throw new Error('pbssr: dev server closed before publish');
           }
           if (transformed !== undefined) {
             return { path: path.join(clientOutDirAbs, 'index.html'), content: transformed };
@@ -294,7 +429,7 @@ export async function configureNativeDevServer(
       setRevision(nextRevision);
       const durationMs = Date.now() - started;
       config.logger.info(
-        `[pb-ssr] native Goja SSR bundle published (rev ${nextRevision}, ${durationMs}ms) -> ${path.relative(config.root, outAbs)}`,
+        `[pbssr] native Goja SSR bundle published (rev ${nextRevision}, ${durationMs}ms) -> ${path.relative(config.root, outAbs)}`,
       );
       options.dev.onBuild?.({
         ok: true,
@@ -313,7 +448,7 @@ export async function configureNativeDevServer(
           ? ` Last successful publication was rev ${revision}.`
           : ' No valid bundle has been published yet.';
       config.logger.error(
-        `[pb-ssr] native Goja SSR rebuild failed (${durationMs}ms): ${error.message}.${revisionNote} (Native mode does not fall back to Node SSR.)`,
+        `[pbssr] native Goja SSR rebuild failed (${durationMs}ms): ${error.message}.${revisionNote} (Native mode does not fall back to Node SSR.)`,
       );
       options.dev.onBuild?.({
         ok: false,
@@ -398,7 +533,7 @@ export async function configureNativeDevServer(
   };
 
   config.logger.info(
-    `[pb-ssr] native Goja dev mode enabled: watching SSR bundle -> ${path.relative(config.root, outAbs)} (Go owns SSR; Node SSR middleware disabled)`,
+    `[pbssr] native Goja dev mode enabled: watching SSR bundle -> ${path.relative(config.root, outAbs)} (Go owns SSR; Node SSR middleware disabled)`,
   );
 
   await triggerBuild();
@@ -410,6 +545,133 @@ export interface SsrDevServerOptions {
   resolved: ResolvedPbSsrConfig;
   rootOutDir: string;
   getResolvedConfig: () => ResolvedConfig | undefined;
+}
+
+function devErrorHints(error: Error): string[] {
+  const hints = (error as { hints?: unknown }).hints;
+  if (Array.isArray(hints)) {
+    const filtered = hints.filter((hint): hint is string => typeof hint === 'string' && hint.trim() !== '');
+    if (filtered.length > 0) return filtered;
+  }
+  const lines = error.message.split('\n');
+  const start = lines.findIndex((line) => line.trim() === 'Suggested fixes:');
+  if (start !== -1) {
+    const parsed: string[] = [];
+    for (const line of lines.slice(start + 1)) {
+      const trimmed = line.trim();
+      if (trimmed === '') continue;
+      const match = /^-\s+(.*)$/.exec(trimmed);
+      if (match?.[1]) {
+        parsed.push(match[1]);
+      } else {
+        break;
+      }
+    }
+    if (parsed.length > 0) return parsed;
+  }
+
+  const message = error.message;
+  if (message.includes('PBSSR_CLIENT_STUB_CALLED') || message.includes('client-only stub')) {
+    return [
+      'A client-only stubbed dependency executed during SSR. Gate it behind a client lifecycle (useEffect/onMount) or replace the stub with a server-compatible implementation.',
+    ];
+  }
+  if (message.includes('PBSSR_NODE_STREAM_UNSUPPORTED')) {
+    return [
+      'A stubbed node:stream API executed during SSR. Use Web Streams, gate it behind a client lifecycle, or alias node:stream to readable-stream via ssr.polyfills.',
+    ];
+  }
+  const browserGlobal = /(?:window|document|localStorage|navigator|HTMLElement|Element|MutationObserver) is not defined/.exec(message);
+  if (browserGlobal) {
+    return [
+      'Move browser-only code into useEffect or a client mount, or stub the dependency with clientOnlyPackages/clientStubs.',
+    ];
+  }
+  const nodeGlobal = /(?:Buffer|process|__dirname|__filename|require) is not defined/.exec(message);
+  if (nodeGlobal) {
+    return [
+      'Use pbssr/nodejs for Buffer/process support or move Node and OS work to your Go host.',
+    ];
+  }
+  if (message.includes('not allowed during SSR') || message.includes('network requests are disabled')) {
+    return [
+      'Configure fetch.AllowRoutes / fetch.Config.AllowFetch on the Go host, or pass -fixture to pbssr-check when testing.',
+    ];
+  }
+  return ['Inspect the stack trace above, fix the failing server module, and save a file to reload this page.'];
+}
+
+function devErrorImportChain(error: Error): string[] {
+  const chain = (error as { importChain?: unknown }).importChain;
+  if (Array.isArray(chain) && chain.every((item) => typeof item === 'string')) {
+    return chain;
+  }
+  const match = /Import chain:\s*([^\n]+)/.exec(error.message);
+  if (!match?.[1]) return [];
+  return match[1]
+    .split(' -> ')
+    .map((item) => item.trim())
+    .filter((item) => item !== '');
+}
+
+function renderDevSsrErrorHtml(input: {
+  method: string;
+  url: string;
+  message: string;
+  stack: string;
+  chain: string[];
+  hints: string[];
+}): string {
+  const chainLine = input.chain.length > 0 ? `Import chain: ${input.chain.join(' -> ')}` : '';
+  const stackParts = [chainLine, input.stack.trim() || input.message].filter((part) => part !== '');
+  const hintsHtml = input.hints.length > 0
+    ? `<section aria-labelledby="hints-heading">
+      <h2 id="hints-heading">Suggested fixes</h2>
+      <ul class="hints">${input.hints.map((hint) => `<li>${escapeHtml(hint)}</li>`).join('')}</ul>
+    </section>`
+    : '';
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PBSSR dev SSR error</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f8fafc; color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5; }
+    .page { max-width: 880px; margin: 0 auto; padding: 48px 24px 64px; }
+    .eyebrow { margin: 0 0 12px; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #b91c1c; }
+    h1 { margin: 0 0 12px; font-size: clamp(1.75rem, 4vw, 2.25rem); line-height: 1.2; letter-spacing: -0.02em; }
+    .lede { margin: 0 0 32px; max-width: 68ch; color: #334155; font-size: 1rem; }
+    h2 { margin: 0 0 8px; font-size: 0.9375rem; letter-spacing: 0.01em; color: #1e293b; }
+    section { margin: 0 0 24px; }
+    .code { margin: 0; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8125rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
+    .hints { margin: 0; padding-left: 1.25rem; color: #1e293b; }
+    .hints li { margin: 0 0 6px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.875em; }
+    .footnote { margin: 32px 0 0; padding-top: 16px; border-top: 1px solid #cbd5e1; color: #475569; font-size: 0.875rem; }
+  </style>
+</head>
+<body>
+  <main class="page" role="alert" aria-labelledby="title">
+    <p class="eyebrow">PBSSR · Node dev SSR</p>
+    <h1 id="title">Server-side rendering failed</h1>
+    <p class="lede">The request to <code>${escapeHtml(input.method)} ${escapeHtml(input.url)}</code> failed while rendering in Node.js dev mode. PBSSR returned HTTP 500 instead of silently serving the client shell.</p>
+    <section aria-labelledby="error-heading">
+      <h2 id="error-heading">Error</h2>
+      <pre class="code" tabindex="0">${escapeHtml(input.message)}</pre>
+    </section>
+    <section aria-labelledby="stack-heading">
+      <h2 id="stack-heading">Stack and import chain</h2>
+      <pre class="code" tabindex="0">${escapeHtml(stackParts.join('\n\n'))}</pre>
+    </section>
+    ${hintsHtml}
+    <p class="footnote">Production SSR runs in Goja. Use <code>dev: { mode: 'native' }</code> or <code>pbssr-check</code> to verify the Goja runtime. Saving a file reloads this page automatically.</p>
+  </main>
+  <script type="module" src="/@vite/client"></script>
+</body>
+</html>`;
 }
 
 export async function configureSsrDevServer(
@@ -430,6 +692,11 @@ export async function configureSsrDevServer(
   installDevFetchWrapper();
   const devContextFactory = opts.dev.context;
   const target = opts.target;
+  const fallbackToSpa = opts.dev.fallbackToSpa === true;
+
+  server.config.logger.info(
+    '[pbssr] Vite dev SSR runs in Node.js; use dev: { mode: "native" } or pbssr-check to verify the production Goja runtime.',
+  );
 
   server.middlewares.use(async (req, res, next) => {
     const url = req.url ?? '/';
@@ -443,16 +710,61 @@ export async function configureSsrDevServer(
       return next();
     }
 
+    const entryLabel = entryAbs.startsWith('\0') || entryAbs.startsWith('/@')
+      ? entryAbs
+      : path.relative(server.config.root, entryAbs).split(path.sep).join('/');
+
+    const failDevSsr = (error: Error): void => {
+      server.ssrFixStacktrace(error);
+      server.config.logger.error(String(error.stack ?? error.message));
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (fallbackToSpa) {
+        res.setHeader('X-PBSSR-Runtime', 'node-dev-fallback');
+        res.setHeader('X-PBSSR-Dev-Error', '1');
+        return next();
+      }
+      try {
+        server.ws.send({
+          type: 'error',
+          err: {
+            message: error.message,
+            stack: error.stack ?? error.message,
+            id: entryAbs,
+          },
+        });
+      } catch {
+        // Ignore websocket send failures when no client is connected.
+      }
+      const html = renderDevSsrErrorHtml({
+        method: req.method ?? 'GET',
+        url,
+        message: error.message,
+        stack: error.stack ?? error.message,
+        chain: devErrorImportChain(error),
+        hints: devErrorHints(error),
+      });
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-PBSSR-Runtime', 'node-dev-error');
+      res.end(req.method === 'HEAD' ? undefined : html);
+    };
+
     try {
       const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
       const template = await server.transformIndexHtml(url, rawHtml);
       const mod = await server.ssrLoadModule(entryAbs);
       const handler = extractFetchHandler(mod);
       if (!handler) {
-        server.config.logger.warn(
-          `[pb-ssr] SSR entry ${path.relative(server.config.root, entryAbs)} does not export a Fetch handler (expected a default function, default.fetch, or named fetch export). Falling back to client-only HTML.`,
-        );
-        return next();
+        throw createCompatibilityError({
+          headline: `pbssr: SSR entry ${entryLabel} does not export a Fetch handler (expected a default function, default.fetch, or named fetch export).`,
+          why: 'The dev SSR middleware could not find a callable Fetch handler to render this request.',
+          fixes: [
+            `Export a default function, default.fetch, or named fetch(request, context) from ${entryLabel}.`,
+          ],
+        });
       }
 
       const protocol = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
@@ -468,10 +780,13 @@ export async function configureSsrDevServer(
         () => handler(request, context),
       );
       if (!(response instanceof Response)) {
-        server.config.logger.warn(
-          `[pb-ssr] SSR entry ${path.relative(server.config.root, entryAbs)} returned ${response === null ? 'null' : typeof response} instead of a Response. Falling back to client-only HTML.`,
-        );
-        return next();
+        throw createCompatibilityError({
+          headline: `pbssr: SSR entry ${entryLabel} returned ${response === null ? 'null' : typeof response} instead of a Response.`,
+          why: 'A dev SSR handler must resolve to a Web Response object.',
+          fixes: [
+            'Return a Response object from the Fetch handler, for example new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }).',
+          ],
+        });
       }
 
       res.statusCode = response.status;
@@ -485,6 +800,7 @@ export async function configureSsrDevServer(
       if (setCookies.length > 0) {
         res.setHeader('set-cookie', setCookies);
       }
+      res.setHeader('X-PBSSR-Runtime', 'node-dev');
 
       if (req.method === 'HEAD' || !response.body) {
         res.end();
@@ -499,15 +815,7 @@ export async function configureSsrDevServer(
       }
       res.end();
     } catch (err) {
-      if (err instanceof Error) {
-        server.ssrFixStacktrace(err);
-      }
-      server.config.logger.error(String(err instanceof Error ? err.stack ?? err.message : err));
-      if (!res.headersSent) {
-        next();
-      } else {
-        res.end();
-      }
+      failDevSsr(err instanceof Error ? err : new Error(String(err)));
     }
   });
 }
@@ -645,7 +953,7 @@ export function configureEmailPreviewServer(
     if (!entryAbs) {
       res.statusCode = 404;
       res.setHeader('content-type', 'text/plain; charset=utf-8');
-      res.end('pb-ssr: email entry not found. Create src/entry-email.tsx or set pbssr({ email: { entry } }).');
+      res.end('pbssr: email entry not found. Create src/entry-email.tsx or set pbssr({ email: { entry } }).');
       return;
     }
 
@@ -655,7 +963,7 @@ export function configureEmailPreviewServer(
       if (!bundle) {
         res.statusCode = 500;
         res.setHeader('content-type', 'text/plain; charset=utf-8');
-        res.end('pb-ssr: email entry does not export a defineEmails() bundle.');
+        res.end('pbssr: email entry does not export a defineEmails() bundle.');
         return;
       }
 

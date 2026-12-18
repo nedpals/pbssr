@@ -11,6 +11,7 @@ import {
   publishStagedGojaRevision,
   type PublishStagedGojaRevisionOptions,
 } from './build-generation.js';
+import { createCompatibilityError, createImportChainTracker } from './diagnostics.js';
 
 export const DEFAULT_ENTRY_CANDIDATES = [
   'src/entry-server.tsx',
@@ -26,18 +27,18 @@ export const DEFAULT_LIBRARY_ENTRY_CANDIDATES = [
   'src/entry-library.js',
 ] as const;
 
-export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pb-ssr/, /^vite-plugin-pwa/];
+export const DEFAULT_EXCLUDE_PLUGINS: Array<string | RegExp> = [/^pbssr/, /^vite-plugin-pwa/];
 
 export const DEFAULT_CONDITIONS = ['worker', 'browser', 'module', 'import', 'default'];
 
 export const PBSSR_CLIENT_STUB_CALLED = 'PBSSR_CLIENT_STUB_CALLED';
 export const PBSSR_NATIVE_MODULE_UNAVAILABLE = 'PBSSR_NATIVE_MODULE_UNAVAILABLE';
 
-const STUB_PREFIX = '\0pb-ssr-stub:';
-const POLYFILL_PREFIX = '\0pb-ssr-polyfill:';
-const NATIVE_BRIDGE_PREFIX = '\0pb-ssr-native:';
-const NATIVE_DEV_SHIM_PREFIX = '\0pb-ssr-native-dev-shim:';
-const NATIVE_DEV_MISSING_PREFIX = '\0pb-ssr-native-dev-missing:';
+const STUB_PREFIX = '\0pbssr-stub:';
+const POLYFILL_PREFIX = '\0pbssr-polyfill:';
+const NATIVE_BRIDGE_PREFIX = '\0pbssr-native:';
+const NATIVE_DEV_SHIM_PREFIX = '\0pbssr-native-dev-shim:';
+const NATIVE_DEV_MISSING_PREFIX = '\0pbssr-native-dev-missing:';
 
 const INTERNAL_DEV_PREFIX = /^\/(?:api\/|_\/|@|src\/|node_modules\/|__vite|__emails(?:\/|$))/;
 const CLIENT_FORBIDDEN_MODULES = new Set([
@@ -51,6 +52,31 @@ const NODE_BUILTINS = new Set(
   builtinModules.flatMap((mod) => (mod.startsWith('node:') ? [mod, mod.slice(5)] : [mod, `node:${mod}`])),
 );
 const NODEJS_POLYFILL_MODULES = new Set(['buffer', 'util', 'url']);
+const FILE_OS_BUILTINS = new Set([
+  'child_process',
+  'cluster',
+  'dgram',
+  'dns',
+  'dns/promises',
+  'fs',
+  'fs/promises',
+  'inspector',
+  'module',
+  'net',
+  'os',
+  'path',
+  'path/posix',
+  'path/win32',
+  'perf_hooks',
+  'readline',
+  'repl',
+  'tls',
+  'tty',
+  'v8',
+  'vm',
+  'worker_threads',
+  'zlib',
+]);
 
 const JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const RESERVED_EXPORT_NAMES = new Set([
@@ -274,7 +300,7 @@ export function createFailFastStubSource(specifier: string, options: ClientStubO
   const exportsList: string[] = [];
   const seen = new Set<string>();
   for (const name of options.exports ?? []) {
-    validateExportName('pb-ssr', specifier, name);
+    validateExportName('pbssr', specifier, name);
     if (!seen.has(name)) {
       seen.add(name);
       exportsList.push(name);
@@ -354,71 +380,126 @@ export function isClientOnlyModuleFile(value: string): boolean {
   return /\.client(?:\.[^\\/]+)?$/i.test(base);
 }
 
-function moduleBoundaryMessage(role: 'client' | 'ssr', specifier: string, importer?: string): string {
-  const suffix = importer ? ` (imported from ${importer})` : '';
-  if (role === 'client') {
-    return `pb-ssr: cannot import server-only .server.* module "${specifier}" in browser client code${suffix}. Move server logic out of the browser graph or keep it behind a server-only entry.`;
+function nodeBuiltinFixes(cleanId: string, bareId: string): string[] {
+  const fixes: string[] = [];
+  if (bareId === 'stream') {
+    fixes.push(
+      'For unused node:stream barrel imports, spread nodeStreamStubs() from "pbssr/vite" into ssr.clientStubs. If Node streams execute at runtime, alias "node:stream" to "readable-stream" via ssr.polyfills.',
+    );
+  } else if (NODEJS_POLYFILL_MODULES.has(bareId)) {
+    fixes.push(`Use "pbssr/nodejs" instead of "${cleanId}" for buffer, util, or url support.`);
+  } else if (FILE_OS_BUILTINS.has(bareId)) {
+    fixes.push(
+      'Move file system, path, OS, or subprocess work to your Go backend and pass results through the render context or an in-process fetch() route.',
+    );
+  } else if (bareId === 'crypto') {
+    fixes.push('Use Web Crypto (crypto.subtle) in the runtime or move Node cryptography work to your Go backend.');
+  } else if (bareId === 'http' || bareId === 'https' || bareId === 'http2') {
+    fixes.push('Use fetch() with explicit host grants instead of Node HTTP clients, or move network work to your Go backend.');
   }
-  return `pb-ssr: cannot import client-only .client.* module "${specifier}" in a server/email/library graph${suffix}. Move browser-only code to a client entry or effect; .client.* modules are only available to the browser build.`;
+  fixes.push(
+    'Remove the Node dependency, provide a compatible implementation via ssr.polyfills, or stub unreachable imports with clientOnlyPackages/clientStubs.',
+  );
+  return fixes;
 }
 
 /**
  * Create a resolveId guard plugin that enforces import boundaries:
  * - `client`: rejects server/build-only entrypoints, `.server.*` files, and native modules in browser code.
  * - `ssr`: rejects unstubbed Node.js built-in modules, `.client.*` files, and undeclared `app:*` native imports in Goja bundles.
+ *
+ * The guard records static import relationships and formats every compatibility
+ * error with a project-relative import chain, reason, and suggested fixes.
  */
 export function createBoundaryGuardPlugin(
   mode: 'client' | 'ssr',
-  options?: { nativeModules?: ReadonlySet<string> },
+  options?: { nativeModules?: ReadonlySet<string>; root?: string | (() => string) },
 ): Plugin {
   const nativeSpecifiers = options?.nativeModules;
+  const tracker = createImportChainTracker({ root: options?.root });
   return {
-    name: `pb-ssr-boundary-guard-${mode}`,
+    name: `pbssr-boundary-guard-${mode}`,
     enforce: 'pre',
     resolveId(id, importer, opts) {
       if (id.startsWith('\0')) return null;
       const cleanId = id.split('?', 1)[0] ?? id;
-      const fromSuffix = importer ? ` (imported from ${importer})` : '';
+      const fromSuffix = importer ? ` (imported from ${tracker.display(importer)})` : '';
+      const chain = () => tracker.chainFor(tracker.displayTarget(cleanId, importer), importer);
 
       if (mode === 'client') {
         if (opts?.ssr) return null;
         if (isServerOnlyModuleFile(cleanId)) {
-          throw new Error(moduleBoundaryMessage('client', cleanId, importer));
+          throw createCompatibilityError({
+            headline: `pbssr: cannot import server-only .server.* module "${cleanId}" in browser client code${fromSuffix}.`,
+            chain: chain(),
+            why: 'Server-only .server.* modules are excluded from the browser build and would leak server code or break bundling.',
+            fixes: [
+              'Move server logic out of the browser graph or keep it behind a server-only entry.',
+              'Pass serializable data from the server entry instead of importing server modules from client code.',
+            ],
+          });
         }
         if (CLIENT_FORBIDDEN_MODULES.has(cleanId)) {
-          throw new Error(
-            `pb-ssr: cannot import server-only module "${cleanId}" in browser code${fromSuffix}. Move server logic to src/entry-server.* or a server-only module.`,
-          );
+          throw createCompatibilityError({
+            headline: `pbssr: cannot import server-only module "${cleanId}" in browser code${fromSuffix}.`,
+            chain: chain(),
+            why: 'This module only runs in the server or Goja runtime and is not available in the browser client graph.',
+            fixes: [
+              'Move server logic to src/entry-server.* or a server-only module.',
+              'Pass serializable data to the client instead of importing server-only APIs.',
+            ],
+          });
         }
         if (cleanId.startsWith('app:') || (nativeSpecifiers && nativeSpecifiers.has(cleanId))) {
-          throw new Error(
-            `pb-ssr: cannot import native module "${cleanId}" in browser code${fromSuffix}. Native modules are only available in the server/Goja runtime.`,
-          );
+          throw createCompatibilityError({
+            headline: `pbssr: cannot import native module "${cleanId}" in browser code${fromSuffix}.`,
+            chain: chain(),
+            why: 'Native modules are only available in the server/Goja runtime.',
+            fixes: [
+              'Keep native imports in server code and pass serializable data to the browser.',
+              'Remove the native import from client-reachable modules.',
+            ],
+          });
         }
+        tracker.recordCandidates(cleanId, undefined, importer);
         return null;
       }
 
       if (isClientOnlyModuleFile(cleanId)) {
-        throw new Error(moduleBoundaryMessage('ssr', cleanId, importer));
+        throw createCompatibilityError({
+          headline: `pbssr: cannot import client-only .client.* module "${cleanId}" in a server/email/library graph${fromSuffix}.`,
+          chain: chain(),
+          why: 'Browser-only .client.* modules are not part of the server, email, or library graph and depend on browser globals that Goja does not provide.',
+          fixes: [
+            'Move browser-only code to a client entry or an effect; .client.* modules are only available to the browser build.',
+            'If the import only supplies types or dead code, remove it, or stub the package with clientOnlyPackages/clientStubs and provide a server implementation via ssr.polyfills.',
+          ],
+        });
       }
 
       if (cleanId.startsWith('app:')) {
-        throw new Error(
-          `pb-ssr: undeclared native import "${cleanId}"${fromSuffix}. Declare it in ssr.nativeModules (or nativeModules) and register it in nodejs.Options.NativeModules.`,
-        );
+        throw createCompatibilityError({
+          headline: `pbssr: undeclared native import "${cleanId}"${fromSuffix}.`,
+          chain: chain(),
+          why: 'app:* specifiers must be declared so PBSSR can bridge them to your Go host instead of trying to bundle them.',
+          fixes: [
+            `Declare "${cleanId}" in ssr.nativeModules (or nativeModules) and register it in nodejs.Options.NativeModules.`,
+            `For dev.mode: 'node', add devShim or devShimPath to the "${cleanId}" nativeModules entry.`,
+          ],
+        });
       }
 
       if (cleanId.startsWith('node:') || NODE_BUILTINS.has(cleanId)) {
         const bareId = cleanId.startsWith('node:') ? cleanId.slice(5) : cleanId;
-        const nodejsHint = NODEJS_POLYFILL_MODULES.has(bareId)
-          ? `, or use "pbssr/nodejs" instead of "${cleanId}"`
-          : bareId === 'stream'
-            ? ', use nodeStreamStubs() from "pbssr/vite" for unused barrel imports, or alias to "readable-stream" via ssr.polyfills if Node streams are called at runtime'
-            : '';
-        throw new Error(
-          `pb-ssr: Goja SSR runtime does not include Node.js built-in "${cleanId}"${fromSuffix}. Remove the Node dependency, provide a compatible implementation via ssr.polyfills, or stub unreachable imports with clientOnlyPackages/clientStubs${nodejsHint}.`,
-        );
+        throw createCompatibilityError({
+          headline: `pbssr: Goja SSR runtime does not include Node.js built-in "${cleanId}"${fromSuffix}.`,
+          chain: chain(),
+          why: 'Goja does not include Node.js built-in modules. Production SSR bundles execute inside your Go process without a Node.js runtime.',
+          fixes: nodeBuiltinFixes(cleanId, bareId),
+        });
       }
+
+      tracker.recordCandidates(cleanId, undefined, importer);
       return null;
     },
   };
@@ -432,84 +513,41 @@ export function createBoundaryGuardPlugin(
  */
 export function createImportBoundaryGuardPlugin(options: {
   role: 'client' | 'ssr';
+  root?: string | (() => string);
 }): Plugin {
   const role = options.role;
-  const importerOf = new Map<string, string>();
+  const tracker = createImportChainTracker({ root: options.root });
   const normalize = (id: string) => id.split('?', 1)[0] ?? id;
   const forbidden = (id: string) => (role === 'client' ? isServerOnlyModuleFile(id) : isClientOnlyModuleFile(id));
 
-  const record = (key: string | undefined, importer: string | undefined): void => {
-    if (!key || !importer) return;
-    const cleanKey = normalize(key);
-    const cleanImporter = normalize(importer);
-    if (!cleanKey || cleanKey.startsWith('\0') || cleanImporter.startsWith('\0')) return;
-    if (!importerOf.has(cleanKey)) importerOf.set(cleanKey, cleanImporter);
-  };
-
-  const recordCandidates = (rawId: string, resolvedId: string | undefined, importer: string | undefined): void => {
-    record(resolvedId, importer);
-    record(rawId, importer);
-    if (!importer) return;
-    if (!rawId.startsWith('.') && !path.isAbsolute(rawId)) return;
-    const base = path.resolve(path.dirname(normalize(importer)), rawId);
-    for (const candidate of [
-      base,
-      `${base}.ts`,
-      `${base}.tsx`,
-      `${base}.js`,
-      `${base}.jsx`,
-      `${base}.mjs`,
-      `${base}.cjs`,
-      `${base}.json`,
-      `${base}/index.ts`,
-      `${base}/index.tsx`,
-      `${base}/index.js`,
-      `${base}/index.jsx`,
-    ]) {
-      record(candidate, importer);
-    }
-  };
-
-  const chainFor = (target: string, importer: string | undefined): string[] => {
-    const chain: string[] = [];
-    const seen = new Set<string>();
-    let current = importer ? normalize(importer) : undefined;
-    while (current && !seen.has(current)) {
-      seen.add(current);
-      chain.push(current);
-      current = importerOf.get(current);
-    }
-    chain.reverse();
-    chain.push(normalize(target));
-    return chain;
-  };
-
-  const displayTarget = (target: string, importer: string | undefined): string => {
-    const clean = normalize(target);
-    if (!importer || (!clean.startsWith('.') && !path.isAbsolute(clean))) return clean;
-    const resolved = path.isAbsolute(clean) ? clean : path.resolve(path.dirname(normalize(importer)), clean);
-    for (const candidate of [resolved, `${resolved}.ts`, `${resolved}.tsx`, `${resolved}.js`, `${resolved}.jsx`, `${resolved}.mjs`, `${resolved}.cjs`]) {
-      if (fs.existsSync(candidate)) return candidate;
-    }
-    return resolved;
-  };
-
   const fail = (target: string | undefined, importer: string | undefined): never => {
-    const label = target ? displayTarget(target, importer) : '<unknown>';
-    const chain = chainFor(label, importer);
+    const label = target ? tracker.displayTarget(target, importer) : '<unknown>';
+    const chain = tracker.chainFor(label, importer);
     const kind = role === 'client' ? 'server-only .server.* module' : 'client-only .client.* module';
     const graph = role === 'client' ? 'browser client graph' : 'server/email/library graph';
-    const advice = role === 'client'
-      ? 'Move the server import out of client-reachable code or pass serializable data from the server entry.'
-      : 'Move browser-only code into a client entry or an effect; .client.* modules are only allowed in browser builds.';
-    throw new Error(
-      `pb-ssr: import boundary violation: cannot import ${kind} "${label}" into the ${graph}. ` +
-        `Import chain: ${chain.join(' -> ')}. ${advice}`,
-    );
+    const why = role === 'client'
+      ? 'Server-only .server.* modules are excluded from the browser build and would leak server code or break bundling.'
+      : 'Browser-only .client.* modules are not part of the server, email, or library graph and depend on browser globals that Goja does not provide.';
+    const fixes = role === 'client'
+      ? [
+          'Move the server import out of client-reachable code or pass serializable data from the server entry.',
+          'Keep server logic in src/entry-server.* or a server-only module.',
+        ]
+      : [
+          'Move browser-only code into a client entry or an effect; .client.* modules are only allowed in browser builds.',
+          'If the import only supplies types or dead code, remove it, or stub the package with clientOnlyPackages/clientStubs and provide a server implementation via ssr.polyfills.',
+        ];
+    throw createCompatibilityError({
+      headline: `pbssr: import boundary violation: cannot import ${kind} "${label}" into the ${graph}. Import chain: ${chain.join(' -> ')}.`,
+      chain,
+      includeChainLine: false,
+      why,
+      fixes,
+    });
   };
 
   return {
-    name: `pb-ssr-import-boundary-${role}`,
+    name: `pbssr-import-boundary-${role}`,
     enforce: 'pre',
     async resolveId(id, importer, opts) {
       if (id.startsWith('\0')) return null;
@@ -531,14 +569,14 @@ export function createImportBoundaryGuardPlugin(options: {
       if (resolvedId && forbidden(resolvedId)) {
         fail(resolvedId, importer ?? cleanId);
       }
-      recordCandidates(cleanId, resolvedId, importer);
+      tracker.recordCandidates(cleanId, resolvedId, importer);
       return null;
     },
     load(id, opts?: { ssr?: boolean }) {
       const envName = (this as { environment?: { name?: string } } | undefined)?.environment?.name;
       if (role === 'client' && (opts?.ssr || envName === 'ssr')) return null;
       if (forbidden(id)) {
-        fail(id, importerOf.get(normalize(id)));
+        fail(id, tracker.importerFor(normalize(id)));
       }
       return null;
     },
@@ -554,7 +592,7 @@ export function createPolyfillPlugin(
 ): Plugin {
   const resolveRoot = () => (typeof root === 'function' ? root() : root);
   return {
-    name: 'pb-ssr-polyfill',
+    name: 'pbssr-polyfill',
     enforce: 'pre',
     async resolveId(id, importer) {
       if (id.startsWith('\0')) return null;
@@ -574,7 +612,7 @@ export function createPolyfillPlugin(
         const resolved = await this.resolve(entry.path, importer, { skipSelf: true });
         if (resolved) return resolved;
         throw new Error(
-          `pb-ssr: could not resolve polyfill target ${JSON.stringify(entry.path)} for specifier ${JSON.stringify(cleanId)}`,
+          `pbssr: could not resolve polyfill target ${JSON.stringify(entry.path)} for specifier ${JSON.stringify(cleanId)}`,
         );
       }
       return null;
@@ -661,7 +699,7 @@ export function createNativeModuleBridgePlugin(
 ): Plugin {
   const resolveRoot = () => (typeof root === 'function' ? root() : root);
   return {
-    name: `pb-ssr-native-bridge-${mode}`,
+    name: `pbssr-native-bridge-${mode}`,
     enforce: 'pre',
     resolveId(id) {
       if (id.startsWith('\0')) return null;
@@ -710,7 +748,7 @@ export function createClientStubPlugin(
   clientStubs: Record<string, ClientStubEntry> = {},
 ): Plugin {
   return {
-    name: 'pb-ssr-client-stub',
+    name: 'pbssr-client-stub',
     enforce: 'pre',
     resolveId(id) {
       if (id.startsWith('\0')) return null;
@@ -824,13 +862,13 @@ export function resolveEntryPath(root: string, entry?: string): string {
 
   if (entry !== undefined) {
     throw new Error(
-      `pb-ssr: server entry is missing: ${path.resolve(root, entry)}. Create it exporting a default fetch(request, context) handler, or update pbssr({ ssr: { entry: '...' } }) in your Vite config.`,
+      `pbssr: server entry is missing: ${path.resolve(root, entry)}. Create it exporting a default fetch(request, context) handler, or update pbssr({ ssr: { entry: '...' } }) in your Vite config.`,
     );
   }
 
   const fallbackAbs = path.resolve(root, DEFAULT_ENTRY_CANDIDATES[0]);
   throw new Error(
-    `pb-ssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting a default fetch(request, context) handler, or set pbssr({ ssr: { entry: '...' } }) in your Vite config.`,
+    `pbssr: server entry is missing: ${fallbackAbs} (also checked ${DEFAULT_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting a default fetch(request, context) handler, or set pbssr({ ssr: { entry: '...' } }) in your Vite config.`,
   );
 }
 
@@ -843,13 +881,13 @@ export function resolveLibraryEntryPath(root: string, entry?: string): string {
 
   if (entry !== undefined) {
     throw new Error(
-      `pb-ssr: library entry is missing: ${path.resolve(root, entry)}. Create it exporting your library functions, or update pbssr({ library: { entry: '...' } }) in your Vite config.`,
+      `pbssr: library entry is missing: ${path.resolve(root, entry)}. Create it exporting your library functions, or update pbssr({ library: { entry: '...' } }) in your Vite config.`,
     );
   }
 
   const fallbackAbs = path.resolve(root, DEFAULT_LIBRARY_ENTRY_CANDIDATES[0]);
   throw new Error(
-    `pb-ssr: library entry is missing: ${fallbackAbs} (also checked ${DEFAULT_LIBRARY_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting your library functions, or set pbssr({ library: { entry: '...' } }) in your Vite config.`,
+    `pbssr: library entry is missing: ${fallbackAbs} (also checked ${DEFAULT_LIBRARY_ENTRY_CANDIDATES.slice(1).join(', ')}). Create one exporting your library functions, or set pbssr({ library: { entry: '...' } }) in your Vite config.`,
   );
 }
 
@@ -976,9 +1014,10 @@ export function createGojaSupportPlugins(opts: {
   plugins.push(createClientStubPlugin(opts.clientOnlyPackages ?? [], opts.clientStubs ?? {}));
   if (opts.enforceBoundaries) {
     plugins.push(
-      createImportBoundaryGuardPlugin({ role: 'ssr' }),
+      createImportBoundaryGuardPlugin({ role: 'ssr', root: opts.root }),
       createBoundaryGuardPlugin('ssr', {
         nativeModules: opts.nativeModules ? new Set(opts.nativeModules.keys()) : undefined,
+        root: opts.root,
       }),
     );
   }

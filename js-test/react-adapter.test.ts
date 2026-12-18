@@ -447,6 +447,7 @@ describe('reactAdapter dev server (node & native modes)', () => {
       const pageRes = await fetch(`${baseUrl}/`, { headers: { accept: 'text/html' } });
       const pageBody = await pageRes.text();
       expect(pageRes.status).toBe(200);
+      expect(pageRes.headers.get('x-pbssr-runtime')).toBe('node-dev');
       expect(pageBody).toContain('<h1>node-dev</h1>');
       expect(pageBody).toContain('/@pbssr/client-entry.ts');
 

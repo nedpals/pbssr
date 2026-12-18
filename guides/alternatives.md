@@ -4,7 +4,7 @@ Checked 2026-12-16 against each linked project's documentation. These tools solv
 
 ## If you want to keep a Go HTTP application
 
-PBSSR compiles a Vite SSR, email, or library bundle and executes it in Goja inside your pure-Go (`CGO_ENABLED=0`) process, with zero Node.js server at runtime and in-process `fetch()` against your Go handlers. Your Go or PocketBase application keeps ownership of routing, data access, authorization, and single-binary deployment, while adopting the renderer, Site handler, PocketBase adapter, response cache, and test helpers as needed.
+PBSSR compiles a Vite SSR bundle and executes it in Goja inside your pure-Go (`CGO_ENABLED=0`) process, with zero Node.js server at runtime and in-process `fetch()` against your Go handlers. Your Go or PocketBase application keeps ownership of routing, data access, authorization, and single-binary deployment, while adopting the renderer, Site handler, PocketBase adapter, response cache, and test helpers as needed.
 
 Other Go projects take different approaches:
 

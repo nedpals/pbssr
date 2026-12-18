@@ -52,6 +52,12 @@ describe('document helpers', () => {
 
 Vitest executes in Node/jsdom rather than Goja. Pair it with `pbssr-check` or Go tests to verify Goja compatibility of the compiled bundle.
 
+## Vite dev diagnostics
+
+In fast Node dev mode (`dev.mode: 'node'`), Vite dev SSR runs in Node.js and logs a one-line startup notice. Successful SSR responses include `X-PBSSR-Runtime: node-dev`. When SSR fails (a thrown error, a missing Fetch handler export, or a non-Response return), PBSSR logs the fixed stack trace, sends Vite's error overlay event, and returns an HTTP 500 error page with `Content-Type: text/html; charset=utf-8` and `X-PBSSR-Runtime: node-dev-error`. The page lists the stack, import chain, and suggested fixes, and includes `/@vite/client` so saving a fix reloads it automatically. Set `dev.fallbackToSpa: true` to restore SPA shell fallback; fallback responses carry `X-PBSSR-Runtime: node-dev-fallback` and `X-PBSSR-Dev-Error: 1`.
+
+App-source imports of Node built-ins (`node:fs`, `fs`, `child_process`, and similar) and `.client.*` modules fail fast in Node dev mode with the same unified diagnostic used by production builds: a `pbssr:` headline, project-relative import chain, why the module is unavailable in Goja, and tailored suggested fixes. Imports inside `node_modules` are skipped for Node built-in checks so Vite-externalized packages such as `react-dom/server` continue to work. See [Vite plugin and build targets](../frontend/vite.md#stubs-polyfills-native-imports-and-module-boundaries) and [Development modes](../frontend/vite.md#development-modes-vite-dev).
+
 ## Bundle smoke tests with `pbssr-check`
 
 `pbssr-check` is a Go CLI that loads a built `dist/` tree into real Goja and fails on manifest, syntax, capability, status, or render errors. Run it after `vite build` in CI or before packaging a Go binary or container image.
@@ -107,6 +113,15 @@ Output behavior:
 - Prints `PASS: Goja rendered HTTP 200 (<bytes> bytes, <duration>ms)` on success.
 - Prints stage-labeled failures (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) and exits non-zero. JavaScript failures include source-mapped TS/JSX frames when the private `.map` file is present.
 - Writes `[capability.partial]` notices and JS `[console.warn]` / `[console.error]` output to stderr.
+
+### Goja runtime diagnostics
+
+`pbssr-check` appends a concise `hint:` line after stage errors for common Goja runtime failures:
+
+- **Browser-only globals** (`window`, `document`, `localStorage`, `navigator`, `HTMLElement`): move browser-only code into `useEffect` or a client mount, or stub the dependency with `clientOnlyPackages`/`clientStubs`.
+- **Node-only globals** (`Buffer`, `process`, `__dirname`, `__filename`, `require`): use `pbssr/nodejs` for `Buffer`/`process` support or move Node and OS work to your Go host.
+- **Denied `fetch()` or network errors**: configure `fetch.AllowRoutes` / `fetch.Config.AllowFetch` on the Go host, or pass `-fixture` to `pbssr-check` for in-process subrequests.
+- **`PBSSR_CLIENT_STUB_CALLED` / `PBSSR_NODE_STREAM_UNSUPPORTED`**: a stubbed client-only dependency or `node:stream` API executed during SSR. Gate it behind a client lifecycle or replace it with a server-compatible implementation (for streams, use Web Streams or alias `node:stream` to `readable-stream` via `ssr.polyfills`).
 
 ## Browser verification
 

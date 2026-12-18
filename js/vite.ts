@@ -159,7 +159,7 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
   };
 
   const mainPlugin: Plugin = {
-    name: 'pb-ssr',
+    name: 'pbssr',
     config(userConfig, env) {
       activeRoot = userConfig.root ? path.resolve(userConfig.root) : process.cwd();
       const rawOutDir = (userConfig.build?.outDir ?? 'dist').replace(/\/+$/, '') || 'dist';
@@ -269,6 +269,16 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
       const support = getNodeDevSupport();
       return support ? support.load(id) : null;
     },
+    async transform(code, id, opts) {
+      if (!resolvedConfig || resolvedConfig.command !== 'serve') return null;
+      if ((resolved.dev.mode ?? 'node') !== 'node') return null;
+      if (!ssrTarget || !opts?.ssr) return null;
+      const support = getNodeDevSupport();
+      if (support?.transform) {
+        await support.transform.call(this, code, id, opts);
+      }
+      return null;
+    },
     async configureServer(server) {
       if (emailTarget) {
         configureEmailPreviewServer(server, emailTarget, resolved);
@@ -372,8 +382,13 @@ export function pbssr(options: PbSsrPluginOptions = {}): Plugin[] {
       plugins.push(adapterVirtualPlugin);
     }
     if (ssrTarget.enforceBoundaries) {
-      plugins.push(createImportBoundaryGuardPlugin({ role: 'client' }));
-      plugins.push(createBoundaryGuardPlugin('client', { nativeModules: new Set(ssrTarget.nativeModules.keys()) }));
+      plugins.push(createImportBoundaryGuardPlugin({ role: 'client', root: getRoot }));
+      plugins.push(
+        createBoundaryGuardPlugin('client', {
+          nativeModules: new Set(ssrTarget.nativeModules.keys()),
+          root: getRoot,
+        }),
+      );
     }
   }
   if (primaryNonSsrTarget && !skipInTest) {

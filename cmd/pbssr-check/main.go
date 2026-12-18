@@ -304,14 +304,88 @@ func formatJSStackFrames(stack string) string {
 	return strings.Join(frames, "\n")
 }
 
-func formatStageError(stage string, err error) error {
+func mentionsUndefinedGlobal(message, name string) bool {
+	needle := name + " is not defined"
+	searchFrom := 0
+	for {
+		index := strings.Index(message[searchFrom:], needle)
+		if index == -1 {
+			return false
+		}
+		absolute := searchFrom + index
+		if absolute == 0 {
+			return true
+		}
+		switch message[absolute-1] {
+		case ' ', ':', '(', '"', '\'', '[', '\n':
+			return true
+		}
+		searchFrom = absolute + len(needle)
+	}
+}
+
+func runtimeHint(err error) string {
+	if err == nil {
+		return ""
+	}
+	const clientStubHint = "PBSSR_CLIENT_STUB_CALLED: a client-only stubbed dependency executed during SSR; gate it behind a client lifecycle (useEffect/onMount) or replace the stub with a server-compatible implementation"
+	const nodeStreamHint = "PBSSR_NODE_STREAM_UNSUPPORTED: a stubbed node:stream API executed during SSR; gate it behind a client lifecycle, replace it with Web Streams, or alias node:stream to readable-stream via ssr.polyfills"
+
 	var jsErr *runtime.JSError
 	if errors.As(err, &jsErr) {
-		if frames := formatJSStackFrames(jsErr.Stack); frames != "" {
-			return fmt.Errorf("%s: %w\n%s", stage, err, frames)
+		switch jsErr.Code {
+		case "PBSSR_CLIENT_STUB_CALLED":
+			return clientStubHint
+		case "PBSSR_NODE_STREAM_UNSUPPORTED":
+			return nodeStreamHint
 		}
 	}
-	return fmt.Errorf("%s: %w", stage, err)
+
+	message := err.Error()
+	if strings.Contains(message, "PBSSR_CLIENT_STUB_CALLED") || strings.Contains(message, "client-only stub") {
+		return clientStubHint
+	}
+	if strings.Contains(message, "PBSSR_NODE_STREAM_UNSUPPORTED") {
+		return nodeStreamHint
+	}
+	for _, name := range []string{"window", "document", "localStorage", "navigator", "HTMLElement", "Element", "MutationObserver"} {
+		if mentionsUndefinedGlobal(message, name) {
+			return fmt.Sprintf("browser-only global %q is unavailable in Goja; move browser-only code into useEffect or a client mount, or stub the dependency with clientOnlyPackages/clientStubs", name)
+		}
+	}
+	for _, name := range []string{"Buffer", "process", "__dirname", "__filename", "require"} {
+		if mentionsUndefinedGlobal(message, name) {
+			if name == "Buffer" || name == "process" {
+				return fmt.Sprintf("Node-only global %q is unavailable in Goja; use pbssr/nodejs for Buffer/process support or move Node/OS work to your Go host", name)
+			}
+			return fmt.Sprintf("Node-only global %q is unavailable in Goja; move Node/OS work to your Go host (pbssr/nodejs covers Buffer/process)", name)
+		}
+	}
+	if strings.Contains(message, "not allowed during SSR") ||
+		strings.Contains(message, "network requests are disabled") ||
+		strings.Contains(message, "outbound request is not allowed") {
+		return "fetch() was denied by the Go host policy; configure fetch.AllowRoutes / fetch.Config.AllowFetch (or pass -fixture to pbssr-check for in-process subrequests)"
+	}
+	return ""
+}
+
+func formatStageError(stage string, err error) error {
+	var jsErr *runtime.JSError
+	frames := ""
+	if errors.As(err, &jsErr) {
+		frames = formatJSStackFrames(jsErr.Stack)
+	}
+	hint := runtimeHint(err)
+	switch {
+	case frames != "" && hint != "":
+		return fmt.Errorf("%s: %w\n%s\nhint: %s", stage, err, frames, hint)
+	case frames != "":
+		return fmt.Errorf("%s: %w\n%s", stage, err, frames)
+	case hint != "":
+		return fmt.Errorf("%s: %w\nhint: %s", stage, err, hint)
+	default:
+		return fmt.Errorf("%s: %w", stage, err)
+	}
 }
 
 func checkURL(ctx context.Context, renderer *pbssr.Renderer, parsed *url.URL, ctxData map[string]any, wantStatus int) (int, int64, time.Duration, error) {

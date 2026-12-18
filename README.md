@@ -1,8 +1,8 @@
 # pbssr
 
-**Peanut Butter Sandwich Spread Renderer** (aka PocketBase SSR).
+**Peanut Butter Sandwich Spread Renderer (aka PocketBase SSR).**
 
-Render trusted React, Preact, Vue, Svelte 5, Solid, or plain JavaScript web apps on the server inside your Go binary using [Goja](https://github.com/dop251/goja), without running a Node.js server alongside it. Works with PocketBase in a few lines or standalone with `net/http`.
+Add server-side rendering to your Go or PocketBase application without running a separate Node.js server. PBSSR renders compatible React, Preact, Vue, Svelte 5, Solid, and plain JavaScript apps inside your Go process with [Goja](https://github.com/dop251/goja), and works with PocketBase in a few lines or standalone with `net/http`.
 
 [Guides](https://github.com/nedpals/pbssr/blob/main/guides/README.md) | [Compatibility and limits](https://github.com/nedpals/pbssr/blob/main/guides/compatibility.md) | [Security](https://github.com/nedpals/pbssr/blob/main/guides/security.md) | [Alternatives](https://github.com/nedpals/pbssr/blob/main/guides/alternatives.md)
 

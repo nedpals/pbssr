@@ -39,6 +39,8 @@ import {
   resolveEntryPath,
   shouldHandleDevRequest,
 } from '../js/vite-internal.js';
+import { createNodeDevSupport } from '../js/vite-dev.js';
+import { resolvePbSsrConfig } from '../js/vite-config.js';
 
 const tempDirs: string[] = [];
 
@@ -121,12 +123,12 @@ describe('createClientStubPlugin', () => {
     const load = plugin.load as (id: string) => string | null;
 
     const resolved = resolveId('browser-only/sub');
-    expect(resolved).toBe('\0pb-ssr-stub:browser-only/sub');
+    expect(resolved).toBe('\0pbssr-stub:browser-only/sub');
     const source = load(resolved!);
     expect(source).toContain(PBSSR_CLIENT_STUB_CALLED);
     expect(source).toContain('browser-only/sub');
 
-    expect(resolveId('@browser/widget')).toBe('\0pb-ssr-stub:@browser/widget');
+    expect(resolveId('@browser/widget')).toBe('\0pbssr-stub:@browser/widget');
     expect(resolveId('react')).toBeNull();
     expect(load('some-other-id')).toBeNull();
   });
@@ -140,15 +142,15 @@ describe('createClientStubPlugin', () => {
     const load = plugin.load as (id: string) => string | null;
 
     const resolvedExact = resolveId('my-client-lib');
-    expect(resolvedExact).toBe('\0pb-ssr-stub:my-client-lib');
+    expect(resolvedExact).toBe('\0pbssr-stub:my-client-lib');
     expect(load(resolvedExact!)).toBe('export const init = () => "ok"; export default {};');
 
     const resolvedSubpath = resolveId('my-client-lib/sub');
-    expect(resolvedSubpath).toBe('\0pb-ssr-stub:my-client-lib/sub');
+    expect(resolvedSubpath).toBe('\0pbssr-stub:my-client-lib/sub');
     expect(load(resolvedSubpath!)).toBe('export const init = () => "ok"; export default {};');
 
     const resolvedFailFast = resolveId('fail-fast-lib');
-    expect(resolvedFailFast).toBe('\0pb-ssr-stub:fail-fast-lib');
+    expect(resolvedFailFast).toBe('\0pbssr-stub:fail-fast-lib');
     const failFastSource = load(resolvedFailFast!);
     expect(failFastSource).toContain('export const renderMap');
     expect(failFastSource).toContain('export const MapWidget');
@@ -185,12 +187,18 @@ describe('createBoundaryGuardPlugin', () => {
     expect(() => resolveId('node:fs', '/app/src/entry-server.ts')).toThrow(
       /Goja SSR runtime does not include Node\.js built-in "node:fs".*imported from \/app\/src\/entry-server\.ts/,
     );
+    expect(() => resolveId('node:fs', '/app/src/entry-server.ts')).toThrow(
+      /Import chain: \/app\/src\/entry-server\.ts -> node:fs[\s\S]*Why:[\s\S]*Suggested fixes:[\s\S]*Go backend/,
+    );
     expect(() => resolveId('fs', '/app/src/entry-server.ts')).toThrow(
       /Goja SSR runtime does not include Node\.js built-in "fs"/,
     );
     expect(() => resolveId('node:buffer', '/app/src/entry-server.ts')).toThrow(/pbssr\/nodejs/);
     expect(() => resolveId('node:stream', '/app/src/entry-server.ts')).toThrow(/nodeStreamStubs\(\).*readable-stream/);
-    expect(resolveId('\0pb-ssr-stub:node:stream', '/app/src/entry-server.ts')).toBeNull();
+    expect(() => resolveId('app:secret', '/app/src/entry-server.ts')).toThrow(
+      /undeclared native import "app:secret"[\s\S]*Import chain: \/app\/src\/entry-server\.ts -> app:secret[\s\S]*Why:[\s\S]*Suggested fixes:[\s\S]*ssr\.nativeModules/,
+    );
+    expect(resolveId('\0pbssr-stub:node:stream', '/app/src/entry-server.ts')).toBeNull();
     expect(resolveId('react', '/app/src/entry-server.ts')).toBeNull();
   });
 });
@@ -221,7 +229,7 @@ describe('filterInheritedPlugins', () => {
       { name: 'vite:resolve' },
       { name: 'native:manifest-compatible' },
       { name: 'builtin:vite-json' },
-      { name: 'pb-ssr' },
+      { name: 'pbssr' },
       { name: 'vite-plugin-pwa' },
       { name: 'custom-user-plugin' },
     ];
@@ -430,7 +438,7 @@ export function fetch(req: { url: string }) {
     expect(checked).toContain('PASS: Goja rendered HTTP 200');
   }, 120_000);
 
-  it('serves SSR HTML in Vite dev server and falls back to the SPA shell on errors', async () => {
+  it('serves SSR HTML in Vite dev server with X-PBSSR-Runtime and returns a 500 error page on failure by default', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(
@@ -441,7 +449,7 @@ export function fetch(req: { url: string }) {
       path.join(root, 'src/entry-server.ts'),
       `export default function (request: Request, context: { template: string }) {
   const url = new URL(request.url);
-  if (url.pathname === '/boom') throw new Error('ssr boom');
+  if (url.pathname === '/boom') throw new Error('ssr boom <script>alert("xss")</script>');
   return new Response(context.template.replace('<!--ssr-outlet-->', '<p>dev:' + url.pathname + '</p>'), {
     status: 200,
     headers: { 'content-type': 'text/html; charset=utf-8', 'x-ssr': '1' },
@@ -449,28 +457,70 @@ export function fetch(req: { url: string }) {
 }`,
     );
 
+    const logger = createLogger('info', { allowClearScreen: false });
+    const infoLogs: string[] = [];
+    const errorLogs: string[] = [];
+    vi.spyOn(logger, 'info').mockImplementation((msg) => {
+      infoLogs.push(String(msg));
+    });
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    vi.spyOn(logger, 'error').mockImplementation((msg) => {
+      errorLogs.push(String(msg));
+    });
     const server = await createServer({
       configFile: false,
       root,
-      logLevel: 'silent',
+      customLogger: logger,
       server: { host: '127.0.0.1', port: 0 },
       plugins: [pbssr()],
     });
     await server.listen();
+    const wsSendSpy = vi.spyOn(server.ws, 'send');
     try {
+      expect(
+        infoLogs.some(
+          (msg) =>
+            msg.includes('Vite dev SSR runs in Node.js') &&
+            msg.includes('mode: "native"') &&
+            msg.includes('pbssr-check'),
+        ),
+      ).toBe(true);
+
       const base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
 
       const ssrRes = await fetch(`${base}/hello`, { headers: { accept: 'text/html' } });
       expect(ssrRes.status).toBe(200);
       expect(ssrRes.headers.get('x-ssr')).toBe('1');
+      expect(ssrRes.headers.get('x-pbssr-runtime')).toBe('node-dev');
       const ssrBody = await ssrRes.text();
       expect(ssrBody).toContain('<p>dev:/hello</p>');
       expect(ssrBody).toContain('/@vite/client');
 
-      const fallbackRes = await fetch(`${base}/boom`, { headers: { accept: 'text/html' } });
-      expect(fallbackRes.status).toBe(200);
-      expect(fallbackRes.headers.get('x-ssr')).toBeNull();
-      expect(await fallbackRes.text()).toContain('<!--ssr-outlet-->');
+      const errorRes = await fetch(`${base}/boom`, { headers: { accept: 'text/html' } });
+      expect(errorRes.status).toBe(500);
+      expect(errorRes.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(errorRes.headers.get('x-pbssr-runtime')).toBe('node-dev-error');
+      const errorBody = await errorRes.text();
+      expect(errorBody).toContain('ssr boom');
+      expect(errorBody).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
+      expect(errorBody).not.toContain('alert("xss")');
+      expect(errorBody).toContain('<script type="module" src="/@vite/client"></script>');
+      expect(errorBody).toContain('Suggested fixes');
+      expect(errorBody).toContain('Server-side rendering failed');
+      expect(errorBody).not.toContain('<!--ssr-outlet-->');
+      expect(errorLogs.some((msg) => msg.includes('ssr boom'))).toBe(true);
+      expect(wsSendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'error',
+          err: expect.objectContaining({ message: expect.stringContaining('ssr boom') }),
+        }),
+      );
+
+      // GET /index.html keeps serving the bare SPA shell even when SSR fails.
+      const shellRes = await fetch(`${base}/index.html`, { headers: { accept: 'text/html' } });
+      expect(shellRes.status).toBe(200);
+      expect(shellRes.headers.get('x-pbssr-runtime')).toBeNull();
+      expect(await shellRes.text()).toContain('<!--ssr-outlet-->');
     } finally {
       await server.close();
     }
@@ -538,7 +588,7 @@ export function fetch(req: { url: string }) {
     }
   }, 120_000);
 
-  it('warns with actionable diagnostics when dev SSR entry lacks a handler or returns a non-Response', async () => {
+  it('returns 500 error pages with actionable diagnostics for missing Fetch handlers and non-Response returns', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.writeFileSync(
@@ -546,48 +596,224 @@ export function fetch(req: { url: string }) {
       '<!doctype html><html><head><title>App</title></head><body><div id="root"><!--ssr-outlet--></div></body></html>',
     );
 
-    // 1. Entry exists without a valid fetch export.
-    fs.writeFileSync(path.join(root, 'src/entry-server.ts'), 'export const notAHandler = 123;\n');
-    const logger1 = createLogger('warn', { allowClearScreen: false });
-    const warn1 = vi.spyOn(logger1, 'warn').mockImplementation(() => {});
-    const server1 = await createServer({
-      configFile: false,
-      root,
-      customLogger: logger1,
-      server: { host: '127.0.0.1', port: 0 },
-      plugins: [pbssr()],
-    });
-    await server1.listen();
-    try {
-      const base = server1.resolvedUrls!.local[0]!.replace(/\/$/, '');
-      const res = await fetch(`${base}/`, { headers: { accept: 'text/html' } });
-      expect(res.status).toBe(200);
-      expect(await res.text()).toContain('<!--ssr-outlet-->');
-      expect(warn1).toHaveBeenCalledWith(expect.stringMatching(/default function.*default\.fetch.*named fetch/));
-    } finally {
-      await server1.close();
-    }
+    const cases = [
+      {
+        name: 'missing Fetch handler',
+        source: 'export const notAHandler = 123;\n',
+        wantBody: /does not export a Fetch handler/,
+        wantLog: /default function.*default\.fetch.*named fetch/,
+      },
+      {
+        name: 'non-Response return',
+        source: 'export default () => "not a response";\n',
+        wantBody: /instead of a Response/,
+        wantLog: /instead of a Response/,
+      },
+    ];
 
-    // 2. Entry exports a handler that returns a non-Response value.
-    fs.writeFileSync(path.join(root, 'src/entry-server.ts'), 'export default () => "not a response";\n');
-    const logger2 = createLogger('warn', { allowClearScreen: false });
-    const warn2 = vi.spyOn(logger2, 'warn').mockImplementation(() => {});
-    const server2 = await createServer({
+    for (const tc of cases) {
+      fs.writeFileSync(path.join(root, 'src/entry-server.ts'), tc.source);
+      const logger = createLogger('warn', { allowClearScreen: false });
+      const errorLogs: string[] = [];
+      vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      vi.spyOn(logger, 'error').mockImplementation((msg) => {
+        errorLogs.push(String(msg));
+      });
+      const server = await createServer({
+        configFile: false,
+        root,
+        customLogger: logger,
+        server: { host: '127.0.0.1', port: 0 },
+        plugins: [pbssr()],
+      });
+      await server.listen();
+      try {
+        const base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
+        const res = await fetch(`${base}/`, { headers: { accept: 'text/html' } });
+        expect(res.status, tc.name).toBe(500);
+        expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+        expect(res.headers.get('x-pbssr-runtime')).toBe('node-dev-error');
+        const body = await res.text();
+        expect(body).toMatch(tc.wantBody);
+        expect(body).toContain('Suggested fixes');
+        expect(errorLogs.some((msg) => tc.wantLog.test(msg))).toBe(true);
+      } finally {
+        await server.close();
+      }
+    }
+  }, 120_000);
+
+  it('falls back to the SPA shell with headers when dev.fallbackToSpa is true', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<!doctype html><html><head><title>App</title></head><body><div id="root"><!--ssr-outlet--></div></body></html>',
+    );
+
+    const cases = [
+      {
+        name: 'thrown error',
+        source: 'export default () => { throw new Error("fallback boom"); };\n',
+        wantLog: /fallback boom/,
+      },
+      {
+        name: 'missing Fetch handler',
+        source: 'export const nope = 1;\n',
+        wantLog: /does not export a Fetch handler/,
+      },
+      {
+        name: 'non-Response return',
+        source: 'export default () => "not a response";\n',
+        wantLog: /instead of a Response/,
+      },
+    ];
+
+    for (const tc of cases) {
+      fs.writeFileSync(path.join(root, 'src/entry-server.ts'), tc.source);
+      const logger = createLogger('warn', { allowClearScreen: false });
+      const errorLogs: string[] = [];
+      vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      vi.spyOn(logger, 'error').mockImplementation((msg) => {
+        errorLogs.push(String(msg));
+      });
+      const server = await createServer({
+        configFile: false,
+        root,
+        customLogger: logger,
+        server: { host: '127.0.0.1', port: 0 },
+        plugins: [pbssr({ dev: { fallbackToSpa: true } })],
+      });
+      await server.listen();
+      try {
+        const base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
+        const res = await fetch(`${base}/`, { headers: { accept: 'text/html' } });
+        expect(res.status, tc.name).toBe(200);
+        expect(res.headers.get('x-pbssr-runtime')).toBe('node-dev-fallback');
+        expect(res.headers.get('x-pbssr-dev-error')).toBe('1');
+        expect(await res.text()).toContain('<!--ssr-outlet-->');
+        expect(errorLogs.some((msg) => tc.wantLog.test(msg))).toBe(true);
+      } finally {
+        await server.close();
+      }
+    }
+  }, 120_000);
+
+  it('keeps Vite-externalized Node packages such as react-dom/server working in node dev mode', async () => {
+    const root = makeTempDir();
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'node_modules'), { recursive: true });
+    const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
+    fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react'), path.join(root, 'node_modules/react'), 'dir');
+    fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react-dom'), path.join(root, 'node_modules/react-dom'), 'dir');
+    fs.writeFileSync(
+      path.join(root, 'index.html'),
+      '<!doctype html><html><body><div id="root"><!--ssr-outlet--></div></body></html>',
+    );
+    fs.writeFileSync(
+      path.join(root, 'src/entry-server.ts'),
+      `import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
+export default () =>
+  new Response(
+    '<!doctype html><html><body>' + renderToString(createElement('p', null, 'react-dev-ok')) + '</body></html>',
+    { headers: { 'content-type': 'text/html; charset=utf-8' } },
+  );
+`,
+    );
+
+    const logger = createLogger('error', { allowClearScreen: false });
+    vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const server = await createServer({
       configFile: false,
       root,
-      customLogger: logger2,
+      customLogger: logger,
       server: { host: '127.0.0.1', port: 0 },
       plugins: [pbssr()],
     });
-    await server2.listen();
+    await server.listen();
     try {
-      const base = server2.resolvedUrls!.local[0]!.replace(/\/$/, '');
+      const base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
       const res = await fetch(`${base}/`, { headers: { accept: 'text/html' } });
       expect(res.status).toBe(200);
-      expect(await res.text()).toContain('<!--ssr-outlet-->');
-      expect(warn2).toHaveBeenCalledWith(expect.stringMatching(/instead of a Response/));
+      expect(res.headers.get('x-pbssr-runtime')).toBe('node-dev');
+      expect(await res.text()).toContain('<p>react-dev-ok</p>');
     } finally {
-      await server2.close();
+      await server.close();
+    }
+  }, 120_000);
+
+  it('fails app-source node built-in and .client.* imports in Vite node dev mode with unified diagnostics', async () => {
+    const cases: Array<{
+      name: string;
+      entry: string;
+      extra?: Record<string, string>;
+      want: string;
+    }> = [
+      {
+        name: 'node:fs',
+        entry: 'import fs from "node:fs";\nexport default () => new Response(String(typeof fs));\n',
+        want: 'Goja SSR runtime does not include Node.js built-in',
+      },
+      {
+        name: 'fs',
+        entry: 'import fs from "fs";\nexport default () => new Response(String(typeof fs));\n',
+        want: 'Goja SSR runtime does not include Node.js built-in',
+      },
+      {
+        name: 'child_process',
+        entry: 'import { exec } from "child_process";\nexport default () => new Response(String(typeof exec));\n',
+        want: 'Goja SSR runtime does not include Node.js built-in',
+      },
+      {
+        name: '.client.*',
+        entry: 'import { value } from "./browser.client";\nexport default () => new Response(value);\n',
+        extra: { 'src/browser.client.ts': 'export const value = typeof window;\n' },
+        want: 'client-only .client.* module',
+      },
+    ];
+
+    for (const tc of cases) {
+      const root = makeTempDir();
+      fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, 'index.html'),
+        '<!doctype html><html><body><div id="root"><!--ssr-outlet--></div></body></html>',
+      );
+      fs.writeFileSync(path.join(root, 'src/entry-server.ts'), tc.entry);
+      for (const [rel, content] of Object.entries(tc.extra ?? {})) {
+        fs.writeFileSync(path.join(root, rel), content);
+      }
+
+      const logger = createLogger('error', { allowClearScreen: false });
+      const errorLogs: string[] = [];
+      vi.spyOn(logger, 'info').mockImplementation(() => {});
+      vi.spyOn(logger, 'error').mockImplementation((msg) => {
+        errorLogs.push(String(msg));
+      });
+      const server = await createServer({
+        configFile: false,
+        root,
+        customLogger: logger,
+        server: { host: '127.0.0.1', port: 0 },
+        plugins: [pbssr()],
+      });
+      await server.listen();
+      try {
+        const base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
+        const res = await fetch(`${base}/`, { headers: { accept: 'text/html' } });
+        expect(res.status, tc.name).toBe(500);
+        expect(res.headers.get('x-pbssr-runtime')).toBe('node-dev-error');
+        const body = await res.text();
+        expect(body, tc.name).toContain(tc.want);
+        expect(body).toContain('Import chain:');
+        expect(body).toContain('Why:');
+        expect(body).toContain('Suggested fixes:');
+        expect(body).toContain('src/entry-server.ts');
+        expect(errorLogs.some((msg) => msg.includes(tc.want) && msg.includes('Import chain:'))).toBe(true);
+      } finally {
+        await server.close();
+      }
     }
   }, 120_000);
 
@@ -764,11 +990,11 @@ export function fetch(req: { url: string }) {
   }, 120_000);
 
   it('skips the client boundary guard under Vitest unless enableInTest is true', () => {
-    expect(pbssr().map((p) => p.name)).toEqual(['pb-ssr']);
+    expect(pbssr().map((p) => p.name)).toEqual(['pbssr']);
     expect(pbssr({ enableInTest: true }).map((p) => p.name)).toEqual([
-      'pb-ssr-import-boundary-client',
-      'pb-ssr-boundary-guard-client',
-      'pb-ssr',
+      'pbssr-import-boundary-client',
+      'pbssr-boundary-guard-client',
+      'pbssr',
     ]);
   });
 
@@ -1069,9 +1295,36 @@ describe('consolidated fail-fast node:stream compatibility helpers', () => {
 });
 
 describe('native Goja dev mode (dev: { mode: "native" })', () => {
-  it('validates dev.mode and dev.debounceMs options', () => {
+  it('validates dev.mode, dev.debounceMs, and dev.fallbackToSpa options', () => {
     expect(() => pbssr({ dev: { mode: 'invalid' as 'node' } })).toThrow(/invalid dev\.mode/);
     expect(() => pbssr({ dev: { mode: 'native', debounceMs: -5 } })).toThrow(/debounceMs/);
+    expect(() => pbssr({ dev: { fallbackToSpa: 'yes' as never } })).toThrow(/fallbackToSpa must be a boolean/);
+  });
+
+  it('enforces app-source node built-in and .client.* guards in createNodeDevSupport', async () => {
+    const resolved = resolvePbSsrConfig({ enableInTest: true });
+    const target = resolved.byKind.ssr!;
+    const support = createNodeDevSupport(target, () => '/app');
+
+    await expect(support.resolveId('./feature', '/app/src/entry-server.ts', { ssr: true })).resolves.toBeNull();
+    await expect(support.resolveId('node:fs', '/app/src/feature.ts', { ssr: true })).rejects.toThrow(
+      /Goja SSR runtime does not include Node\.js built-in "node:fs"[\s\S]*Import chain: src\/entry-server\.ts -> src\/feature\.ts -> node:fs[\s\S]*Why:[\s\S]*Suggested fixes:/,
+    );
+    for (const specifier of ['fs', 'child_process', 'node:path']) {
+      await expect(support.resolveId(specifier, '/app/src/entry-server.ts', { ssr: true })).rejects.toThrow(
+        new RegExp(`Goja SSR runtime does not include Node\\.js built-in "${specifier}"`),
+      );
+    }
+    await expect(support.resolveId('./browser.client.ts', '/app/src/entry-server.ts', { ssr: true })).rejects.toThrow(
+      /client-only \.client\.\* module[\s\S]*Import chain:[\s\S]*Why:[\s\S]*Suggested fixes:/,
+    );
+
+    // Vite-externalized Node packages import node built-ins from node_modules and must keep working.
+    await expect(
+      support.resolveId('node:fs', '/app/node_modules/react-dom/server.node.js', { ssr: true }),
+    ).resolves.toBeNull();
+    await expect(support.resolveId('node:fs', undefined, { ssr: true })).resolves.toBeNull();
+    await expect(support.resolveId('react-dom/server', '/app/src/entry-server.ts', { ssr: true })).resolves.toBeNull();
   });
 
   it('atomically publishes watched Goja builds, preserves last valid bundle on failure, and never falls back to Node SSR', async () => {

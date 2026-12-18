@@ -1,6 +1,6 @@
 # PBSSR guides
 
-PBSSR renders trusted JavaScript web apps inside a Go or PocketBase binary using Goja, with zero Node.js server process at runtime and in-process `fetch()` into your Go handlers. Vite is an optional build step for SSR, email, and library bundles.
+PBSSR renders trusted JavaScript web apps inside a Go or PocketBase binary using Goja, with zero Node.js server process at runtime and in-process `fetch()` into your Go handlers. Vite is an optional build step for SSR.
 
 **New to PBSSR?**
 

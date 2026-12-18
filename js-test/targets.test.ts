@@ -296,6 +296,50 @@ describe('unified explicit target plugin', () => {
     }
   }, 120_000);
 
+  it('reports transitive import chains for Node.js built-ins and undeclared app:* imports', async () => {
+    const nodeRoot = makeTempDir();
+    writeProject(nodeRoot, { index: true, entryServer: true });
+    fs.writeFileSync(
+      path.join(nodeRoot, 'src/feature.ts'),
+      'import fs from "node:fs";\nexport const value = String(typeof fs);\n',
+    );
+    fs.writeFileSync(
+      path.join(nodeRoot, 'src/entry-server.ts'),
+      'import { value } from "./feature";\nexport default () => new Response(value);\n',
+    );
+    await expect(
+      build({
+        configFile: false,
+        root: nodeRoot,
+        logLevel: 'silent',
+        plugins: [pbssr({ enableInTest: true })],
+      }),
+    ).rejects.toThrow(
+      /Goja SSR runtime does not include Node\.js built-in "node:fs"[\s\S]*Import chain: src\/entry-server\.ts -> src\/feature\.ts -> node:fs[\s\S]*Why:[\s\S]*Suggested fixes:/,
+    );
+
+    const nativeRoot = makeTempDir();
+    writeProject(nativeRoot, { index: true, entryServer: true });
+    fs.writeFileSync(
+      path.join(nativeRoot, 'src/feature.ts'),
+      'import { secret } from "app:secret";\nexport const value = String(secret);\n',
+    );
+    fs.writeFileSync(
+      path.join(nativeRoot, 'src/entry-server.ts'),
+      'import { value } from "./feature";\nexport default () => new Response(value);\n',
+    );
+    await expect(
+      build({
+        configFile: false,
+        root: nativeRoot,
+        logLevel: 'silent',
+        plugins: [pbssr({ enableInTest: true })],
+      }),
+    ).rejects.toThrow(
+      /undeclared native import "app:secret"[\s\S]*Import chain: src\/entry-server\.ts -> src\/feature\.ts -> app:secret[\s\S]*Why:[\s\S]*Suggested fixes:[\s\S]*ssr\.nativeModules/,
+    );
+  }, 120_000);
+
   it('can opt out of the .server/.client guard with enforceBoundaries: false', async () => {
     const root = makeTempDir();
     writeProject(root, { index: true, entryServer: true });

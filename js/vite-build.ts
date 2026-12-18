@@ -174,7 +174,7 @@ export async function buildAndPublishAllTargets(opts: ProductionBuildOptions): P
   if (resolved.byKind.ssr) {
     if (!fs.existsSync(templatePath)) {
       throw new Error(
-        `pb-ssr: client template ${templatePath} was not produced before SSR publication (check the Vite client build output)`,
+        `pbssr: client template ${templatePath} was not produced before SSR publication (check the Vite client build output)`,
       );
     }
     ssrTemplate = { path: templatePath, content: fs.readFileSync(templatePath, 'utf8') };
