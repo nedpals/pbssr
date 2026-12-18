@@ -5,7 +5,7 @@
 > from this repository.
 
 This record compares design issues and merged PR descriptions with the local
-implementation at base commit `0a50a804` (including merged PRs #258 and #259).
+implementation at base commit `235e7617` (including merged PRs #262 and #266 through #273).
 GitHub issue and PR descriptions are maintainer statements of intent and
 reported evidence. They do not prove that later checks ran in this checkout.
 Local source and tests at the base commit determine the current implementation
@@ -31,7 +31,7 @@ reported by a later PR or requires an environment check not run here.
 
 ## Merged PR provenance
 
-| PR | Historical change and status at base `0a50a804` |
+| PR | Historical change and status at base `235e7617` |
 | --- | --- |
 | #228 | Merged routing guide and application-owned routing example. It reported local checks in its PR description. |
 | #252 | Merged request-context snapshots, stream scope/ALS cleanup, cache predictability coverage, and request-scoped benchmarks. Its checks are reported by the PR, not rerun for this documentation work. |
@@ -40,7 +40,15 @@ reported by a later PR or requires an environment check not run here.
 | #255 | Merged Go API audit and GoDoc examples. It reports passing package and consumer checks; this report does not claim those checks ran against a later revision. |
 | #256 | Merged optional React adapter and independent server/client entry overrides (`4fdce2d1`). |
 | #258 | Merged upstream (`cc69132d`). Added `FuzzNativeArgConversion`, renamed `FuzzLoadSSRManifestPaths`, made `scripts/fuzz.sh` fail on zero matched targets, and added local Go B4 deployment tests (`deployment_verification_test.go`). PR-reported checks are recorded separately from post-rebase reruns on this branch. |
-| #259 | Merged upstream (`0a50a804`). Gated `pbssr/js/vite.ts` publication on `writeBundle()` for Vite 8 Rolldown error propagation and recorded a 2026-12-16 local release verification pass (preserved as PR-reported evidence in [release-verification.md](release-verification.md) and [security-traceability.md](../verification/security-traceability.md)). The standalone Go module ZIP fix (#260) is a separate change on this branch. A temporary link validator (tracked in #261) verified the migrated Markdown links and anchors before being removed by maintainer preference so routine documentation edits are not gated on a custom script. |
+| #259 | Merged upstream (`0a50a804`). Gated `pbssr/js/vite.ts` publication on `writeBundle()` for Vite 8 Rolldown error propagation and recorded a 2026-12-16 local release verification pass (preserved as PR-reported evidence in [release-verification.md](release-verification.md) and [security-traceability.md](../verification/security-traceability.md)). The standalone Go module ZIP fix (#260) and link-validator work (#261) landed in #262. |
+| #262 | Merged upstream (`db436724`). Overhauled consumer guides, maintainer reports, and GoDoc; landed standalone Go module ZIP verification (#260) and Markdown link validation (#261, later removed by maintainer preference). |
+| #266 | Merged upstream (`f08206fa`). Composed sealed `Execution` resources, replaced `RenderPolicy` with explicit `ResponseCache` `Allow` and HTTP `Execution`/`Auto`, defaulted unset `Cache-Control`, and migrated `place-app` and `webdavao-site` to the revised security defaults. Verified locally in the 2026-12-19 pass. |
+| #267 | Merged upstream (`570f0ca7`). Added reproducible Node.js vs Goja SSR benchmark harness and report. |
+| #268 | Merged upstream (`cad14dc6`). Converted `examples/react-vite` to a single-binary starter and added the `examples/pocketbase-react` single-binary starter and guides. Verified locally (build, `-race`, `CGO_ENABLED=0`, `govulncheck`, and `react-vite` Chromium E2E) in the 2026-12-19 pass. |
+| #269 | Merged upstream (`8b146619`). Sharpened SSR-first positioning, added Vite dev parity and unified Goja diagnostics, and normalized `pb-ssr` identifiers/prefixes to `pbssr`. |
+| #270 | Merged upstream (`6ab6a388`). Prepared fixtures and docs for standalone extraction. |
+| #271 | Merged upstream (`9ac26709`). Upgraded Goja to `33019b5bd0fd` (upstream PR #925 Tinyobject and compact shape optimizations) across all Go modules, added JS `escapeHtml` / `escapeRawBootstrapJson` fast paths, and added 16 KiB streamed response chunk coalescing. Verified locally (including `govulncheck` across all 13 Go modules) in the 2026-12-19 pass. |
+| #273 | Merged upstream (`235e7617`, including #272). Added compiled SSR, precompiled Preact, escaping-heavy, and PGO/GC tuning benchmarks and report. |
 
 ## Cache and version policy
 

@@ -5,11 +5,117 @@
 > They are not publicly accessible from this repository, and consumer checks do
 > not run in the PBSSR checkout.
 
-Evidence for #140. Historical
-local runs from 2026-12-15 are preserved first, followed by the 2026-12-16
-PR-reported verification pass from #259
-and #258. Post-rebase checks
-run on this documentation branch are recorded separately when executed.
+Evidence for #140. The 2026-12-19 independent verification pass against `master`
+(`235e7617`, including PRs #262, #266, #267, #268, #269, #270, #271, and #273)
+is recorded first, followed by the earlier 2026-12-16 PR #259 report and the
+historical 2026-12-15 records.
+
+## 2026-12-19 independent verification pass (`235e7617`)
+
+Executed locally on `master` (`235e76175e3f70b92dcfe47cb98eaf2cd3817915`) after
+PRs #262, #266, #267, #268, #269, #270, #271, and #273.
+
+### Environment and tool versions (`235e7617`)
+
+- **OS / arch:** macOS arm64 (`darwin/arm64`)
+- **Revision:** `235e76175e3f70b92dcfe47cb98eaf2cd3817915` (`235e7617`)
+- **Go:** `go1.26.7` host toolchain (`GOTOOLCHAIN=go1.27.5` used for `govulncheck@v1.1.4`)
+- **Node:** `v24.18.0`
+- **pnpm:** `10.18.1` host (`pbssr/` and `pbssr/examples/*` use `pnpm@11.9.0` via `packageManager`)
+- **Browser:** Chromium `153.0.8010.12` (Playwright)
+
+### 1. Core verification script and starters
+
+| Scope | Command | Result |
+| --- | --- | --- |
+| Core & examples (`pbssr/`) | `./scripts/check.sh` | Passed (exit 0, 2m55s). `go vet ./...` and `go test -race ./...` passed across core (12 packages), `nodejs`, `pocketbase`, `examples/vanilla`, `examples/extensions`, and `examples/email-delivery`; provider mail SDK leak check passed; `pnpm typecheck`, `tsc -p examples/extensions/js/tsconfig.json --noEmit`, `pnpm run build`, and `pnpm test` (**10 test files, 160/160 tests**) passed; `examples/ssr-fixtures`, `examples/react-vite`, and `examples/routing` builds, `PBSSR_REQUIRE_FIXTURES=1 go test -race ./...`, and `pbssr-check` checks all passed. |
+| TanStack Router (`pbssr/examples/tanstack-router/`) | `(cd web && pnpm install --frozen-lockfile && pnpm run build) && PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 ./...` | Passed (`ok github.com/nedpals/playground/pbssr/examples/tanstack-router` in 2.166s). |
+| PocketBase React (`pbssr/examples/pocketbase-react/`) | `(cd web && pnpm install --frozen-lockfile && pnpm run build) && PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 ./...` | Passed (`ok github.com/nedpals/playground/pbssr/examples/pocketbase-react` in 2.394s). |
+
+### 2. Packaging, tarball, Go module ZIP, and CGO-free builds
+
+| Scope | Command | Result |
+| --- | --- | --- |
+| npm pack smoke (`pbssr/`) | `./scripts/verify-pack.sh` | Passed (`PASS: verify-pack.sh succeeded`; Vite `8.4.4` consumer build, `pbssr-check` `PASS: Goja rendered HTTP 200 (223 bytes, 0.8ms)`, `examples/email-delivery` `ok` in 0.396s). |
+| Go module ZIP (`pbssr/`) | `./scripts/verify-go-module-zip.sh` | Passed (`Verified runtime/shims/third_party/web-streams-polyfill/polyfill.js` and `LICENSE`). |
+| CGO-free builds | `CGO_ENABLED=0 go build ./...` in `pbssr/`, `pbssr/pocketbase/`, `pbssr/nodejs/`, `pbssr/examples/react-vite/`, and `pbssr/examples/pocketbase-react/` | Passed (exit 0 in all five modules). |
+
+### 3. Timed fuzzing (all 10 targets)
+
+`./scripts/fuzz.sh 3s` in `pbssr/` passed across **10/10** targets (**247,362** total executions):
+
+| Package | Target | Executions | Duration |
+| --- | --- | --- | --- |
+| `.` | `FuzzLoadBuildManifestRawJSON` | 35,804 | 3.458s |
+| `.` | `FuzzLoadSSRManifestPaths` | 31,489 | 3.362s |
+| `.` | `FuzzSiteMountPaths` | 35,302 | 3.861s |
+| `.` | `FuzzCopyPageHeaders` | 36,683 | 3.419s |
+| `.` | `FuzzCacheKeyAndPartition` | 31,449 | 3.440s |
+| `./fetch` | `FuzzNormalizeFetchURL` | 1,457 | 4.482s |
+| `./fetch` | `FuzzExtractHeadersAndBody` | 4,989 | 4.334s |
+| `./runtime` | `FuzzURLResolution` | 39,316 | 3.443s |
+| `./runtime` | `FuzzParseAndStringifyJSON` | 21,476 | 4.327s |
+| `./runtime` | `FuzzNativeArgConversion` | 9,397 | 3.369s |
+
+### 4. Pinned WPT and Node-vs-Goja differential suites
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Runtime WPT & differential (`pbssr/`) | `go test -race -count=1 -v ./runtime -run '^(TestWebPlatform\|TestDifferentialNodeVsGojaWebCompatibility)$'` | Passed (`ok` in 4.228s). `TestWebPlatform`: **1,548** cases executed, **1,546** passed, **2** pinned expected failures (`streams_writable_general`: 1, `abort_event`: 1), **0** skipped. `TestDifferentialNodeVsGojaWebCompatibility`: passed (0.11s). |
+| Fetch WPT & differential (`pbssr/`) | `go test -race -count=1 -v ./fetch -run '^(TestFetchWebAPIContracts\|TestDifferentialNodeVsGojaFetchWebCompatibility)$'` | Passed (`ok` in 3.212s). `TestFetchWebAPIContracts`: **335** cases executed, **297** passed, **38** pinned expected failures (`headers_errors`: 3, `headers_basic`: 10, `request_init_002`: 1, `request_init_contenttype`: 1, `request_disturbed`: 3, `response_init_002`: 1, `response_init_contenttype`: 1, `response_static_error`: 1, `response_static_json`: 4, `response_static_redirect`: 5, `response_consume_stream`: 7, `fetch_body_formdata`: 1), **0** skipped. `TestDifferentialNodeVsGojaFetchWebCompatibility`: passed (0.10s). |
+| Combined WPT + local contracts | Sum of `runtime` + `fetch` | **1,883** cases executed, **1,843** passed, **40** pinned expected failures, **0** skipped. Expected failures are pinned in [runtime/testdata/wpt/README.md](../../runtime/testdata/wpt/README.md) and are not counted as passes. |
+| AsyncContext differential (`pbssr/`) | `go test -race -count=1 -v ./asynccontext -run '^TestDifferentialNodeVsGojaContract$'` | Passed (`ok` in 1.610s; test 0.07s). |
+| Node modules differential (`pbssr/nodejs/`) | `go test -race -count=1 -v . -run '^TestDifferentialNodeVsGojaNodeModulesCompatibility$'` | Passed (`ok` in 1.437s; test 0.03s). |
+
+### 5. Real Goja + Chromium browser E2E suites
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Document & Svelte/Solid fixtures (`pbssr/examples/ssr-fixtures/`) | `PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -count=1 -v -run '^(TestDocumentBrowser\|TestSvelteSolidBrowser)$' .` | Passed (`ok` in 5.777s) in Chromium `153.0.8010.12`: 4 `TestDocumentBrowser` cases (buffered/streamed x empty-root/outlet) and 5 `TestSvelteSolidBrowser` cases (`svelte` `/` & `/async`; `solid` `/`, `/async`, & `/stream`). |
+| React + Vite example (`pbssr/examples/react-vite/`) | `make e2e` (`cd web && pnpm run build && node e2e/ssr.mjs && node e2e/dev.mjs`) | Passed. `e2e/ssr.mjs` (4/4): `[1/4]` Progressive enhancement (JS disabled), `[2/4]` Stateful hydration (JS enabled), `[3/4]` Bare SPA shell & cache headers, `[4/4]` Private server artifacts blocked. `e2e/dev.mjs`: dev SSR assets, shell, and browser hydration. |
+| Routing example (`pbssr/examples/routing/`) | `make e2e` (`cd web && pnpm run build && node e2e/ssr.mjs`) | Passed. `e2e/ssr.mjs` (3/3): `[1/3]` SSR route content, titles, and 404 status (JS disabled), `[2/3]` Hydration, client navigation, and back navigation, `[3/3]` Private server artifacts blocked. |
+| TanStack Router example (`pbssr/examples/tanstack-router/`) | `pnpm --dir web e2e` (`node ../e2e/ssr.mjs`) | Passed: Goja full-document SSR and built CSS with JS disabled; official Query hydration, filtered data, and post-commit storage; client navigation updates data and document metadata; metadata-only mount and cached shell mount with API access blocked. |
+| WebDavao hydration (`webdavao-site/server/`) | `WEBDAVAO_VERIFY_BROWSER=1 PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 -v -run '^TestGojaBrowserHydration$' .` | Passed (`ok webdavaosite/server` in 4.188s; `TestGojaBrowserHydration` 2.65s). |
+
+### 6. Consumer builds and integration suites
+
+| Consumer | Command | Result |
+| --- | --- | --- |
+| WebDavao web (`webdavao-site/web/`) | `pnpm install --frozen-lockfile && pnpm typecheck && pnpm build` | Passed. |
+| WebDavao server (`webdavao-site/server/`) | `PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 ./...` | Passed (`ok webdavaosite/server` in 36.506s). |
+| Place App web (`place-app/web/`) | `pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build` | Passed (**66 test files, 513/513 tests**). |
+| Place App server (`place-app/server/`) | `PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 -run '^(TestAuthenticatedSSRAndCrossUserIsolation\|TestSSRBundleSmoke\|TestSSREndToEnd\|TestSSRSubrequestGuardInStaticHandler\|TestProductionEmailPreviewExcluded\|TestMailStartupValidation\|TestOTPMail\|TestAuthAlertMail\|TestInvitePublicAndUnlistedDetails\|TestInviteCardShowsLittle\|TestInvitePreviewDocStripsPrivateContent\|TestReaderVisibilityRouteAPI\|TestAllowPlaceSSRFetch\|TestStaticServing\|TestSSRUnavailablePageUsesBuiltFallback)$' . && go test -race -count=1 ./author ./migrations` | Passed (`ok placeapp/server` in 181.624s; `ok placeapp/server/author` in 1.669s; `ok placeapp/server/migrations` in 3.947s). |
+
+### 7. Vite 5-8 compatibility matrix
+
+Executed in isolated temporary directories in `/tmp` (copied from `pbssr/` without `node_modules` or `dist-js`, installing frozen lockfile deps then `pnpm add --save-dev "vite@<major>"`, followed by `pnpm run typecheck && pnpm run build && pnpm test`) so `pnpm-lock.yaml` was never mutated:
+
+| Vite major | Resolved version | `typecheck` & `build` | `pnpm test` |
+| --- | --- | --- | --- |
+| Vite 5 | `5.4.21` | Passed | Passed (**10 files, 160/160 tests**) |
+| Vite 6 | `6.4.6` | Passed | Passed (**10 files, 160/160 tests**) |
+| Vite 7 | `7.3.8` | Passed | Passed (**10 files, 160/160 tests**) |
+| Vite 8 | `8.4.4` | Passed | Passed (**10 files, 160/160 tests**) |
+
+### 8. Security and dependency scans
+
+`govulncheck@v1.1.4` was run via `GOTOOLCHAIN=go1.27.5 GOWORK=off GOFLAGS=-mod=readonly go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...` across all **13** Go modules (post-Goja Tinyobject upgrade #271 and new `pocketbase-react` module #268):
+
+| Module(s) | Exit status | Findings |
+| --- | --- | --- |
+| `pbssr`, `pbssr/pocketbase`, `pbssr/nodejs` | 0 in each | None |
+| `place-app/server`, `webdavao-site/server` | 0 in each | None |
+| `pbssr/examples/{vanilla,extensions,email-delivery,ssr-fixtures,react-vite,routing,tanstack-router,pocketbase-react}` | 0 in each | None |
+
+Node (`pnpm audit`):
+
+| Package | `pnpm audit --prod --json` | `pnpm audit --json` |
+| --- | --- | --- |
+| `pbssr/` | Exit 0, **0** advisories | Exit 0, **0** advisories |
+| `webdavao-site/web/` | Exit 0, **0** advisories | Exit 0, **0** advisories |
+| `place-app/web/` | **2** advisories (metadata: **1** critical `vite` [GHSA-p4f5-76q4-ffq7], **1** moderate `semver` [GHSA-rfgr-cjwv-66j6]) | **25** advisories (metadata: **3** critical, **11** high, **13** moderate, **0** low, **0** info) |
+
+---
 
 ## 2026-12-16 PR #259 verification report (PR-reported)
 
