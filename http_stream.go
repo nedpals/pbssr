@@ -5,10 +5,40 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
+
+// streamChunkFlushThreshold is the buffered byte threshold for coalescing
+// stream chunks after the first shell chunk flushes immediately.
+const streamChunkFlushThreshold = 16 * 1024
+
+// bufferedStreamFlusher is implemented by stream destinations that buffer
+// chunks and need explicit flushes at async boundaries and stream end.
+type bufferedStreamFlusher interface {
+	flushBuffered() error
+}
+
+func flushBufferedStream(dst io.Writer) error {
+	if flusher, ok := dst.(bufferedStreamFlusher); ok {
+		return flusher.flushBuffered()
+	}
+	return nil
+}
+
+var gojaPromiseType = reflect.TypeFor[*goja.Promise]()
+
+// pendingPromise reports whether val is a goja Promise that will suspend the
+// VM until it settles. Buffered response bytes must flush before awaiting it.
+func pendingPromise(val goja.Value) bool {
+	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) || val.ExportType() != gojaPromiseType {
+		return false
+	}
+	promise, ok := val.Export().(*goja.Promise)
+	return ok && promise != nil && promise.State() == goja.PromiseStatePending
+}
 
 func responseStream(vm *goja.Runtime, response *goja.Object) *goja.Object {
 	if stream := response.Get("_stream"); presentJSValue(stream) {
@@ -140,6 +170,11 @@ func readResponseStream(v *runtime.VM, response, stream *goja.Object, getReader 
 	defer func() {
 		scope.cleanup(stream, reader, err)
 	}()
+	defer func() {
+		if err != nil {
+			_ = flushBufferedStream(dst)
+		}
+	}()
 
 	if used := response.Get("bodyUsed"); used != nil && used.ToBoolean() {
 		return errors.New("pbssr: response body has already been read")
@@ -179,6 +214,12 @@ func readResponseStream(v *runtime.VM, response, stream *goja.Object, getReader 
 			scope.markFailed()
 			return fmt.Errorf("pbssr: read stream chunk: %w", err)
 		}
+		if pendingPromise(step) {
+			if err := flushBufferedStream(dst); err != nil {
+				scope.markFailed()
+				return fmt.Errorf("pbssr: flush stream chunk: %w", err)
+			}
+		}
 		step, err = v.Await(step)
 		if err != nil {
 			scope.markFailed()
@@ -190,6 +231,10 @@ func readResponseStream(v *runtime.VM, response, stream *goja.Object, getReader 
 			return errors.New("pbssr: invalid stream read result")
 		}
 		if done := result.Get("done"); done != nil && done.ToBoolean() {
+			if err := flushBufferedStream(dst); err != nil {
+				scope.markFailed()
+				return fmt.Errorf("pbssr: flush stream chunk: %w", err)
+			}
 			scope.complete()
 			return nil
 		}
@@ -239,13 +284,46 @@ func checkChunkWrite(n, size int, err error) error {
 type streamPageWriter struct {
 	w          http.ResponseWriter
 	wroteChunk bool
+	buffered   []byte
 }
 
 func (dst *streamPageWriter) Write(p []byte) (int, error) {
-	n, err := dst.w.Write(p)
-	if err == nil && n == len(p) {
-		dst.wroteChunk = true
-		err = flushPage(dst.w)
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return n, err
+	if !dst.wroteChunk {
+		n, err := dst.w.Write(p)
+		if err == nil && n == len(p) {
+			dst.wroteChunk = true
+			err = flushPage(dst.w)
+		}
+		return n, err
+	}
+	if dst.buffered == nil {
+		dst.buffered = make([]byte, 0, streamChunkFlushThreshold)
+	}
+	dst.buffered = append(dst.buffered, p...)
+	if len(dst.buffered) >= streamChunkFlushThreshold {
+		if err := dst.flushBuffered(); err != nil {
+			return len(p), err
+		}
+	}
+	return len(p), nil
+}
+
+func (dst *streamPageWriter) flushBuffered() error {
+	if len(dst.buffered) == 0 {
+		return nil
+	}
+	p := dst.buffered
+	dst.buffered = dst.buffered[:0]
+	n, err := dst.w.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return err
+	}
+	dst.wroteChunk = true
+	return flushPage(dst.w)
 }

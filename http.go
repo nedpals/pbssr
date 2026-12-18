@@ -527,8 +527,13 @@ func (r *Renderer) serveFetchFromVM(v *runtime.VM, location *url.URL, w http.Res
 		if getReader, ok := goja.AssertFunction(stream.Get("getReader")); ok {
 			writePageHeader(w, code, header, -1)
 			dst := &streamPageWriter{w: w}
-			if err := readResponseStream(v, response, stream, getReader, r.cfg.MaxResponseBodyBytes, dst); err != nil {
-				return err
+			readErr := readResponseStream(v, response, stream, getReader, r.cfg.MaxResponseBodyBytes, dst)
+			flushErr := dst.flushBuffered()
+			if readErr != nil {
+				return readErr
+			}
+			if flushErr != nil {
+				return fmt.Errorf("pbssr: flush stream chunk: %w", flushErr)
 			}
 			if !dst.wroteChunk {
 				return flushPage(w)

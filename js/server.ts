@@ -60,10 +60,19 @@ export interface StreamDocumentPage<T = unknown> {
   nonce?: string;
 }
 
+const HTML_ESCAPE_TEST = /[&<>"']/;
+const HTML_ESCAPE_RE = /[&<>"']/g;
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
 export function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[character]!);
+  if (!HTML_ESCAPE_TEST.test(value)) return value;
+  return value.replace(HTML_ESCAPE_RE, (character) => HTML_ESCAPE_MAP[character]!);
 }
 
 function escapeDocumentId(value: string): string {
@@ -71,12 +80,30 @@ function escapeDocumentId(value: string): string {
   return escapeHtml(value).replace(/\r/g, '&#13;');
 }
 
+const BOOTSTRAP_ESCAPE_TEST = /[<>&\u2028\u2029]/;
+const BOOTSTRAP_ESCAPE_RE = /[<>&\u2028\u2029]/g;
+const BOOTSTRAP_ESCAPE_MAP: Record<string, string> = {
+  '<': '\\u003c',
+  '>': '\\u003e',
+  '&': '\\u0026',
+  '\u2028': '\\u2028',
+  '\u2029': '\\u2029',
+};
+
+/** Escape raw JSON for safe embedding in an application/json script element. */
+export function escapeRawBootstrapJson(rawJson: string): string {
+  if (typeof rawJson !== 'string') {
+    throw new TypeError('pbssr: escapeRawBootstrapJson requires a string');
+  }
+  if (!BOOTSTRAP_ESCAPE_TEST.test(rawJson)) return rawJson;
+  return rawJson.replace(BOOTSTRAP_ESCAPE_RE, (character) => BOOTSTRAP_ESCAPE_MAP[character]!);
+}
+
 /** Serialize JSON that can be embedded in an application/json script safely. */
 export function serializeBootstrap(value: unknown): string {
   const json = JSON.stringify(value);
   if (json === undefined) throw new TypeError('pbssr: bootstrap must be JSON-serializable');
-  return json.replace(/[<>&\u2028\u2029]/g, (character) =>
-    '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+  return escapeRawBootstrapJson(json);
 }
 
 /** Build an XSS-safe `application/json` bootstrap `<script>` element string. */

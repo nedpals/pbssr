@@ -31,7 +31,9 @@ Exports in `pbssr/server`:
 - **`renderHeadOnlyDocument`, `renderShellDocument`, `renderDocumentMode`, `createHtmlResponse`:** Framework-neutral helpers for `'full' | 'head-only' | 'shell'` modes. `head-only` and `shell` omit body HTML and bootstrap payloads; `shell` preserves template assets and fallback branding unless `headHtml` is supplied.
 - **`extractHoistedHeadTags(rawHtml)`:** Extracts leading `<title>`, `<meta>`, and `<link>` elements and marks them with `data-pbssr-head` for client handoff.
 - **`extractTemplateAssets(template)`:** Parses Vite's built or dev-transformed `context.template` HTML into `{ scripts, stylesheets, modulePreloads, inlineScripts, headAssets, bodyAssets }` with allowlisted attributes (`crossorigin`, `integrity`, `media`, `defer`, `async`, `nomodule`, `nonce`), preserving inline script whitespace for full-document renderers.
-- **`createBootstrapScript(value, options?)`, `serializeBootstrap(value)`, `escapeHtml(value)`:** Low-level escaping and JSON script-context serialization helpers.
+- **`createBootstrapScript(value, options?)`, `serializeBootstrap(value)`, `escapeHtml(value)`, `escapeRawBootstrapJson(rawJson)`:** Low-level escaping and JSON script-context serialization helpers.
+
+Use `escapeRawBootstrapJson(rawJson)` when you already have JSON text from `JSON.stringify` and want to embed it in an `application/json` script without stringifying it again. It throws a `TypeError` for non-string input, returns clean ASCII unchanged, and escapes `<`, `>`, `&`, U+2028, and U+2029 with the same single-pass logic used by `serializeBootstrap`. `serializeBootstrap` calls it internally, so the script-context escaping rules live in one place.
 
 **Output ownership:** PBSSR escapes generated IDs and serializes bootstrap JSON for the `application/json` script context. Include only data the visitor is authorized to see. Your application owns `template`, `html`, `headHtml`, streamed HTML chunks, URL validation, sanitization of untrusted HTML, and CSP headers. Fallback metadata in `index.html` is static and must not contain credentials, private data, or hardcoded deployment origins.
 

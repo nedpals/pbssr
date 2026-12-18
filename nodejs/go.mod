@@ -3,7 +3,7 @@ module github.com/nedpals/playground/pbssr/nodejs
 go 1.27.0
 
 require (
-	github.com/dop251/goja v0.0.0-20261117132507-c18a77e471d9
+	github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd
 	github.com/dop251/goja_nodejs v0.0.0-20260212111938-1f56ff5bcf14
 	github.com/nedpals/playground/pbssr v0.0.0
 )
