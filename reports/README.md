@@ -31,6 +31,9 @@ not checks rerun against this checkout.
 - [Runtime performance baseline](performance/runtime-baseline.md) and
   [1,000-item profile](performance/profiling-1000-items.md) preserve separate
   workloads, dates, and measurement methods.
+- [Node.js SSR sidecar vs PBSSR](performance/node-vs-goja.md) records the
+  reproducible benchmark harness, local measurements, and trade-offs for
+  PBSSR against a Node.js HTTP SSR sidecar.
 
 ## Maintenance
 
