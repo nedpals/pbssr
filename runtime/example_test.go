@@ -10,7 +10,7 @@ import (
 )
 
 func ExampleNew() {
-	rt := runtime.New(runtime.Config{
+	rt := runtime.New(runtime.Config{Execution: runtime.Pooled(),
 		Bundle: runtime.BundleBytes("math.cjs", []byte(`
 			globalThis.__PB_SSR__ = {
 				add(a, b) {

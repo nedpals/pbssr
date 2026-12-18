@@ -22,7 +22,7 @@ func TestConfigStartup(t *testing.T) {
 		Runtime: runtime.Config{
 			Bundle:     runtime.BundleBytes("app.js", []byte(`globalThis.app = () => new Response(result)`)),
 			GlobalName: "app",
-			PoolSize:   1,
+			Execution:  runtime.PoolConfig{MaxIdle: 1},
 			Modules:    mods,
 			OnInitVM:   func(vm *goja.Runtime) error { return vm.Set("result", vm.Get("installed")) },
 		},
@@ -41,8 +41,8 @@ func TestConfigStartup(t *testing.T) {
 	if _, got, err := fetchText(r, "/", FetchOptions{}); err != nil || got != "true" {
 		t.Fatalf("init order: %q, %v", got, err)
 	}
-	if st := r.Stats(); st.IdleVMs != 1 || st.VMCreations != 3 {
-		t.Fatalf("expected validation, one warmed VM and fresh Auto render: %+v", st)
+	if st := r.Stats(); st.IdleVMs != 1 || st.VMCreations != 2 {
+		t.Fatalf("expected validation, one warmed VM and pooled render: %+v", st)
 	}
 	invalid := New(Config{
 		Runtime: runtime.Config{

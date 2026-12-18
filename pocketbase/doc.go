@@ -15,8 +15,8 @@
 // Zero-value [SiteConfig] and [MailerConfig] default PublicDir to "./pb_public"
 // when PublicFS is nil, derive Dev from app.IsDev(), forward JS console logs
 // (redacted in production) to app.Logger(), and route in-process SSR fetch()
-// calls through [NewRouterHandler]. Authenticated PocketBase requests remain
-// private by default even when Options returns [pbssr.Public].
+// calls through [NewRouterHandler]. Authenticated requests bypass shared caching and
+// select the private branch of [pbssr.Auto]. Explicit pooling still applies.
 //
 // # Failure Semantics
 //

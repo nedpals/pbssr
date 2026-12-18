@@ -42,7 +42,7 @@ These rows describe what repository fixtures exercise, not blanket compatibility
 
 ## Policy and resource defaults
 
-- **Privacy and reuse defaults:** HTTP requests default to private visibility, fresh VM execution, and no shared response cache. Opt into public caching (`Policy.Visibility: pbssr.Public`) and VM pooling (`Policy.Isolation: pbssr.IsolationAllowPooled`) separately after review. See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md).
+- **Privacy and reuse defaults.** HTTP renders start with fresh VMs and shared caching disabled. Configure [VM reuse and response caching](hosting/caching-and-isolation.md) independently.
 - **Configured defaults:** Authoritative default values for timeouts, concurrency, Fetch budgets, HTTP header/body caps, pool sizing, and timers live in GoDoc for [`pbssr.Config`](https://pkg.go.dev/github.com/nedpals/pbssr#Config), [`runtime.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/runtime#Config), and [`fetch.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/fetch#Config). See [limits, deadlines, and HTTP errors](runtime/limits-and-errors.md) for cross-layer sentinel rules and server timeout sizing.
 
 For exact fixture versions and verification runs, see the [maintainer compatibility evidence](../reports/verification/compatibility.md). For dated Goja render latency and memory measurements under specific machine and bundle conditions, see the [runtime baseline](../reports/performance/runtime-baseline.md) and [1,000-item profile](../reports/performance/profiling-1000-items.md).

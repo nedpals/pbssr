@@ -99,7 +99,7 @@ func TestBundleReadFailureKeepsRevision(t *testing.T) {
 	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
 	file := &trackedFile{reader: strings.NewReader(bundleV1)}
 	source := trackedFS{files, "entry", file}
-	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(source, "entry").WithDevReload()})
+	r := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: runtime.BundleFS(source, "entry").WithDevReload()})
 	defer r.Close()
 	assertBundleVersion(t, r, 1)
 

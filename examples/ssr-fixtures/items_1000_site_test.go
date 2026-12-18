@@ -96,7 +96,7 @@ func (c *items1000FakeClock) Advance(d time.Duration) {
 }
 
 func defaultItems1000SiteOptions(_ *http.Request) (pbssr.FetchOptions, error) {
-	return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
+	return pbssr.FetchOptions{}, nil
 }
 
 func items1000SiteFS(tb testing.TB) fstest.MapFS {
@@ -107,7 +107,7 @@ func items1000SiteFS(tb testing.TB) fstest.MapFS {
 		tb.Fatalf("read items bundle: %v", err)
 	}
 	return fstest.MapFS{
-		"client/index.html":       {Data: []byte("<!doctype html><html><head><title>Items shell</title></head><body><div id=\"root\"></div></body></html>")},
+		"client/index.html":           {Data: []byte("<!doctype html><html><head><title>Items shell</title></head><body><div id=\"root\"></div></body></html>")},
 		"server/ssr/entry-server.cjs": {Data: bundle},
 		"server/ssr/pbssr-manifest.json": {Data: []byte(`{
   "version": 2,
@@ -125,16 +125,18 @@ func newItems1000Site(tb testing.TB, handler http.Handler, cache *pbssr.CacheCon
 	if options == nil {
 		options = defaultItems1000SiteOptions
 	}
+	if cache != nil && cache.Allow == nil {
+		cache.Allow = func(req *http.Request) bool { return req.URL.Path == items1000SitePath }
+	}
 	site, err := pbssr.NewSite(pbssr.SiteConfig{
 		PublicFS: items1000SiteFS(tb),
 		Origin:   items1000SiteOrigin,
 		Handler:  handler,
 		Cache:    cache,
-		Warmup:   1,
 		Renderer: pbssr.Config{
 			Runtime: runtime.Config{
 				RenderTimeout:  10 * time.Second,
-				PoolSize:       4,
+				Execution:      runtime.PoolConfig{MaxIdle: 4, Warmup: 1},
 				MaxConcurrent:  4,
 				AcquireTimeout: 5 * time.Second,
 			},
@@ -181,7 +183,7 @@ func warmItems1000Site(tb testing.TB, site *pbssr.Site) []byte {
 
 func items1000SiteCacheKey(tb testing.TB, site *pbssr.Site, req *http.Request) string {
 	tb.Helper()
-	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
+	opts := pbssr.FetchOptions{}
 	prepared, err := site.PreparePageOptions(req, opts)
 	if err != nil {
 		tb.Fatalf("PreparePageOptions: %v", err)

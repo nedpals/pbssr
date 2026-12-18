@@ -159,16 +159,15 @@ func TestSiteShutdownDrainsCacheBackgroundRefreshAndOwnsDiskRoot(t *testing.T) {
 	site, err := NewSite(SiteConfig{
 		PublicDir: dir,
 		Handler:   handler,
-		Cache: &CacheConfig{
+		Cache: &CacheConfig{Allow: func(*http.Request) bool { return true },
 			TTL:                  time.Second,
 			StaleWhileRevalidate: time.Minute,
 			Now:                  func() time.Time { return time.Unix(clock.Load(), 0) },
 		},
 		Options: func(*http.Request) (FetchOptions, error) {
 			return FetchOptions{
-				Policy:          RenderPolicy{Visibility: Public},
-				ContextIsPublic: true,
-				CachePartition:  "shutdown-cache",
+
+				CachePartition: "shutdown-cache",
 			}, nil
 		},
 		Renderer: Config{Fetch: fetch.Config{
@@ -250,7 +249,7 @@ func (f *closeSpyFS) Close() error {
 
 func TestSiteShutdownNeverClosesBorrowedPublicFS(t *testing.T) {
 	spy := &closeSpyFS{FS: fstest.MapFS{
-		"index.html":              {Data: []byte("<html>SHELL</html>")},
+		"index.html":                  {Data: []byte("<html>SHELL</html>")},
 		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)},
 	}}
 	site, err := NewSite(SiteConfig{PublicFS: spy})
@@ -270,7 +269,7 @@ func TestSiteShutdownDeadlineAndActiveRenderDrain(t *testing.T) {
 	release := make(chan struct{})
 	site, err := NewSite(SiteConfig{
 		PublicFS: fstest.MapFS{
-			"index.html":              {Data: []byte("<html>SHELL</html>")},
+			"index.html":                  {Data: []byte("<html>SHELL</html>")},
 			"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { block(); return new Response("ok"); } };`)},
 		},
 		Renderer: Config{Runtime: runtime.Config{

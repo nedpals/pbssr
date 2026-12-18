@@ -16,14 +16,10 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr/internal/entry"
-	"github.com/nedpals/playground/pbssr/internal/httpcontract"
+	"github.com/nedpals/playground/pbssr/internal/execution"
 )
 
-const (
-	defaultRenderTimeout   = 3 * time.Second
-	defaultMaxRendersPerVM = 500
-	defaultMaxIdleTime     = 5 * time.Minute
-)
+const defaultRenderTimeout = 3 * time.Second
 
 // Resource limit sentinel opt-outs. Zero always selects the documented safe
 // default for a limit; positive values set an explicit bound. A negative value
@@ -31,15 +27,11 @@ const (
 // field that explicitly supports the corresponding opt-out:
 //
 //   - NoTimeout disables the optional time bound for Config.RenderTimeout
-//     and Config.MaxIdleTime.
-//   - Unlimited disables the count/byte limit for fields documented as
-//     supporting it (MaxConcurrent, MaxRendersPerVM, Fetch budgets, and HTTP
-//     byte limits).
-//   - FailFast makes Config.AcquireTimeout fail immediately with ErrBusy,
-//     including SiteConfig where a zero AcquireTimeout means the Site's 2s
-//     default.
+//     and PoolConfig.MaxIdleTime.
+//   - Unlimited disables MaxConcurrent or MaxRunsPerVM.
+//   - FailFast makes Config.AcquireTimeout fail immediately with ErrBusy.
 //
-// Negative bounds on strictly bounded fields (PoolSize, MaxPendingAsync,
+// Negative bounds on strictly bounded fields (MaxIdle, MaxPendingAsync,
 // MaxAsyncWorkers, MaxPendingTimers, MaxTimerTicks) are always invalid.
 const (
 	NoTimeout time.Duration = -1
@@ -52,15 +44,15 @@ const (
 var ErrInvalidConfig = errors.New("pbssr: invalid configuration")
 
 // ErrBundleNotFound is returned when the configured bundle file does not exist.
-var ErrBundleNotFound = httpcontract.ErrBundleNotFound
+var ErrBundleNotFound = errors.New("pbssr: SSR bundle not found")
 
 // ErrBusy indicates that all configured render slots are in use.
-var ErrBusy = httpcontract.ErrBusy
+var ErrBusy = errors.New("pbssr: render capacity exhausted")
 
 // ErrClosed is returned when Run, Call, Validate, or Warmup is called on a closed Runtime.
-var ErrClosed = httpcontract.ErrClosed
+var ErrClosed = errors.New("pbssr: renderer is closed")
 
-// Module extends a pooled VM with additional Web APIs or host bindings.
+// Module extends a VM with additional Web APIs or host bindings.
 // Modules run after core Web APIs, before OnInitVM, before bundle execution,
 // and before snapshotGlobals() so module-installed globals survive cleanGlobals().
 type Module interface {
@@ -73,7 +65,7 @@ type ModuleFunc func(vm *VM) error
 // InitVM calls f(vm).
 func (f ModuleFunc) InitVM(vm *VM) error { return f(vm) }
 
-// Config configures a reusable Goja Runtime pool.
+// Config sets execution limits and VM initialization for a Runtime.
 type Config struct {
 	// Bundle selects the JavaScript source.
 	Bundle Bundle
@@ -89,22 +81,11 @@ type Config struct {
 	MaxConcurrent int
 	// AcquireTimeout optionally waits up to this duration for a slot before
 	// returning ErrBusy. Zero rejects immediately when all slots are busy.
-	// Set FailFast (-1) for explicit immediate failure (required in SiteConfig
-	// where zero means the Site default 2s); other negative values fail
-	// validation.
+	// FailFast (-1) explicitly requests immediate rejection.
+	// Other negative values fail validation.
 	AcquireTimeout time.Duration
-	// PoolSize sets the maximum number of idle initialized VMs retained across
-	// runs. Zero defaults to MaxConcurrent (or max(2, GOMAXPROCS) when
-	// MaxConcurrent is Unlimited). Negative values fail validation.
-	PoolSize int
-	// MaxRendersPerVM recycles a pooled VM after serving this many runs to bound
-	// JS heap growth. Zero defaults to 500. Set Unlimited (-1) to disable
-	// run-count recycling; other negative values fail validation.
-	MaxRendersPerVM int
-	// MaxIdleTime discards idle pooled VMs that have sat unused longer than this
-	// duration. Zero defaults to 5m. Set NoTimeout (-1) to disable idle
-	// eviction; other negative values fail validation.
-	MaxIdleTime time.Duration
+	// Execution defaults to Fresh().
+	Execution Execution
 	// MaxPendingAsync bounds unsettled tasks per run. Zero defaults to 32.
 	// Negative values fail validation.
 	MaxPendingAsync int
@@ -122,9 +103,6 @@ type Config struct {
 	// ExposeWindow aliases globalThis.window to globalThis for browser-assumed bundles.
 	// False by default so universal frameworks detect SSR via `typeof window === 'undefined'`.
 	ExposeWindow bool
-	// DisableGlobalCleanup skips deleting own properties added to globalThis during a run
-	// when returning a VM to the pool. False by default so stray global writes do not leak.
-	DisableGlobalCleanup bool
 	// Modules are bolt-on extensions initialized on every new VM after core Web APIs
 	// and before OnInitVM, bundle execution, and snapshotGlobals().
 	Modules []Module
@@ -149,9 +127,6 @@ type Stats struct {
 
 // RunOptions configures a single Runtime.Run invocation.
 type RunOptions struct {
-	// AllowPooledVM permits reuse for a workload audited for shared JS state.
-	// The zero value uses a fresh VM.
-	AllowPooledVM bool
 	// Timeout overrides Config.RenderTimeout for this run. A positive value sets
 	// the deadline; NoTimeout disables it; zero uses the runtime default.
 	Timeout time.Duration
@@ -159,9 +134,6 @@ type RunOptions struct {
 
 // CallOptions configures a single Call, Invoke, or CallBytes invocation.
 type CallOptions struct {
-	// AllowPooledVM permits reuse for a workload audited for shared JS state.
-	// The zero value uses a fresh VM.
-	AllowPooledVM bool
 	// Timeout overrides Config.RenderTimeout for this call. A positive value sets
 	// the deadline; NoTimeout disables it; zero uses the runtime default.
 	Timeout time.Duration
@@ -170,13 +142,14 @@ type CallOptions struct {
 type bundleState struct {
 	digest     [sha256.Size]byte
 	program    *goja.Program
-	idle       chan *VM
+	idle       [2]chan *VM
 	validators int          // in-flight candidate owners, protected by loadMu
 	revision   atomic.Int64 // publication number once published
 }
 
 // Runtime compiles a JS bundle lazily and pools initialized Goja VMs across runs.
 type Runtime struct {
+	pools      [2]PoolConfig
 	cfg        Config
 	cfgErr     error // validated at construction; every work entry point returns it
 	checkEntry func(*goja.Object, string) error
@@ -246,13 +219,7 @@ func (cfg Config) ValidateConfig() error {
 	if err := checkDuration("AcquireTimeout", cfg.AcquireTimeout, FailFast, true); err != nil {
 		return err
 	}
-	if err := checkInt("PoolSize", cfg.PoolSize, false); err != nil {
-		return err
-	}
-	if err := checkInt("MaxRendersPerVM", cfg.MaxRendersPerVM, true); err != nil {
-		return err
-	}
-	if err := checkDuration("MaxIdleTime", cfg.MaxIdleTime, NoTimeout, true); err != nil {
+	if _, err := cfg.pools(); err != nil {
 		return err
 	}
 	for _, check := range []struct {
@@ -286,12 +253,8 @@ func (cfg Config) Normalized() Config {
 	if cfg.MaxConcurrent == 0 {
 		cfg.MaxConcurrent = max(2, min(8, goruntime.GOMAXPROCS(0)))
 	}
-	if cfg.PoolSize == 0 {
-		if cfg.MaxConcurrent > 0 {
-			cfg.PoolSize = cfg.MaxConcurrent
-		} else {
-			cfg.PoolSize = max(2, goruntime.GOMAXPROCS(0))
-		}
+	if p, err := poolSettings(cfg.Execution, cfg.MaxConcurrent); err == nil && p.MaxIdle != 0 {
+		cfg.Execution = p
 	}
 	if cfg.MaxPendingAsync == 0 {
 		cfg.MaxPendingAsync = 32
@@ -301,12 +264,6 @@ func (cfg Config) Normalized() Config {
 	}
 	if cfg.MaxPendingTimers == 0 {
 		cfg.MaxPendingTimers = defaultMaxPendingTimers
-	}
-	if cfg.MaxRendersPerVM == 0 {
-		cfg.MaxRendersPerVM = defaultMaxRendersPerVM
-	}
-	if cfg.MaxIdleTime == 0 {
-		cfg.MaxIdleTime = defaultMaxIdleTime
 	}
 	if cfg.MaxTimerTicks == 0 {
 		cfg.MaxTimerTicks = defaultMaxTimerTicks
@@ -336,8 +293,10 @@ func NewWithEntryCheck(cfg Config, check func(*goja.Object, string) error) *Runt
 		workersCap = 256
 	}
 	abort, cancel := context.WithCancel(context.Background())
+	pools, _ := cfg.pools()
 	r := &Runtime{
-		cfg: cfg, cfgErr: cfgErr, checkEntry: check, closing: make(chan struct{}), drained: make(chan struct{}),
+		pools: pools,
+		cfg:   cfg, cfgErr: cfgErr, checkEntry: check, closing: make(chan struct{}), drained: make(chan struct{}),
 		abort: abort, cancelActive: cancel,
 		workers: make(chan struct{}, workersCap),
 		checks:  make(chan struct{}, 1),
@@ -447,7 +406,11 @@ func (r *Runtime) loadState() (bundleLoad, string, error) {
 		if err != nil {
 			return bundleLoad{}, "compile_error", fmt.Errorf("pbssr: compile bundle (pbssr requires ES2020 or earlier syntax): %w", err)
 		}
-		st.idle = make(chan *VM, r.cfg.PoolSize)
+		for i, p := range r.pools {
+			if p.MaxIdle > 0 {
+				st.idle[i] = make(chan *VM, p.MaxIdle)
+			}
+		}
 	}
 	if r.closed() {
 		return bundleLoad{}, "", ErrClosed
@@ -511,18 +474,20 @@ func wrapBundleExecError(err error) error {
 // drain owns the detached pool. No borrower or return can reach it now.
 func (r *Runtime) drain(ctx context.Context, st *bundleState, reason string) (err error) {
 	rev := st.revision.Load()
-	for len(st.idle) > 0 {
-		v := <-st.idle
-		if e := v.dispose(); e != nil {
-			err = errors.Join(err, e)
-		}
-		if v.created {
-			r.emit(ctx, DecisionEvent{
-				Event:    EventLifecycle,
-				Outcome:  "vm_retired",
-				Reason:   reason,
-				Revision: rev,
-			})
+	for _, idle := range st.idle {
+		for len(idle) > 0 {
+			v := <-idle
+			if e := v.dispose(); e != nil {
+				err = errors.Join(err, e)
+			}
+			if v.created {
+				r.emit(ctx, DecisionEvent{
+					Event:    EventLifecycle,
+					Outcome:  "vm_retired",
+					Reason:   reason,
+					Revision: rev,
+				})
+			}
 		}
 	}
 	return err
@@ -530,7 +495,7 @@ func (r *Runtime) drain(ctx context.Context, st *bundleState, reason string) (er
 
 // Recheck the state after every eviction. A disposer can itself trigger
 // reload or close. A checkout transfers exclusive ownership to the caller.
-func (r *Runtime) checkout(ctx context.Context, fresh bool) (*bundleState, *VM, error) {
+func (r *Runtime) checkout(ctx context.Context, i int) (*bundleState, *VM, error) {
 	for {
 		r.mu.Lock()
 		st := r.state
@@ -538,13 +503,13 @@ func (r *Runtime) checkout(ctx context.Context, fresh bool) (*bundleState, *VM, 
 			r.mu.Unlock()
 			return nil, nil, ErrClosed
 		}
-		if fresh || len(st.idle) == 0 {
+		if len(st.idle[i]) == 0 {
 			r.mu.Unlock()
 			return st, nil, nil
 		}
-		v := <-st.idle
+		v := <-st.idle[i]
 		r.mu.Unlock()
-		if r.cfg.MaxIdleTime <= 0 || time.Since(v.lastUsed) <= r.cfg.MaxIdleTime {
+		if r.pools[i].MaxIdleTime <= 0 || time.Since(v.lastUsed) <= r.pools[i].MaxIdleTime {
 			return st, v, nil
 		}
 		r.vmEvictions.Add(1)
@@ -563,14 +528,14 @@ func (r *Runtime) checkout(ctx context.Context, fresh bool) (*bundleState, *VM, 
 	}
 }
 
-func (r *Runtime) put(st *bundleState, v *VM) bool {
+func (r *Runtime) put(st *bundleState, v *VM, i int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state != st || len(st.idle) == cap(st.idle) {
+	if r.state != st || len(st.idle[i]) == cap(st.idle[i]) {
 		return false
 	}
 	v.lastUsed = time.Now()
-	st.idle <- v
+	st.idle[i] <- v
 	return true
 }
 
@@ -684,12 +649,8 @@ func (r *Runtime) validate(ctx context.Context, alwaysInit bool, required [][]st
 	return revision, nil
 }
 
-// Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize)
-// reusable VMs into the idle pool ONLY for workloads explicitly opting into
-// AllowPooledVM/IsolationAllowPooled reuse. Fresh-only workloads (including
-// email, which always renders in fresh VMs) do not consume warmed VMs and
-// should use Validate instead. If n <= 0, it defaults to poolSize. A concurrent
-// reload supersedes this warmup.
+// Warmup initializes up to min(n, MaxIdle) idle VMs. For n <= 0 it uses
+// PoolConfig.Warmup if positive, otherwise MaxIdle. Fresh is a no-op.
 func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	if r.cfgErr != nil {
 		return r.cfgErr
@@ -704,6 +665,11 @@ func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	i := execution.Index(ctx, r)
+	p := r.pools[i]
+	if p.MaxIdle == 0 {
+		return nil
+	}
 	load, err := r.loadStateObserved(ctx)
 	if err != nil {
 		return err
@@ -715,10 +681,13 @@ func (r *Runtime) Warmup(ctx context.Context, n int) error {
 	}()
 	st := load.state
 	if n <= 0 {
-		n = r.cfg.PoolSize
+		n = p.Warmup
+		if n == 0 {
+			n = p.MaxIdle
+		}
 	}
-	target := min(n, cap(st.idle))
-	for created := 0; created < target && len(st.idle) < target; created++ {
+	target := min(n, cap(st.idle[i]))
+	for created := 0; created < target && len(st.idle[i]) < target; created++ {
 		if !load.candidate && r.current() != st {
 			break
 		}
@@ -811,7 +780,9 @@ func (r *Runtime) Stats() Stats {
 	defer r.mu.Unlock()
 	idle := 0
 	if r.state != nil {
-		idle = len(r.state.idle)
+		for _, q := range r.state.idle {
+			idle += len(q)
+		}
 	}
 	return Stats{
 		ActiveRenders: r.activeRenders.Load(),
@@ -869,7 +840,7 @@ func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
 	return nil
 }
 
-// Run invokes fn(ctx, vm) in a fresh VM unless opts allows reuse.
+// Run invokes fn(ctx, vm) using the configured Execution.
 func (r *Runtime) Run(ctx context.Context, opts RunOptions, fn func(context.Context, *VM) error) error {
 	return r.run(ctx, opts, "", fn)
 }
@@ -942,19 +913,22 @@ func (r *Runtime) run(ctx context.Context, opts RunOptions, method string, fn fu
 		return err
 	}
 	load.method = method
-	fresh := !opts.AllowPooledVM
+	i := execution.Index(ctx, r)
+	fresh := r.pools[i].MaxIdle == 0
 	var v *VM
 	if !load.candidate {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		load.state, v, err = r.checkout(ctx, fresh)
+		load.state, v, err = r.checkout(ctx, i)
 		if err != nil {
 			return err
 		}
 	}
 	if v == nil {
 		v = r.newVMState()
+	} else {
+		r.emit(ctx, DecisionEvent{Event: EventLifecycle, Outcome: "vm_reused", Reason: "pool_hit", Revision: load.state.revision.Load()})
 	}
 	_, err = r.execute(ctx, load, v, fresh, fn)
 	return err
@@ -1071,6 +1045,9 @@ func (r *Runtime) initialize(ctx context.Context, load bundleLoad, v *VM, create
 // A nil callback denotes initialization only (Warmup or Validate).
 func (r *Runtime) execute(ctx context.Context, load bundleLoad, v *VM, fresh bool, fn func(context.Context, *VM) error) (pooled bool, err error) {
 	st := load.state
+	i := execution.Index(ctx, r)
+	p := r.pools[i]
+	v.disableGlobalCleanup = p.DisableGlobalCleanup
 	createReason := "pool_miss"
 	switch {
 	case load.candidate:
@@ -1108,7 +1085,7 @@ func (r *Runtime) execute(ctx context.Context, load bundleLoad, v *VM, fresh boo
 			err = ctx.Err()
 		}
 		v.activeCtx = nil
-		if err == nil && pooled && r.put(st, v) {
+		if err == nil && pooled && r.put(st, v, i) {
 			return
 		}
 		pooled = false
@@ -1159,7 +1136,7 @@ func (r *Runtime) execute(ctx context.Context, load bundleLoad, v *VM, fresh boo
 			return false, nil
 		}
 		v.renders++
-		if r.cfg.MaxRendersPerVM > 0 && v.renders >= r.cfg.MaxRendersPerVM {
+		if p.MaxRunsPerVM > 0 && v.renders >= p.MaxRunsPerVM {
 			r.vmRecycles.Add(1)
 			retireReason = "max_renders"
 			return false, nil

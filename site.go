@@ -40,12 +40,6 @@ type SiteConfig struct {
 	Dev bool
 	// AllowMissingBuild allows NewSite to succeed before the build directory or index.html exists.
 	AllowMissingBuild bool
-	// Warmup pre-initializes up to Warmup reusable VMs in NewSite when Warmup > 0
-	// and Dev is false. It only benefits workloads that explicitly opt into
-	// pooled VMs (IsolationAllowPooled); Validate always compiles/caches the
-	// program without retaining idle VMs. Zero disables warmup; negative values
-	// fail validation.
-	Warmup int
 	// Renderer overrides bounded defaults for the underlying SSR Renderer.
 	// When Renderer.Runtime.AcquireTimeout is zero, Site defaults it to 2s so
 	// short concurrent bursts queue briefly; set
@@ -61,7 +55,8 @@ type SiteConfig struct {
 	// Stream enables incremental streaming via Renderer.ServeFetch, flushing ReadableStream
 	// chunks as they arrive. Streaming bypasses ResponseCache and FallbackOn5xx.
 	Stream bool
-	// Cache enables production response caching. Ignored when Dev is true or Stream is true.
+	// Cache enables production caching. Set Cache.Allow for catch-all routes.
+	// ServeCachedPage explicitly opts in after a visibility check. Dev and Stream bypass caching.
 	Cache *CacheConfig
 	// Origin is the default public origin passed in FetchOptions when Options does not set one.
 	Origin string
@@ -132,14 +127,9 @@ type Site struct {
 }
 
 // ValidateConfig checks Site fields and composed Renderer configuration.
-// Warmup 0 means no warmup, positive values pre-initialize up to that many
-// reusable VMs in production, and negative values are invalid. Site defaults a
-// zero Renderer.Runtime.AcquireTimeout to 2s; use runtime.FailFast (-1) for
+// Site defaults a zero Renderer.Runtime.AcquireTimeout to 2s; use runtime.FailFast (-1) for
 // explicit immediate failure instead of another negative value.
 func (cfg SiteConfig) ValidateConfig() error {
-	if cfg.Warmup < 0 {
-		return fmt.Errorf("%w: SiteConfig.Warmup must not be negative (got %d)", ErrInvalidConfig, cfg.Warmup)
-	}
 	if cfg.Cache != nil {
 		if err := cfg.Cache.ValidateConfig(); err != nil {
 			return err
@@ -175,7 +165,6 @@ func (cfg SiteConfig) rendererConfig(manifest *BuildManifest) rendererConfig {
 		}
 	}
 	effective := c.normalize(r)
-	effective.Warmup = cfg.Warmup
 	effective.cfgErr = cfg.ValidateConfig()
 	if effective.Fetch.Handler == nil {
 		effective.Fetch.Handler = cfg.Handler
@@ -335,9 +324,9 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 			return nil, err
 		}
 	}
-	if cfg.Warmup > 0 && !cfg.Dev {
+	if !cfg.Dev {
 		warmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		warmErr := renderer.Warmup(warmCtx, cfg.Warmup)
+		warmErr := renderer.warmup(warmCtx, 0, true)
 		cancel()
 		if warmErr != nil && !(cfg.AllowMissingBuild && errors.Is(warmErr, ErrBundleNotFound)) {
 			_ = renderer.Close()
@@ -730,7 +719,7 @@ func writeShell(w http.ResponseWriter, req *http.Request, status int, shell stri
 	})
 }
 
-// Fetch executes an SSR fetch through the site's cache (if enabled) or renderer directly.
+// Fetch uses the site cache only for routes selected by CacheConfig.Allow.
 func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, error) {
 	if err := s.closedError(); err != nil {
 		return nil, err
@@ -749,9 +738,9 @@ func (s *Site) Fetch(req *http.Request, opts FetchOptions) (*http.Response, erro
 	if err != nil {
 		return nil, err
 	}
-	decision := EvaluateRequestPrivacy(req, resolved.FetchOptions)
+	decision := decide(req, resolved.FetchOptions, nil)
 	if canProceedToFetch(req) {
-		s.rendererForRequest(req).emitIsolationDecision(req, decision)
+		s.rendererForRequest(req).selectExecution(req, resolved, &decision)
 	}
 	return s.fetch(req, resolved, decision)
 }
@@ -763,8 +752,11 @@ func (s *Site) resolveFetchOptions(req *http.Request, opts FetchOptions) (resolv
 	return s.rendererForRequest(req).resolveFetchOptions(req, opts)
 }
 
-func (s *Site) fetch(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+func (s *Site) fetch(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (*http.Response, error) {
 	if s.cache != nil {
+		if !decision.explicitPage && s.cache.cfg.Allow == nil && decision.bypass == "" {
+			decision.bypass = "route_denied"
+		}
 		res, _, err := s.cache.fetchResolvedWithStatus(req, opts, decision)
 		return res, err
 	}
@@ -1117,7 +1109,7 @@ func (s *Site) PreparePageOptions(req *http.Request, opts FetchOptions) (FetchOp
 	switch ctx := opts.Context.(type) {
 	case nil:
 		opts.Context = map[string]any{"template": tpl}
-		opts.ContextIsPublic = true
+
 		if s.cache != nil && opts.CachePartition == "" {
 			opts.CachePartition = "site-template"
 		}
@@ -1196,6 +1188,12 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	if responseCommitted(w) {
 		return nil, true, errResponseCommitted
 	}
+	// A visibility check authorizes only this render. Subrequests and host
+	// callbacks may inherit the context, but must make their own decision.
+	explicitPage := httpcontract.CachedPage.IsSet(req)
+	if explicitPage {
+		req = req.WithContext(context.WithValue(req.Context(), httpcontract.CachedPage, false))
+	}
 	pinnedReq, release, err := s.pinGenerationRequest(req)
 	if err != nil {
 		return nil, false, err
@@ -1207,10 +1205,9 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	if w != nil {
 		hostHeaders = w.Header()
 	}
-	// Privacy classification precedes Site template injection and option resolution
-	// so even early failure paths retain Cache-Control: private, no-store.
-	decision := evaluateRequestPrivacy(req, opts, hostHeaders)
-	decision.ApplyResponseHeaders(hostHeaders)
+	decision := decide(req, opts, hostHeaders)
+	decision.explicitPage = explicitPage
+
 	resolved, err := s.resolveFetchOptions(req, opts)
 	if err != nil {
 		return nil, false, err
@@ -1221,14 +1218,17 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	}
 	resolved, err = prepareResolvedFetchOptions(resolved)
 	if err != nil {
-		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(hostHeaders)
+		httpcontract.PrivateResponse(hostHeaders)
 		return nil, false, err
 	}
 	if canProceedToFetch(req) {
-		renderer.emitIsolationDecision(req, decision)
+		renderer.selectExecution(req, resolved, &decision)
 	}
 
 	if s.cfg.Stream {
+		if s.cache != nil {
+			s.cache.streamBypass(req)
+		}
 		tracked := &responseTracker{ResponseWriter: w}
 		err := renderer.serveFetchResolved(tracked, req, resolved, decision)
 		return nil, tracked.Written(), err
@@ -1238,7 +1238,15 @@ func (s *Site) RenderPageResponse(w http.ResponseWriter, req *http.Request, opts
 	return res, false, err
 }
 
-// ServePage renders an SSR page request, injecting the HTML template into opts.Context,
+// ServeCachedPage explicitly opts this page into caching after the host has
+// checked visibility. It skips the site route allowlist. All mandatory cache
+// checks still apply. Without a cache it behaves like ServePage.
+func (s *Site) ServeCachedPage(w http.ResponseWriter, req *http.Request, opts FetchOptions) error {
+	return s.ServePage(w, httpcontract.CachedPage.With(req), opts)
+}
+
+// ServePage caches only routes selected by CacheConfig.Allow. It renders an
+// SSR page, injecting the HTML template into opts.Context,
 // forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
 func (s *Site) ServePage(w http.ResponseWriter, req *http.Request, opts FetchOptions) error {
 	res, committed, err := s.RenderPageResponse(w, req, opts)
@@ -1303,8 +1311,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		opts, err = s.cfg.Options(r)
 		if err != nil {
 			if !responseCommitted(w) {
-				forcePrivatePolicy(&opts)
-				evaluateRequestPrivacy(r, opts, w.Header()).ApplyResponseHeaders(w.Header())
+				httpcontract.PrivateResponse(w.Header())
 			}
 			s.reportError(r, err)
 			if responseCommitted(w) {

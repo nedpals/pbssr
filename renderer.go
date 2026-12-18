@@ -52,9 +52,10 @@ func checkHTTPEntry(obj *goja.Object, _ string) error {
 	return nil
 }
 
-// Runtime returns the underlying pooled Goja runtime. The reference is
+// Runtime returns the underlying Goja runtime. The reference is
 // borrowed from this Renderer: ownership is not transferred, and closing or
-// shutting down the Renderer also closes the returned Runtime.
+// shutting down the Renderer also closes the returned Runtime. Direct runtime
+// calls on an Auto renderer use the first (Private) branch by default.
 func (r *Renderer) Runtime() *runtime.Runtime {
 	return r.rt
 }
@@ -70,15 +71,12 @@ func (r *Renderer) Validate(ctx context.Context) error {
 	return r.rt.Validate(ctx)
 }
 
-// Warmup compiles/loads the bundle and pre-initializes up to min(n, poolSize)
-// VMs into the idle pool for workloads that explicitly opt into reused VMs.
-// If n <= 0, it defaults to poolSize. Fresh-only render policies do not consume
-// warmed VMs. A concurrent reload supersedes this warmup.
+// Warmup pre-initializes each configured pool. See [runtime.Runtime.Warmup].
 func (r *Renderer) Warmup(ctx context.Context, n int) error {
 	if err := r.ValidateConfig(); err != nil {
 		return err
 	}
-	return r.rt.Warmup(ctx, n)
+	return r.warmup(ctx, n, false)
 }
 
 // Close marks the renderer as closed and starts draining any idle pooled VMs

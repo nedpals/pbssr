@@ -37,7 +37,7 @@ func startCacheFetch(c *ResponseCache, ctx context.Context, path string) <-chan 
 	result := make(chan cacheResult, 1)
 	go func() {
 		req := httptest.NewRequestWithContext(ctx, "GET", path, nil)
-		res, status, err := c.FetchWithStatus(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+		res, status, err := c.FetchWithStatus(req, FetchOptions{})
 		result <- cacheResult{res, status, err}
 	}()
 	return result
@@ -54,6 +54,8 @@ func TestResponseCacheConcurrentPrivacy(t *testing.T) {
 		{"private", "Cache-Control", "private", 200, false},
 		{"no-store", "Cache-Control", "no-store", 200, false},
 		{"no-cache", "Cache-Control", "no-cache", 200, false},
+		{"zero", "Cache-Control", "public, max-age=0, must-revalidate", 200, false},
+		{"pragma", "Pragma", "no-cache", 200, false},
 		{"vary", "Vary", "Accept-Encoding, Accept-Language", 200, false},
 		{"missing", "", "", 404, false},
 		{"failure", "", "", 500, false},
@@ -71,7 +73,7 @@ func TestResponseCacheConcurrentPrivacy(t *testing.T) {
   const headers = new Headers(sub.headers);
   if(headers.has("X-Test-Cookie")) headers.set("Set-Cookie", headers.get("X-Test-Cookie"));
   return new Response(await sub.text(),{status:sub.status,headers});
- }};`)).WithDevReload(),
+ }};`)),
 				},
 				Fetch: fetch.Config{
 					AllowFetch: func(req *http.Request) bool { return req.URL.Path == "/backend" },
@@ -116,7 +118,11 @@ func TestResponseCacheConcurrentPrivacy(t *testing.T) {
 			}
 			close(release)
 			got := <-first
-			if got.err != nil || got.status != CacheMiss || got.res.StatusCode != tc.code || readBodyString(t, got.res) != "render-1" || (tc.header != "" && got.res.Header.Get(tc.header) != tc.value) {
+			want := CacheMiss
+			if !tc.share {
+				want = CacheBypass
+			}
+			if got.err != nil || got.status != want || got.res.StatusCode != tc.code || readBodyString(t, got.res) != "render-1" || (tc.header != "" && got.res.Header.Get(tc.header) != tc.value) {
 				t.Fatalf("initiator: %+v", got)
 			}
 			bodies := map[string]bool{}
@@ -166,7 +172,7 @@ func TestCacheCustomKeyOnlyNarrows(t *testing.T) {
 		CacheableResponse: func(*http.Response) bool { checks.Add(1); return true },
 	})
 	defer c.Close()
-	public := FetchOptions{Policy: RenderPolicy{Visibility: Public}}
+	public := FetchOptions{}
 	request := func() *http.Request {
 		req := httptest.NewRequest("GET", "/page", nil)
 		req.Header.Set("X-Variant", "constant")
@@ -185,11 +191,11 @@ func TestCacheCustomKeyOnlyNarrows(t *testing.T) {
 	}
 	check(request(), public, CacheMiss)
 	for _, opts := range []FetchOptions{
-		{Policy: RenderPolicy{Visibility: Public}, RequestHeaders: http.Header{"X-Locale": {"fr"}}},
-		{Policy: RenderPolicy{Visibility: Public}, SubrequestHeaders: http.Header{"X-Locale": {"fr"}}},
-		{Policy: RenderPolicy{Visibility: Public}, HostResponseHeaders: http.Header{"cache-control": {"public", "NO-STORE"}}},
-		{Policy: RenderPolicy{Visibility: Public}, HostResponseHeaders: http.Header{"vary": {"Origin"}}},
-		{Policy: RenderPolicy{Visibility: Public}, Context: "unclassified", CachePartition: "partition"},
+		{RequestHeaders: http.Header{"X-Locale": {"fr"}}},
+		{SubrequestHeaders: http.Header{"X-Locale": {"fr"}}},
+		{HostResponseHeaders: http.Header{"cache-control": {"public", "NO-STORE"}}},
+		{HostResponseHeaders: http.Header{"vary": {"Origin"}}},
+		{Context: "unpartitioned"},
 	} {
 		check(request(), opts, CacheBypass)
 	}
@@ -208,9 +214,9 @@ func TestCacheCustomKeyOnlyNarrows(t *testing.T) {
 	req = request()
 	req.URL.RawQuery = "page=2"
 	check(req, public, CacheMiss)
-	check(request(), FetchOptions{Policy: RenderPolicy{Visibility: Public}, Origin: "https://site.example"}, CacheMiss)
-	check(request(), FetchOptions{Policy: RenderPolicy{Visibility: Public}, Origin: "https://SITE.example:443/"}, CacheHit)
-	check(request(), FetchOptions{Policy: RenderPolicy{Visibility: Public}, CachePartition: "other"}, CacheMiss)
+	check(request(), FetchOptions{Origin: "https://site.example"}, CacheMiss)
+	check(request(), FetchOptions{Origin: "https://SITE.example:443/"}, CacheHit)
+	check(request(), FetchOptions{CachePartition: "other"}, CacheMiss)
 	for _, enc := range []string{"gzip", "br", ""} {
 		req = request()
 		req.Header.Set("Accept-Encoding", enc)
@@ -273,7 +279,7 @@ func TestCachePrivateRefreshRetiresOverlappingMiss(t *testing.T) {
 	clock.Store(1)
 	check(<-startCacheFetch(c, t.Context(), "/page"), CacheStale, "v1")
 	<-refresh
-	key, _ := DefaultCacheKey(httptest.NewRequest("GET", "/page", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+	key, _ := DefaultCacheKey(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
 	c.mu.Lock()
 	done := c.revalidating[key].done
 	c.mu.Unlock()
@@ -379,7 +385,7 @@ func TestCacheRefreshSnapshotsPublicContext(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	data := map[string]string{"label": "public"}
-	opts := FetchOptions{Policy: RenderPolicy{Visibility: Public}, ContextIsPublic: true, Context: data, CachePartition: "page"}
+	opts := FetchOptions{Context: data, CachePartition: "page"}
 	check := func(want CacheStatus) {
 		t.Helper()
 		res, status, err := c.FetchWithStatus(httptest.NewRequest("GET", "/", nil), opts)

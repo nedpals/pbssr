@@ -49,9 +49,12 @@ func TestExpiredTimers(t *testing.T) {
 				return nil
 			})
 			r := newTestRuntime(t, lifecycleBundle, func(c *runtime.Config) {
+				if phase != "fresh" {
+					c.Execution = runtime.Pooled()
+				}
 				c.Modules = []runtime.Module{mod}
 			})
-			err := r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: phase != "fresh"}, func(context.Context, *runtime.VM) error { return nil })
+			err := r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error { return nil })
 			if (err == nil) != (phase == "fresh" || phase == "reuse") {
 				t.Fatalf("unexpected result %v", err)
 			}
@@ -91,14 +94,14 @@ func TestPendingTimers(t *testing.T) {
 				});
 			}
 		};
-	`, func(c *runtime.Config) { c.MaxPendingTimers = 2 })
+	`, func(c *runtime.Config) { c.Execution = runtime.Pooled(); c.MaxPendingTimers = 2 })
 	if err := r.Warmup(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := r.CallWithOptions(t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run"); err != nil || string(out) != `["init","done"]` {
+	if out, err := r.CallWithOptions(t.Context(), runtime.CallOptions{}, "run"); err != nil || string(out) != `["init","done"]` {
 		t.Fatalf("run: %s, %v", out, err)
 	}
-	if out, err := r.CallWithOptions(t.Context(), runtime.CallOptions{AllowPooledVM: true}, "next"); err != nil || string(out) != `"next"` {
+	if out, err := r.CallWithOptions(t.Context(), runtime.CallOptions{}, "next"); err != nil || string(out) != `"next"` {
 		t.Fatalf("next: %s, %v", out, err)
 	}
 }

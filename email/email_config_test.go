@@ -17,7 +17,7 @@ func TestEmailConfigValidationAndNoWarmup(t *testing.T) {
 	for _, invalid := range []runtime.Config{
 		{RenderTimeout: -2},
 		{MaxConcurrent: -2},
-		{PoolSize: -1},
+		{Execution: runtime.PoolConfig{MaxIdle: -1}},
 		{MaxPendingAsync: -1},
 		{MaxAsyncWorkers: -1},
 		{MaxPendingTimers: -1},

@@ -86,7 +86,7 @@ Offline service-worker navigation policies and private-cache rules stay in your 
 
 The example includes no authentication flow. For authenticated apps:
 
-- Validate the session on the Go server and keep authenticated renders on fresh VMs (`Policy.Visibility: pbssr.Private`).
+- Validate the session in Go and keep authenticated renders on the default `pbssr.Fresh()` setting.
 - Create any auth/session store with a per-request factory (for example `createAuthStore(initialSession)` provided through React context) on the server and a single store instance in the browser. Hand off only sanitized display fields and expiry metadata; keep tokens and credentials out of HTML.
 - Map permission denials, redirects, and 404 policies in your router and Go handlers; PBSSR preserves the status codes and headers returned by the handler.
 

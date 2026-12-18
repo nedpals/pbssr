@@ -180,16 +180,16 @@ func TestPublicNewsletterCacheWithHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
+	cachePages, err := pbssr.AllowCacheRoutes("/newsletter/{slug}")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg, obs := pbssrtest.WithSiteObserver(pbssr.SiteConfig{
 		PublicFS: pbssrtest.SiteFS(newsletterTemplate, newsletterBundle),
 		Origin:   "https://example.test",
 		Handler:  api,
-		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
+		Cache:    &pbssr.CacheConfig{Allow: cachePages, TTL: time.Minute},
 		Renderer: pbssr.Config{Fetch: fetch.Config{AllowFetch: allow}},
-		Options: func(*http.Request) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
-		},
 	})
 	site := pbssrtest.NewSite(t, cfg)
 
@@ -334,7 +334,7 @@ globalThis.__PB_SSR__ = {
 
 ## Email helpers (`email/emailtest`)
 
-`github.com/nedpals/pbssr/email/emailtest` runs real `email.Renderer` bundles in fresh Goja VMs and inspects rendered `email.Message` values without sending mail. See [GoDoc `emailtest`](https://pkg.go.dev/github.com/nedpals/pbssr/email/emailtest).
+`github.com/nedpals/pbssr/email/emailtest` runs real `email.Renderer` bundles with the configured execution mode and inspects rendered `email.Message` values without sending mail. See [GoDoc `emailtest`](https://pkg.go.dev/github.com/nedpals/pbssr/email/emailtest).
 
 ```go
 package emailtest_test

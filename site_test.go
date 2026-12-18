@@ -163,7 +163,7 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 	// Fallback on 500 to ServeShell (Cache-Control: no-store); non-HTML 2xx passes through.
 	w500 := httptest.NewRecorder()
 	site.ServeHTTP(w500, httptest.NewRequest(http.MethodGet, "/err500", nil))
-	if w500.Code != http.StatusOK || !strings.Contains(w500.Body.String(), "SHELL") || w500.Header().Get("Cache-Control") != "private, no-store" {
+	if w500.Code != http.StatusOK || !strings.Contains(w500.Body.String(), "SHELL") || w500.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("fallback /err500 = %d %q cc=%q", w500.Code, w500.Body.String(), w500.Header().Get("Cache-Control"))
 	}
 	wJSON := httptest.NewRecorder()
@@ -182,7 +182,7 @@ func TestSitePublicDirRoutingCachingAndSecurity(t *testing.T) {
 
 func TestSitePublicFSNeverSetsBuildDirAndPreservesHeaders(t *testing.T) {
 	fsys := fstest.MapFS{
-		"index.html":              {Data: []byte("<html><!--ssr--></html>")},
+		"index.html":                  {Data: []byte("<html><!--ssr--></html>")},
 		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch: (req, ctx) => new Response(ctx.template.replace('<!--ssr-->', req.headers.get('content-type') || 'none'), { status: 200, headers: { 'content-type': 'text/html', 'vary': 'Accept-Encoding', 'cache-control': 'max-age=60' } }) };`)},
 	}
 
@@ -301,10 +301,9 @@ func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
 
 	site, err := NewSite(SiteConfig{
 		PublicDir: dir,
-		Warmup:    2,
 		Renderer: Config{
 			Runtime: runtime.Config{
-				PoolSize: 2,
+				Execution: runtime.PoolConfig{MaxIdle: 2, Warmup: 2},
 			},
 		},
 		FallbackToShell: true,
@@ -366,7 +365,7 @@ func TestSiteSplitClientDirIsolationAndWarmup(t *testing.T) {
 	missingSite, err := NewSite(SiteConfig{
 		PublicDir:         filepath.Join(dir, "client"), // has index.html, no server/ssr/entry-server.cjs
 		AllowMissingBuild: true,
-		Warmup:            1,
+		Renderer:          Config{Execution: PoolConfig{Warmup: 1}},
 	})
 	if err != nil {
 		t.Fatalf("NewSite(AllowMissingBuild, Warmup): %v", err)
@@ -798,12 +797,12 @@ func TestSiteHandleAndMountsWithServeMux(t *testing.T) {
 		code                int
 		body, cache, target string
 	}{
-		{http.MethodGet, "/login", 200, "<html>main-shell</html>|/login|login|shared|404", "private, no-store", ""},
-		{http.MethodGet, "/console/login?q=1", 200, "<html>console-shell</html>|/console/login?q=1|login|shared|404", "private, no-store", ""},
-		{http.MethodHead, "/console/login", 200, "", "private, no-store", ""},
+		{http.MethodGet, "/login", 200, "<html>main-shell</html>|/login|login|shared|404", "no-store", ""},
+		{http.MethodGet, "/console/login?q=1", 200, "<html>console-shell</html>|/console/login?q=1|login|shared|404", "no-store", ""},
+		{http.MethodHead, "/console/login", 200, "", "no-store", ""},
 		{http.MethodGet, "/console/login?redirect=1", 302, "", "", "/console/"},
-		{http.MethodGet, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "private, no-store", ""},
-		{http.MethodPost, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "private, no-store", ""},
+		{http.MethodGet, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "public, max-age=60", ""},
+		{http.MethodPost, "/console/home", 200, "<html>console-shell</html>|/console/home|catch-all|shared|404", "public, max-age=60", ""},
 		{http.MethodPost, "/console/assets/app.js", 405, "", "", ""},
 		{http.MethodGet, "/assets/app.js", 200, "main-asset", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/assets/app.js", 200, "console-asset", "public, max-age=31536000, immutable", ""},
@@ -852,7 +851,7 @@ func TestSiteValidateAssets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := fstest.MapFS{
-				SSRManifestPath:   {Data: []byte(manifest)},
+				SSRManifestPath:     {Data: []byte(manifest)},
 				"server/app.js":     {Data: []byte(bundle)},
 				"server/page.html":  {Data: []byte("page template")},
 				"public/index.html": {Data: []byte("shell")},

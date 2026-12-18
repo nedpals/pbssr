@@ -265,11 +265,10 @@ items (~2,097 allocations per item).
 
 ## Cached public Site hosting (follow-up item 1)
 
-The public 1000-item page is also hosted through `pbssr.Site` with explicit
-public classification, `ResponseCache`, and lifecycle tests. Direct cache
-benchmarks wrap `ResponseCache` around a renderer; `Site` hosting adds route
-resolution, `Options`, page-template context, header/body writing, and the
-prepared cache key.
+The example below uses the `2578eec8` fixture settings for VM reuse and
+route selection. The lifecycle results and timings below describe the
+original run. Under the current configuration, a cookie bypasses sharing
+while the renderer still uses its configured pool.
 
 ```go
 site, err := pbssr.NewSite(pbssr.SiteConfig{
@@ -277,18 +276,16 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
     Origin:   "https://items.example",
     Handler:  apiHandler,
     Cache: &pbssr.CacheConfig{
+        Allow:                func(req *http.Request) bool { return req.URL.Path == "/items" },
         TTL:                  10 * time.Second,
         StaleWhileRevalidate: 2 * time.Minute,
     },
     Renderer: pbssr.Config{
-        Runtime: runtime.Config{PoolSize: 4, MaxConcurrent: 4},
+        Runtime: runtime.Config{
+            Execution:     runtime.PoolConfig{MaxIdle: 4, Warmup: 1},
+            MaxConcurrent: 4,
+        },
         Fetch:   fetch.Config{AllowFetch: allowItemsAPI},
-    },
-    // Explicit classification for this public, stateless page. Credential
-    // headers, Cache-Control: no-cache, and other mandatory checks still
-    // bypass the shared cache.
-    Options: func(*http.Request) (pbssr.FetchOptions, error) {
-        return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
     },
 })
 ```
@@ -296,14 +293,14 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 A data-change hook invalidates the prepared Site key:
 
 ```go
-opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
+opts := pbssr.FetchOptions{}
 prepared, _ := site.PreparePageOptions(req, opts)
 if key, ok := site.Cache().Key(req, prepared); ok {
     site.Cache().Invalidate(key)
 }
 ```
 
-### Lifecycle tests (all passing)
+### Lifecycle tests from the original run
 
 | Behavior | Verified result |
 | --- | --- |

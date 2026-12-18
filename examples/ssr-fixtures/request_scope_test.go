@@ -16,26 +16,23 @@ import (
 
 const items1000RequestScopedBundlePath = "dist/items-1000-app.cjs"
 
-func items1000RequestScopedOptions(isolation pbssr.IsolationPolicy) pbssr.FetchOptions {
+func items1000RequestScopedOptions() pbssr.FetchOptions {
 	return pbssr.FetchOptions{
-		Policy: pbssr.RenderPolicy{
-			Visibility: pbssr.Public,
-			Isolation:  isolation,
-		},
+
 		Context: map[string]any{
 			"initial": map[string]string{"locale": "en", "path": "/items"},
 		},
-		ContextIsPublic: true,
-		CachePartition:  "items-1000-en",
+
+		CachePartition: "items-1000-en",
 	}
 }
 
-func newItems1000RequestScopedRenderer(payloadRaw []byte) *pbssr.Renderer {
-	return pbssr.New(pbssr.Config{
+func newItems1000RequestScopedRenderer(payloadRaw []byte, isolation pbssr.Execution) *pbssr.Renderer {
+	return pbssr.New(pbssr.Config{Execution: isolation,
 		Runtime: pbruntime.Config{
-			Bundle:         pbruntime.BundleFile(items1000RequestScopedBundlePath).WithDevReload(),
-			RenderTimeout:  10 * time.Second,
-			PoolSize:       4,
+			Bundle:        pbruntime.BundleFile(items1000RequestScopedBundlePath).WithDevReload(),
+			RenderTimeout: 10 * time.Second,
+
 			MaxConcurrent:  4,
 			AcquireTimeout: 5 * time.Second,
 		},
@@ -51,14 +48,14 @@ func TestItems1000RequestScopedFactoryParity(t *testing.T) {
 	payloadRaw := mustMarshalProfilePayload(t, buildProfilePayload(items1000Count))
 	for _, tc := range []struct {
 		name      string
-		isolation pbssr.IsolationPolicy
+		isolation pbssr.Execution
 		warm      bool
 	}{
-		{name: "fresh", isolation: pbssr.IsolationFresh, warm: false},
-		{name: "pooled", isolation: pbssr.IsolationAllowPooled, warm: true},
+		{name: "fresh", isolation: pbssr.Fresh(), warm: false},
+		{name: "pooled", isolation: pbssr.Pooled(), warm: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newItems1000RequestScopedRenderer(payloadRaw)
+			r := newItems1000RequestScopedRenderer(payloadRaw, tc.isolation)
 			t.Cleanup(func() { _ = r.Close() })
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -70,7 +67,7 @@ func TestItems1000RequestScopedFactoryParity(t *testing.T) {
 				t.Fatalf("validate: %v", err)
 			}
 			for i := range 2 {
-				res, err := r.Fetch(items1000Request("full"), items1000RequestScopedOptions(tc.isolation))
+				res, err := r.Fetch(items1000Request("full"), items1000RequestScopedOptions())
 				if err != nil {
 					t.Fatalf("fetch %d: %v", i, err)
 				}
@@ -94,12 +91,12 @@ func TestItems1000RequestScopedFactoryParity(t *testing.T) {
 func BenchmarkItems1000RequestScopedFresh(b *testing.B) {
 	ensureBuilt(b)
 	payloadRaw := mustMarshalProfilePayload(b, buildProfilePayload(items1000Count))
-	r := newItems1000RequestScopedRenderer(payloadRaw)
+	r := newItems1000RequestScopedRenderer(payloadRaw, pbssr.Fresh())
 	b.Cleanup(func() { _ = r.Close() })
 	if err := r.Validate(context.Background()); err != nil {
 		b.Fatalf("validate: %v", err)
 	}
-	opts := items1000RequestScopedOptions(pbssr.IsolationFresh)
+	opts := items1000RequestScopedOptions()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -119,12 +116,12 @@ func BenchmarkItems1000RequestScopedFresh(b *testing.B) {
 func BenchmarkItems1000RequestScopedPooled(b *testing.B) {
 	ensureBuilt(b)
 	payloadRaw := mustMarshalProfilePayload(b, buildProfilePayload(items1000Count))
-	r := newItems1000RequestScopedRenderer(payloadRaw)
+	r := newItems1000RequestScopedRenderer(payloadRaw, pbssr.Pooled())
 	b.Cleanup(func() { _ = r.Close() })
 	if err := r.Warmup(context.Background(), 4); err != nil {
 		b.Fatalf("warmup: %v", err)
 	}
-	opts := items1000RequestScopedOptions(pbssr.IsolationAllowPooled)
+	opts := items1000RequestScopedOptions()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

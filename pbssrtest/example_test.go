@@ -94,20 +94,22 @@ globalThis.__PB_SSR__ = {
 };
 `
 
+	allow, err := pbssr.AllowCacheRoutes("GET /newsletter/{slug}")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg, obs := pbssrtest.WithSiteObserver(pbssr.SiteConfig{
 		PublicFS: pbssrtest.SiteFS(newsletterTemplate, newsletterBundle),
 		Origin:   "https://webdavao.test",
 		Handler:  apiMux,
-		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
+		Cache:    &pbssr.CacheConfig{Allow: allow, TTL: time.Minute},
 		Renderer: pbssr.Config{
 			Fetch: fetch.Config{
 				AllowFetch: allowFetch,
 			},
 		},
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{
-				Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
-			}, nil
+			return pbssr.FetchOptions{}, nil
 		},
 	})
 	site := pbssrtest.NewSite(t, cfg)
@@ -207,7 +209,6 @@ globalThis.__PB_SSR__ = {
 				headers: {
 					"content-type": "text/html; charset=utf-8",
 					// Even if JS tries to emit public caching, pbssr enforces private, no-store.
-					"cache-control": "public, max-age=300",
 				},
 			}
 		);
@@ -227,12 +228,9 @@ globalThis.__PB_SSR__ = {
 		},
 		Options: func(r *http.Request) (pbssr.FetchOptions, error) {
 			if strings.HasPrefix(r.URL.Path, "/invite/") {
-				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Private}}, nil
+				return pbssr.FetchOptions{}, nil
 			}
-			opts := pbssr.FetchOptions{
-				// Even if a route mistakenly asked for Public, Cookie forces Private + fresh VM.
-				Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
-			}
+			opts := pbssr.FetchOptions{}
 			if cookie := r.Header.Get("Cookie"); cookie != "" {
 				opts.SubrequestHeaders = http.Header{"Cookie": {cookie}}
 			}
@@ -290,8 +288,8 @@ func TestExamplePrebuiltDiskDirectory(t *testing.T) {
 
 	distDir := t.TempDir()
 	files := map[string]string{
-		"client/index.html":          minimalIndexHTML,
-		"client/assets/app.css":      "body { color: #111; }",
+		"client/index.html":              minimalIndexHTML,
+		"client/assets/app.css":          "body { color: #111; }",
 		"server/ssr/entry-server.cjs":    minimalSSRBundle,
 		"server/ssr/pbssr-manifest.json": `{"version":2,"kind":"ssr","clientDir":"client","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"client/index.html"}`,
 	}

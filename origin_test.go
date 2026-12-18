@@ -40,7 +40,7 @@ func TestSiteFetchUsesConfiguredOrigin(t *testing.T) {
 	req.Header.Set("Forwarded", "host=spoof.example;proto=https")
 	req.Header.Set("X-Forwarded-Host", "spoof.example")
 	req.Header.Set("X-Forwarded-Proto", "https")
-	res, err := site.Fetch(req, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
+	res, err := site.Fetch(req, pbssr.FetchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestCacheUsesResolvedProxyOrigin(t *testing.T) {
 		},
 	})
 	t.Cleanup(func() { _ = cache.Close() })
-	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}
+	opts := pbssr.FetchOptions{}
 
 	check := func(req *http.Request, origin string, want pbssr.CacheStatus) {
 		t.Helper()

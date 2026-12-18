@@ -7,9 +7,10 @@ PBSSR applies consistent validation rules across all configuration structs, enfo
 Exact field defaults live beside each struct declaration in GoDoc:
 
 - [`pbssr.Config`](https://pkg.go.dev/github.com/nedpals/pbssr#Config): HTTP request/response header and body byte limits (`MaxRequestBodyBytes`, `MaxRequestHeaderBytes`, `MaxResponseBodyBytes`, `MaxResponseHeaderBytes`), `TrustedProxy`, `Observer`.
-- [`runtime.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/runtime#Config): `RenderTimeout`, `MaxConcurrent`, `AcquireTimeout`, `PoolSize`, `MaxRendersPerVM`, `MaxIdleTime`, `MaxPendingAsync`, `MaxAsyncWorkers`, `MaxPendingTimers`, `MaxTimerTicks`, `ExposeWindow`, `DisableGlobalCleanup`.
+- [`runtime.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/runtime#Config) sets `Execution`, timeouts, concurrency, async work and timer limits.
+- [`runtime.PoolConfig`](https://pkg.go.dev/github.com/nedpals/pbssr/runtime#PoolConfig) sets `MaxIdle`, `MaxRunsPerVM`, `MaxIdleTime`, `DisableGlobalCleanup` and `Warmup`.
 - [`fetch.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/fetch#Config): `MaxFetchCount`, `MaxConcurrentFetches`, `MaxRequestBodyBytes`, `MaxFetchResponseBytes`, `MaxTotalFetchBytes`, and permission callbacks.
-- [`pbssr.SiteConfig`](https://pkg.go.dev/github.com/nedpals/pbssr#SiteConfig), [`pbssr.CacheConfig`](https://pkg.go.dev/github.com/nedpals/pbssr#CacheConfig), and [`email.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/email#Config): Site warmup, cache bounds, and email-tuned defaults.
+- [`pbssr.SiteConfig`](https://pkg.go.dev/github.com/nedpals/pbssr#SiteConfig), [`pbssr.CacheConfig`](https://pkg.go.dev/github.com/nedpals/pbssr#CacheConfig) and [`email.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/email#Config) cover Site admission, cache bounds and email concurrency.
 
 All limit fields share one validation contract:
 
@@ -17,9 +18,9 @@ All limit fields share one validation contract:
 - **`> 0`** sets an explicit bound.
 - **`< 0`** fails `ValidateConfig()`, `Validate(ctx)`, and `NewSite` with an error wrapping `runtime.ErrInvalidConfig` (aliased as `pbssr.ErrInvalidConfig`) unless the field explicitly supports a named sentinel:
   - `runtime.NoTimeout` (`-1`, aliased as `pbssr.NoTimeout`): disables `RenderTimeout` or `MaxIdleTime`.
-  - `runtime.Unlimited` (`-1`, aliased as `pbssr.Unlimited`): disables `MaxConcurrent`, `MaxRendersPerVM`, Fetch count/byte limits, or HTTP request/response byte limits.
+  - `runtime.Unlimited` (`-1`, aliased as `pbssr.Unlimited`) disables `MaxConcurrent`, `PoolConfig.MaxRunsPerVM`, Fetch count or byte limits, or HTTP request or response byte limits.
   - `runtime.FailFast` (`-1`, aliased as `pbssr.FailFast`): selects immediate `ErrBusy` failure on `SiteConfig` where `0` means `2s`.
-- `PoolSize`, `MaxPendingAsync`, `MaxAsyncWorkers`, `MaxPendingTimers`, `MaxTimerTicks`, `SiteConfig.Warmup`, and `CacheConfig` limits reject all negative values.
+- `PoolConfig.MaxIdle`, `PoolConfig.Warmup`, `MaxPendingAsync`, `MaxAsyncWorkers`, `MaxPendingTimers`, `MaxTimerTicks` and `CacheConfig` limits reject negative values.
 
 `Normalized()` fills only zero defaults and preserves explicit bounds, sentinels, and invalid negative values so validation reports misconfiguration rather than silently replacing negative numbers with defaults.
 

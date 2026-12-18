@@ -106,7 +106,7 @@ func TestExampleExternalKVExtension(t *testing.T) {
 
 	var disposed int
 	rt := runtimetest.New(t, runtime.Config{
-		PoolSize: 1,
+		Execution: runtime.PoolConfig{MaxIdle: 1},
 		Bundle: runtimetest.BundleSource("kv-example.cjs", `
 			globalThis.__PB_SSR__ = {
 				async readText(key) { return await kv.getText(key); },
@@ -119,7 +119,7 @@ func TestExampleExternalKVExtension(t *testing.T) {
 	})
 	ctx := runtimetest.Context(t)
 
-	got, err := runtimetest.CallPooled[string](rt, ctx, "readText", "hello")
+	got, err := runtime.Call[string](rt, ctx, "readText", "hello")
 	if err != nil {
 		t.Fatalf("readText(hello): %v", err)
 	}
@@ -127,7 +127,7 @@ func TestExampleExternalKVExtension(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, "world")
 	}
 
-	raw, err := runtimetest.CallBytesPooled(rt, ctx, "readBytes", "bin")
+	raw, err := rt.CallBytes(ctx, "readBytes", "bin")
 	if err != nil {
 		t.Fatalf("readBytes(bin): %v", err)
 	}
@@ -136,7 +136,7 @@ func TestExampleExternalKVExtension(t *testing.T) {
 	}
 
 	// Missing key rejects the JS Promise and surfaces *runtime.JSError.
-	if _, err := runtimetest.CallPooled[string](rt, ctx, "readText", "missing"); err == nil {
+	if _, err := runtime.Call[string](rt, ctx, "readText", "missing"); err == nil {
 		t.Fatal("expected error for missing key")
 	} else {
 		var jsErr *runtime.JSError
@@ -190,7 +190,7 @@ func TestExampleExternalKVExtension(t *testing.T) {
 func BenchmarkCallPooled(b *testing.B) {
 	store := &fakeKVStore{data: map[string][]byte{"greeting": []byte("hello")}}
 	rt := runtimetest.New(b, runtime.Config{
-		PoolSize: 2,
+		Execution: runtime.PoolConfig{MaxIdle: 2},
 		Bundle: runtimetest.BundleSource("bench.cjs", `
 			globalThis.__PB_SSR__ = {
 				async greet(key) {
@@ -208,7 +208,7 @@ func BenchmarkCallPooled(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		got, err := runtimetest.CallPooled[string](rt, ctx, "greet", "greeting")
+		got, err := runtime.Call[string](rt, ctx, "greet", "greeting")
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -238,7 +238,7 @@ func BenchmarkCallFresh(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		got, err := runtimetest.CallFresh[string](rt, ctx, "greet", "greeting")
+		got, err := runtime.Call[string](rt, ctx, "greet", "greeting")
 		if err != nil {
 			b.Fatal(err)
 		}

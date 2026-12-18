@@ -27,7 +27,7 @@ func newPocketBaseMailer(t *testing.T) (*tests.TestApp, *pbadapter.Mailer) {
 
 	m := pbadapter.NewMailer(app, pbadapter.MailerConfig{
 		Email: email.Config{
-			Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(fixtureBundle))},
+			Runtime: runtime.Config{Execution: runtime.Fresh(), Bundle: runtime.BundleBytes("entry-email.cjs", []byte(fixtureBundle))},
 		},
 	})
 	t.Cleanup(func() { _ = m.Close() })

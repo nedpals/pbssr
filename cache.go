@@ -39,6 +39,9 @@ const (
 
 // CacheConfig configures a ResponseCache.
 type CacheConfig struct {
+	// Allow narrows cache eligibility. A nil predicate permits standalone use and
+	// explicit ServeCachedPage calls. Site catch-all routes require an allowlist.
+	Allow func(*http.Request) bool
 	// TTL is how long a cached response stays fresh. Defaults to 30s if <= 0.
 	TTL time.Duration
 	// StaleWhileRevalidate is an optional grace window after TTL during which
@@ -102,9 +105,9 @@ func (cfg CacheConfig) ValidateConfig() error {
 type CacheStats struct {
 	Hits      int64 // Fresh entries served.
 	StaleHits int64 // Stale entries served during stale-while-revalidate.
-	Misses    int64 // Cache misses that started a render.
+	Misses    int64 // Lookups that started a render, including late rejections.
 	Coalesced int64 // Requests served from a shared result of an in-flight render.
-	Bypasses  int64 // Requests rendered independently without sharing or storage.
+	Bypasses  int64 // Requests served independently, including rejected responses.
 	Entries   int   // Current cached entry count.
 	Bytes     int64 // Current cached response body bytes.
 	Evictions int64 // Entries removed to enforce MaxEntries or MaxBytes.
@@ -123,39 +126,18 @@ func DefaultCacheKey(req *http.Request, opts FetchOptions) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	key, ok := requestCacheKey(req, resolved, EvaluateRequestPrivacy(req, resolved.callbackOptions()))
+	key, ok := requestCacheKey(req, resolved, decide(req, resolved.callbackOptions(), nil))
 	return key, ok
 }
 
-func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool) {
+func requestCacheKey(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (string, bool) {
 	key, ok, _ := requestCacheKeyWithReason(req, opts, decision)
 	return key, ok
 }
 
-func bypassReasonForPrivacy(decision RequestPrivacyDecision) string {
-	switch {
-	case slices.Contains(decision.Reasons, ReasonBypassCache):
-		return "bypass_cache"
-	case slices.Contains(decision.Reasons, ReasonInvalidCache):
-		return "invalid_cache"
-	case slices.Contains(decision.Reasons, ReasonUncacheableMethod):
-		return "method"
-	case slices.Contains(decision.Reasons, ReasonRequestCacheControl):
-		return "cache_control"
-	case slices.Contains(decision.Reasons, ReasonMissingCachePartition):
-		return "missing_cache_partition"
-	case slices.Contains(decision.Reasons, ReasonHandlerOverride):
-		return "handler_override"
-	case decision.Visibility == Private:
-		return "private_request"
-	default:
-		return "not_eligible"
-	}
-}
-
-func requestCacheKeyWithReason(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool, string) {
-	if !decision.SharedCacheEligible {
-		return "", false, bypassReasonForPrivacy(decision)
+func requestCacheKeyWithReason(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (string, bool, string) {
+	if decision.bypass != "" {
+		return "", false, decision.bypass
 	}
 	if req.URL.Opaque != "" {
 		return "", false, "opaque_url"
@@ -333,12 +315,13 @@ func (e *cacheEntry) cloneResponse(req *http.Request) *http.Response {
 }
 
 type inflightCall struct {
-	done     chan struct{}
-	entry    *cacheEntry
-	err      error
-	shared   bool // published only on completion, after all policy checks
-	method   string
-	revision int64
+	done      chan struct{}
+	entry     *cacheEntry
+	err       error
+	rejection string
+	shared    bool // published only on completion, after all policy checks
+	method    string
+	revision  int64
 }
 
 // cacheLifecycleState is the explicit cache shutdown state machine:
@@ -392,7 +375,10 @@ func (c *ResponseCache) isClosed() bool {
 	return c.lifecycle() != cacheStateOpen
 }
 
-// NewResponseCache creates a new ResponseCache wrapping renderer with cfg.
+// NewResponseCache opts all eligible requests into shared caching. Mount it
+// only on shareable routes or set CacheConfig.Allow to restrict them.
+// The cache checks JS response headers before applying the private default
+// to the copy returned to each caller.
 // Invalid negative limits are retained as a configuration error reported by
 // Fetch, Close, and Shutdown instead of being silently replaced.
 func NewResponseCache(renderer *Renderer, cfg CacheConfig) *ResponseCache {
@@ -454,7 +440,7 @@ func (c *ResponseCache) Key(req *http.Request, opts FetchOptions) (string, bool)
 	if err != nil {
 		return "", false
 	}
-	return c.key(req, resolved, EvaluateRequestPrivacy(req, resolved.callbackOptions()))
+	return c.key(req, resolved, decide(req, resolved.callbackOptions(), nil))
 }
 
 // Observer returns the configured cache decision observer, if any.
@@ -472,13 +458,16 @@ func (c *ResponseCache) emit(ctx context.Context, ev DecisionEvent) {
 	runtime.EmitDecision(ctx, c.cfg.Observer, ev)
 }
 
-func (c *ResponseCache) key(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool) {
+func (c *ResponseCache) key(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (string, bool) {
 	key, ok, _ := c.keyWithReason(req, opts, decision)
 	return key, ok
 }
 
-func (c *ResponseCache) keyWithReason(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (string, bool, string) {
+func (c *ResponseCache) keyWithReason(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (string, bool, string) {
 	key, ok, reason := requestCacheKeyWithReason(req, opts, decision)
+	if ok && !decision.explicitPage && c.cfg.Allow != nil && !c.cfg.Allow(req.Clone(req.Context())) {
+		return "", false, "route_denied"
+	}
 	if !ok || c.cfg.KeyFunc == nil {
 		return key, ok, reason
 	}
@@ -496,16 +485,18 @@ func (c *ResponseCache) Fetch(req *http.Request, opts FetchOptions) (*http.Respo
 	return res, err
 }
 
-// FetchWithStatus behaves like Fetch and also returns the CacheStatus for the request.
+// FetchWithStatus also returns CacheBypass when a safety check rejects the
+// request or the rendered response. Only the initiating caller sees a rejected
+// response. Waiters render independently.
 func (c *ResponseCache) FetchWithStatus(req *http.Request, opts FetchOptions) (*http.Response, CacheStatus, error) {
 	prepared, err := prepareFetchOptions(opts)
 	if err != nil {
 		return nil, "", err
 	}
-	return c.fetchWithStatus(req, prepared, EvaluateRequestPrivacy(req, prepared))
+	return c.fetchWithStatus(req, prepared, decide(req, prepared, nil))
 }
 
-func (c *ResponseCache) fetchWithStatus(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
+func (c *ResponseCache) fetchWithStatus(req *http.Request, options FetchOptions, decision requestDecision) (*http.Response, CacheStatus, error) {
 	if c.cfgErr != nil {
 		return nil, "", c.cfgErr
 	}
@@ -520,12 +511,19 @@ func (c *ResponseCache) fetchWithStatus(req *http.Request, options FetchOptions,
 		return nil, "", err
 	}
 	if canProceedToFetch(req) {
-		c.renderer.emitIsolationDecision(req, decision)
+		c.renderer.selectExecution(req, opts, &decision)
 	}
 	return c.fetchResolvedWithStatus(req, opts, decision)
 }
 
-func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
+func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (*http.Response, CacheStatus, error) {
+	res, status, err := c.lookup(req, opts, decision)
+	if res != nil {
+		decision.defaultControl(res.Header)
+	}
+	return res, status, err
+}
+func (c *ResponseCache) lookup(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (*http.Response, CacheStatus, error) {
 	ctx := requestContext(req)
 	if c.cfgErr != nil {
 		return nil, "", c.cfgErr
@@ -636,6 +634,7 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
+		c.emit(ctx, DecisionEvent{Event: EventCacheDecision, Outcome: "waiting", Reason: "inflight", Revision: revision, Method: reqMethod(req)})
 		if revInvalidated {
 			c.emit(ctx, DecisionEvent{Event: EventCacheDecision, Outcome: "invalidated", Reason: "revision_changed", Revision: syncedRev})
 		}
@@ -716,6 +715,11 @@ func (c *ResponseCache) fetchResolvedWithStatus(req *http.Request, opts resolved
 			})
 			return nil, "", call.err
 		}
+		if call.rejection != "" {
+			c.bypasses.Add(1)
+			c.emit(ctx, DecisionEvent{Event: EventCacheDecision, Outcome: "bypass", Reason: call.rejection, Revision: revision, StatusCode: call.entry.statusCode, Method: reqMethod(req)})
+			return call.entry.cloneResponse(req), CacheBypass, nil
+		}
 		c.emit(ctx, DecisionEvent{
 			Event:      EventCacheDecision,
 			Outcome:    "miss",
@@ -735,7 +739,7 @@ func cacheRequest(req *http.Request, ctx context.Context) *http.Request {
 	return (&http.Request{Method: req.Method, URL: &u}).WithContext(ctx)
 }
 
-func (c *ResponseCache) renderIndependent(req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, CacheStatus, error) {
+func (c *ResponseCache) renderIndependent(req *http.Request, opts resolvedFetchOptions, decision requestDecision) (*http.Response, CacheStatus, error) {
 	c.mu.Lock()
 	if c.lifecycle() != cacheStateOpen {
 		c.mu.Unlock()
@@ -749,7 +753,7 @@ func (c *ResponseCache) renderIndependent(req *http.Request, opts resolvedFetchO
 	stop := context.AfterFunc(req.Context(), cancel)
 	defer stop()
 	c.bypasses.Add(1)
-	decision.FreshVM = true
+
 	res, err := c.renderer.fetchResolved(cacheRequest(req, ctx), opts, decision)
 	if res != nil {
 		res.Request = req
@@ -769,7 +773,7 @@ func readAndCloseBody(res *http.Response) ([]byte, error) {
 	return body, nil
 }
 
-func (c *ResponseCache) startLocked(key string, req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision, revision int64, work map[string]*inflightCall) *inflightCall {
+func (c *ResponseCache) startLocked(key string, req *http.Request, opts resolvedFetchOptions, decision requestDecision, revision int64, work map[string]*inflightCall) *inflightCall {
 	call := &inflightCall{
 		done:     make(chan struct{}),
 		method:   reqMethod(req),
@@ -778,11 +782,13 @@ func (c *ResponseCache) startLocked(key string, req *http.Request, opts resolved
 	work[key] = call
 	c.active++
 	c.bgWg.Add(1)
+	decision.forStore = true
+	decision.hostControl = nil
 	go c.render(key, call, cacheRequest(req, c.bgCtx), opts, decision, work)
 	return call
 }
 
-func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request, opts resolvedFetchOptions, decision RequestPrivacyDecision, work map[string]*inflightCall) {
+func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request, opts resolvedFetchOptions, decision requestDecision, work map[string]*inflightCall) {
 	ctx := requestContext(req)
 	defer c.bgWg.Done()
 	defer close(call.done)
@@ -807,6 +813,7 @@ func (c *ResponseCache) render(key string, call *inflightCall, req *http.Request
 	// Snapshot before the optional predicate so it cannot alter the result.
 	call.entry = newCacheEntry(key, res, body, c.cfg.Now(), c.cfg.TTL, c.cfg.StaleWhileRevalidate)
 	approved, rejectReason = c.evaluateStore(res, len(body))
+	call.rejection = rejectReason
 }
 
 func (c *ResponseCache) finish(ctx context.Context, key string, call *inflightCall, work map[string]*inflightCall, approved bool, rejectReason string) {

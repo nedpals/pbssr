@@ -49,7 +49,7 @@ func (p *cacheProbe) module() runtime.Module {
 
 func newCacheProbeRenderer(t *testing.T, bundle string, probe *cacheProbe, opts ...func(*Config)) *Renderer {
 	t.Helper()
-	cfg := Config{
+	cfg := Config{Execution: Pooled(),
 		Runtime: runtime.Config{
 			Bundle: runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
 		},
@@ -90,15 +90,15 @@ globalThis.__PB_SSR__ = {
 };`
 	for _, tc := range []struct {
 		name      string
-		isolation IsolationPolicy
+		isolation Execution
 		warm      bool
 	}{
-		{name: "audited pooled", isolation: IsolationAllowPooled, warm: true},
-		{name: "fresh default", isolation: IsolationFresh, warm: false},
+		{name: "audited pooled", isolation: Pooled(), warm: true},
+		{name: "fresh default", isolation: Fresh(), warm: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &cacheProbe{}
-			r := newCacheProbeRenderer(t, bundle, probe)
+			r := newCacheProbeRenderer(t, bundle, probe, func(c *Config) { c.Execution = tc.isolation })
 			if tc.warm {
 				if err := r.Warmup(context.Background(), 1); err != nil {
 					t.Fatalf("warmup: %v", err)
@@ -107,10 +107,10 @@ globalThis.__PB_SSR__ = {
 			cache := NewResponseCache(r, CacheConfig{TTL: time.Minute})
 			t.Cleanup(func() { _ = cache.Close() })
 			opts := FetchOptions{
-				Policy:          RenderPolicy{Visibility: Public, Isolation: tc.isolation, Cache: CachePolicyAuto},
-				Context:         map[string]string{"seed": "public-seed"},
-				ContextIsPublic: true,
-				CachePartition:  "public",
+
+				Context: map[string]string{"seed": "public-seed"},
+
+				CachePartition: "public",
 			}
 			beforeMiss := r.Stats()
 			miss, status, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "https://example.test/page", nil), opts)
@@ -126,10 +126,10 @@ globalThis.__PB_SSR__ = {
 			if afterMiss.TotalRenders-beforeMiss.TotalRenders != 1 {
 				t.Fatalf("miss renders = %d, want 1", afterMiss.TotalRenders-beforeMiss.TotalRenders)
 			}
-			if tc.isolation == IsolationFresh && afterMiss.IdleVMs != 0 {
+			if tc.isolation == Fresh() && afterMiss.IdleVMs != 0 {
 				t.Fatalf("fresh miss pooled VM: %+v", afterMiss)
 			}
-			if tc.isolation == IsolationAllowPooled && afterMiss.IdleVMs != 1 {
+			if tc.isolation == Pooled() && afterMiss.IdleVMs != 1 {
 				t.Fatalf("pooled miss did not reuse/idle VM: %+v", afterMiss)
 			}
 			if probe.apps.Load() != 1 || probe.renders.Load() != 1 {
@@ -217,10 +217,10 @@ globalThis.__PB_SSR__ = {
 			"nested": map[string]string{"value": "v1"},
 		}
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-			Context:         data,
-			ContextIsPublic: true,
-			CachePartition:  "snap",
+
+			Context: data,
+
+			CachePartition: "snap",
 		}
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
@@ -327,10 +327,10 @@ globalThis.__PB_SSR__ = {
 
 		data := map[string]any{"label": "public", "nested": map[string]string{"value": "before"}}
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-			Context:         data,
-			ContextIsPublic: true,
-			CachePartition:  "page",
+
+			Context: data,
+
+			CachePartition: "page",
 		}
 		check := func(want CacheStatus, wantBody string) {
 			t.Helper()
@@ -412,10 +412,10 @@ globalThis.__PB_SSR__ = {
 			cache = NewResponseCache(r, CacheConfig{TTL: time.Minute})
 			t.Cleanup(func() { _ = cache.Close() })
 			opts := FetchOptions{
-				Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
-				Context:         tc.context,
-				ContextIsPublic: true,
-				CachePartition:  "secret-partition",
+
+				Context: tc.context,
+
+				CachePartition: "secret-partition",
 			}
 			checkErr := func(err error) {
 				t.Helper()
@@ -526,10 +526,10 @@ globalThis.__PB_SSR__ = {
 	fetchVariant := func(path, locale string, want CacheStatus, wantBackend string) result {
 		t.Helper()
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
-			Context:         map[string]string{"locale": locale},
-			ContextIsPublic: true,
-			CachePartition:  locale,
+
+			Context: map[string]string{"locale": locale},
+
+			CachePartition: locale,
 		}
 		res, status, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "https://example.test"+path, nil), opts)
 		if err != nil {
@@ -565,10 +565,10 @@ globalThis.__PB_SSR__ = {
 	fetchVariant("/page", "en", CacheHit, "v1")
 	fetchVariant("/page", "fr", CacheHit, "v1")
 	enOpts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
-		Context:         map[string]string{"locale": "en"},
-		ContextIsPublic: true,
-		CachePartition:  "en",
+
+		Context: map[string]string{"locale": "en"},
+
+		CachePartition: "en",
 	}
 	key, ok := cache.Key(httptest.NewRequest(http.MethodGet, "https://example.test/page", nil), enOpts)
 	if !ok {
@@ -612,10 +612,10 @@ globalThis.__PB_SSR__ = {
 		cache2 := NewResponseCache(r2, CacheConfig{TTL: time.Hour})
 		t.Cleanup(func() { _ = cache2.Close() })
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
-			Context:         map[string]string{"locale": "en"},
-			ContextIsPublic: true,
-			CachePartition:  "coalesce",
+
+			Context: map[string]string{"locale": "en"},
+
+			CachePartition: "coalesce",
 		}
 		type result struct {
 			res    *http.Response
@@ -725,10 +725,10 @@ globalThis.__PB_SSR__ = {
 		unblock := sync.OnceFunc(func() { close(releaseRefresh) })
 		defer unblock()
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
-			Context:         map[string]string{"locale": "en"},
-			ContextIsPublic: true,
-			CachePartition:  "swr",
+
+			Context: map[string]string{"locale": "en"},
+
+			CachePartition: "swr",
 		}
 		fetch := func(want CacheStatus, wantBackend string) string {
 			t.Helper()
@@ -824,7 +824,7 @@ globalThis.__PB_SSR__ = {
 	t.Cleanup(func() { _ = r.Close() })
 	cache := NewResponseCache(r, CacheConfig{TTL: time.Hour})
 	t.Cleanup(func() { _ = cache.Close() })
-	opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto}}
+	opts := FetchOptions{}
 	req := func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://example.test/reload", nil) }
 	type result struct {
 		res    *http.Response
@@ -928,9 +928,14 @@ globalThis.__PB_SSR__ = {
 					AllowFetch: func(req *http.Request) bool { return req.URL.Path == "/backend" },
 				}
 			})
-			cache := NewResponseCache(r, CacheConfig{TTL: time.Hour})
+			joined := make(chan struct{}, 1)
+			cache := NewResponseCache(r, CacheConfig{TTL: time.Hour, Observer: func(_ context.Context, e DecisionEvent) {
+				if e.Outcome == "waiting" {
+					joined <- struct{}{}
+				}
+			}})
 			t.Cleanup(func() { _ = cache.Close() })
-			opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto}}
+			opts := FetchOptions{}
 			var wg sync.WaitGroup
 			results := make([]struct {
 				res    *http.Response
@@ -950,7 +955,7 @@ globalThis.__PB_SSR__ = {
 				}(i)
 			}
 			select {
-			case <-started:
+			case <-joined:
 				close(release)
 			case <-time.After(time.Second):
 				t.Fatal("unsafe render did not start")
@@ -972,14 +977,14 @@ globalThis.__PB_SSR__ = {
 				}
 				body := readBodyString(t, got.res)
 				bodies[body] = true
-				if got.status == CacheBypass && got.res.Header.Get("Set-Cookie") != "" {
+				if body != "render-1" && got.res.Header.Get("Set-Cookie") != "" {
 					t.Fatalf("bypass waiter received Set-Cookie: %v", got.res.Header)
 				}
 			}
-			if misses != 1 || bypasses != 1 || len(bodies) != 2 {
+			if misses != 0 || bypasses != 2 || len(bodies) != 2 {
 				t.Fatalf("unsafe results misses=%d bypasses=%d bodies=%v", misses, bypasses, bodies)
 			}
-			if stats := cache.Stats(); stats.Entries != 0 || stats.Hits != 0 || stats.Misses != 1 || stats.Bypasses != 1 {
+			if stats := cache.Stats(); stats.Entries != 0 || stats.Hits != 0 || stats.Misses != 1 || stats.Bypasses != 2 {
 				t.Fatalf("unsafe response cache stats = %+v", stats)
 			}
 			if probe.apps.Load() != 0 || probe.renders.Load() != 2 {

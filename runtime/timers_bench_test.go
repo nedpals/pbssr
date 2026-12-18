@@ -11,7 +11,7 @@ import (
 func newTimerBenchRuntime(b *testing.B, modules ...runtime.Module) *runtime.Runtime {
 	b.Helper()
 	rt := runtime.New(runtime.Config{
-		PoolSize:      1,
+		Execution:     runtime.PoolConfig{MaxIdle: 1},
 		MaxConcurrent: 1,
 		Modules:       modules,
 		Bundle: runtime.BundleBytes("", []byte(`
@@ -41,7 +41,7 @@ func benchmarkTimerCall(b *testing.B, rt *runtime.Runtime, method string) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		got, err := runtime.CallWithOptions[int](rt, context.Background(), runtime.CallOptions{AllowPooledVM: true}, method)
+		got, err := runtime.CallWithOptions[int](rt, context.Background(), runtime.CallOptions{}, method)
 		if err != nil || got != 1 {
 			b.Fatalf("%s: got %d err=%v", method, got, err)
 		}

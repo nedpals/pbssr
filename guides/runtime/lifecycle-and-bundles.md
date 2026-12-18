@@ -50,9 +50,9 @@ flowchart LR
     Client["Browser / HTTP client"] --> Site["pbssr.Site / pocketbase.Site"]
     Site -- "/server/..." --> NotFound["HTTP 404"]
     Site -- "Static file in clientDir" --> Static["Serve from os.Root / PublicFS"]
-    Site -- "Page request (GET/HEAD)" --> Policy["EvaluateRequestPrivacy"]
-    Policy -- "Public + cache hit" --> Cache["ResponseCache hit"]
-    Policy -- "Private or cache miss" --> VM["Goja VM (single-threaded)"]
+    Site -- "Page request" --> Check["Select execution mode and check cache eligibility"]
+    Check -- "Hit" --> Cache["ResponseCache hit"]
+    Check -- "Bypass or miss" --> VM["Fresh or pooled Goja VM"]
     VM -- "fetch() via DispatchAsync" --> GoFetch["Go goroutines (AllowFetch / AllowOutboundFetch)"]
     GoFetch -- "Completion back on VM owner" --> VM
     Cache --> Merge["Merge host & frontend headers"]
@@ -62,7 +62,7 @@ flowchart LR
 
 1. Static files serve from `clientDir`. Disk builds (`PublicDir`) require `server/ssr/pbssr-manifest.json` with `clientDir` and open it through `os.Root`; caller-supplied `PublicFS` uses `fs.Sub` (or serves as provided when `clientDir` is absent). All `/server/...` paths return HTTP `404`.
 2. Page requests (default `GET` and `HEAD` for `/` or non-file paths) enter the renderer.
-3. PBSSR evaluates [request privacy](../hosting/caching-and-isolation.md) before injecting the template, checking `ResponseCache`, or running JavaScript. Single-use VMs are the default.
+3. Site checks request credentials and host headers before injecting the template. It prepares the page options and selects an [execution mode](../hosting/caching-and-isolation.md). A fresh cache hit skips VM acquisition.
 4. Any `fetch()` calls run concurrently on Go goroutines while Goja executes single-threaded on the render goroutine.
 5. Single-use VMs are disposed after the render; opted-in pooled VMs are cleaned before returning to the pool. Create a new `Site` to adopt a replacement build root or a build directory that was absent at startup with `AllowMissingBuild`.
 
@@ -71,7 +71,7 @@ flowchart LR
 PBSSR keeps six lifetimes independent so sharing one never implies sharing another:
 
 1. **Compilation:** Bundle bytes compile once per source digest to a `*goja.Program` with no request data.
-2. **VM / build generation:** Pooled VMs (when opted in) belong to one published runtime revision; cleanup removes stray enumerable globals and execution-scoped timers, not closures or heap mutations.
+2. **VM / build generation.** Each idle VM belongs to one published revision. By default, cleanup removes new enumerable globals and execution timers. Closures and changes to existing objects can survive reuse.
 3. **Request / app instance:** Prepared request inputs and JavaScript objects created inside `fetch(request, context)`. A cache hit skips this layer completely.
 4. **Backend data cache:** Host databases, APIs, and query caches with application-owned invalidation.
 5. **Shared response cache:** `ResponseCache` entries keyed by canonical request dimensions and runtime revision.
@@ -162,13 +162,15 @@ What each layer validates:
 
 `pbssr.Renderer` and `email.Renderer` enforce these callable entry contracts via `runtime.NewWithEntryCheck` before every publication (`Run`, `Call`, `Warmup`, `CheckedRevision`, `Fetch`, `ServeFetch`, `Render`, `Templates`, `ValidateTemplates`). Each `Validate` call disposes its fresh VM while caching the compiled `*goja.Program` for that revision. `Validate` evaluates module top-level code without invoking request handlers, so still verify route behavior with tests or `pbssr-check`.
 
-`Warmup(ctx, n)` (and `SiteConfig.Warmup`) pre-initializes up to `n` idle VMs for workloads that opt into pooled reuse (`IsolationAllowPooled` / `AllowPooledVM`). `email.Renderer` has no `Warmup` because email always uses fresh VMs.
+Production Sites, including PocketBase Sites, warm each pool with a positive `PoolConfig.Warmup` target, capped at `MaxIdle`. Zero disables startup warmup. For manual warmup, call `rt.Warmup(ctx, n)` or `renderer.Warmup(ctx, n)`. A nonpositive `n` uses the configured target or falls back to `MaxIdle`. Fresh execution skips warmup.
 
 ## Effective configuration and capability probes
 
 ### `EffectiveConfig()`
 
 Call `renderer.EffectiveConfig()` or `site.Renderer().EffectiveConfig()` for an immutable, JSON-serializable snapshot of applied runtime, pool, HTTP, and Fetch settings without loading the bundle or running JavaScript. Zero fields show their applied defaults, while explicit sentinels (`runtime.NoTimeout`, `runtime.Unlimited`, `runtime.FailFast`) remain visible. Durations serialize as nanoseconds under `encoding/json`.
+
+`EffectiveConfig().Runtime.Execution` reports `Mode` (`fresh`, `pooled` or `auto`). Inspect `Pool` for fixed pooling or `Private`, `Public` and `CustomClassifier` for automatic selection. A branch with `MaxIdle == 0` uses fresh VMs.
 
 Boolean flags in the snapshot summarize Fetch wiring: `DefaultFetchHandler`, `InProcessFetchPolicy`, `OutboundFetchPolicyActive`, `JSFetchCredentials`, and `CustomFetchTransport`.
 
@@ -207,16 +209,18 @@ renderer := pbssr.New(pbssr.Config{
 - **Redaction:** Emitted events never include cookies, authorization headers, arbitrary headers, raw URLs, paths, query strings, userinfo, request/response bodies, `Context` or bootstrap data, email props/recipients/bodies, JS arguments, exception messages/stacks, source code, or filesystem paths. Non-standard HTTP methods record as `"OTHER"`.
 - **Concurrency:** Observers may run concurrently from multiple goroutines, are never called while internal locks are held (so re-entrant calls to `Stats()`, `EffectiveConfig()`, `Cache.Stats()`, or `Runtime.Revision()` cannot deadlock), and panics inside observers are recovered and discarded. Keep callbacks fast and offload slow I/O asynchronously.
 
+For VM selection, `Reasons` starts with `explicit` or `adaptive`. `TargetKind` identifies the mode or branch. Check lifecycle events to see whether a render actually acquired a VM.
+
 | `event` | Outcomes | Example `reason` values |
 | --- | --- | --- |
-| `isolation_decision` | `fresh_vm`, `reusable_vm`, `denied` | `auto`, `explicit_private`, `invalid_visibility`, `invalid_isolation`, `invalid_cache`, `request_credentials`, `host_privacy_headers`, `uncacheable_method`, `public_fresh_default`, `public_pooled`, `invalid_proxy_origin`, `request_headers_too_large`, `request_body_too_large`, `unsupported_method` |
-| `cache_decision` | `hit`, `miss`, `stale`, `bypass`, `coalesced`, `store_rejected`, `invalidated` | `fresh`, `not_found`, `expired`, `stale_while_revalidate`, `inflight_shared`, `private_request`, `bypass_cache`, `invalid_cache`, `method`, `cache_control`, `missing_cache_partition`, `handler_override`, `status`, `set_cookie`, `vary`, `response_too_large`, `revision_mismatch`, `revision_changed`, `key`, `prefix`, `purge`, `close` |
+| `isolation_decision` | `fresh_vm`, `reusable_vm`, `denied` | `fresh`, `pooled`, `anonymous`, `authenticated`, `request_credentials`, `js_request_credentials`, `subrequest_credentials`, `method`, `custom`, `invalid_proxy_origin`, `unsupported_method` |
+| `cache_decision` | `hit`, `miss`, `stale`, `bypass`, `waiting`, `coalesced`, `store_rejected`, `invalidated` | `fresh`, `not_found`, `expired`, `stale_while_revalidate`, `inflight_shared`, `route_denied`, `authenticated`, `request_credentials`, `host_privacy_headers`, `method`, `cache_control`, `missing_cache_partition`, `handler_override`, `forwarded_headers`, `stream`, `status`, `set_cookie`, `vary`, `response_too_large`, `revision_changed` |
 | `fetch_decision` | `allowed`, `denied`, `budget_exceeded`, `error` | `policy_allowed`, `policy_denied`, `no_policy`, `no_handler`, `js_credentials_denied`, `outbound_disabled`, `ssrf_blocked`, `max_fetch_count`, `max_concurrent_fetches`, `request_body_too_large`, `response_body_too_large`, `max_total_fetch_bytes`, `redirect_error`, `redirect_limit`, `transport_error` (`target_kind`: `in_process` or `outbound`) |
 | `fallback_decision` | `served`, `skipped`, `denied` | `explicit_shell`, `render_error`, `status_5xx`, `no_shell`, `no_fallback`, `headers_committed`, `request_canceled`, `privacy_denied`, `options_error`, `invalid_proxy_origin`, `request_headers_too_large`, `request_body_too_large`, `method_not_allowed`, `private_path`, `subrequest` |
-| `lifecycle` | `vm_created`, `vm_retired`, `revision_published`, `revision_rejected`, `closed` | `validation`, `warmup`, `fresh_vm`, `pool_miss`, `max_renders`, `idle_expired`, `revision_superseded`, `validation_complete`, `initial`, `reloaded`, `bundle_not_found`, `bundle_too_large`, `compile_error`, `missing_global`, `entry_invalid`, `close` |
+| `lifecycle` | `vm_created`, `vm_reused`, `vm_retired`, `revision_published`, `revision_rejected`, `closed` | `validation`, `warmup`, `fresh_vm`, `pool_hit`, `pool_miss`, `max_renders`, `idle_expired`, `revision_superseded`, `validation_complete`, `initial`, `reloaded`, `bundle_not_found`, `bundle_too_large`, `compile_error`, `missing_global`, `entry_invalid`, `close` |
 
 ## Next steps
 
 - [Limits, deadlines, and HTTP errors](limits-and-errors.md) for resource bounds, server timeouts, sentinels, and HTTP error mapping.
-- [Caching, privacy, and VM isolation](../hosting/caching-and-isolation.md) for `RenderPolicy` and `ResponseCache`.
+- [Caching, privacy, and VM isolation](../hosting/caching-and-isolation.md) for `Execution` and `ResponseCache`.
 - [Deploy a PBSSR application](../deployment.md) for rollout, rollback, and generation pruning.

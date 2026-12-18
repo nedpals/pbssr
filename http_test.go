@@ -451,8 +451,8 @@ globalThis.__PB_SSR__ = {
 	if rw.buf.String() != "shell-resolved" {
 		t.Fatalf("final body = %q, want %q", rw.buf.String(), "shell-resolved")
 	}
-	if got := rw.Header().Get("Cache-Control"); got != "private, no-store" {
-		t.Fatalf("Cache-Control = %q, want private, no-store", got)
+	if got := rw.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
 	if got := rw.Header().Values("Vary"); !reflect.DeepEqual(got, []string{"Cookie", "Accept-Language"}) {
 		t.Fatalf("unexpected Vary values %v", got)

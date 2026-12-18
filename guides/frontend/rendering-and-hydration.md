@@ -119,7 +119,7 @@ For apps that own the entire `<html>` document (such as TanStack Router or custo
 Applications can mix rendering modes across routes while sharing one build and service worker:
 
 - **Public SSR:** Host-classified public `GET`/`HEAD` routes can use `ResponseCache`.
-- **Authenticated SSR:** Keep authenticated and private routes on `Policy.Visibility: pbssr.Private` (fresh VM, `Cache-Control: private, no-store`).
+- **Authenticated SSR.** Keep private routes on fresh VMs, exclude them from shared caching and verify that the response carries `Cache-Control: private, no-store`.
 - **Metadata-only (`head-only`) rendering:** Emit `<title>` and `<meta>` tags with an empty root and no bootstrap payload (via `renderHeadOnlyDocument` or a full-document branch) so private or interactive views share link previews while mounting their UI on the client.
 - **Client-only SPA shells:** Call `site.ServeShell` on deliberate SPA routes to serve `index.html` with `Cache-Control: no-store`.
 - **Native HTML form actions:** Add `"POST"` to `SiteConfig.AllowMethods` so form submissions without JS reach `entry-server` and return redirects or validation HTML.

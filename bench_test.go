@@ -2,8 +2,8 @@ package pbssr
 
 import (
 	"context"
-	"github.com/nedpals/playground/pbssr/fetch"
 	"fmt"
+	"github.com/nedpals/playground/pbssr/fetch"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +27,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 	})
 	defer r.Close()
@@ -39,7 +39,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/bench", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -71,7 +71,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 		Fetch: fetch.Config{
 			AllowFetch: allowFixtureRoutes("GET /api/item"),
@@ -87,7 +87,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/items/42", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -119,7 +119,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 	})
 	defer r.Close()
@@ -131,7 +131,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -175,7 +175,7 @@ globalThis.__PB_SSR__ = {
     return new Response('<p>' + new URL(request.url).pathname + '</p>', { status: 200 });
   }
 };`)).WithDevReload(),
-			PoolSize: 8,
+			Execution: runtime.PoolConfig{MaxIdle: 8},
 		},
 	})
 	defer r.Close()
@@ -188,7 +188,7 @@ globalThis.__PB_SSR__ = {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			req := httptest.NewRequest(http.MethodGet, "/parallel", nil)
-			res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+			res, err := r.Fetch(req, FetchOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -227,7 +227,7 @@ globalThis.__PB_SSR__ = {
     return new Response(items.map(i => i.v).join(','), { status: 200 });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 		Fetch: fetch.Config{
 			AllowFetch: allowFixtureRoutes("GET /api/a", "GET /api/b", "GET /api/c"),
@@ -243,7 +243,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -287,7 +287,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 	})
 	defer r.Close()
@@ -300,7 +300,7 @@ globalThis.__PB_SSR__ = {
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
 		rw := &discardFlushWriter{header: make(http.Header)}
-		if err := r.ServeFetch(rw, req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil {
+		if err := r.ServeFetch(rw, req, FetchOptions{}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -332,7 +332,7 @@ func BenchmarkColdCompileAndVMInit(b *testing.B) {
 			},
 		})
 		req := httptest.NewRequest(http.MethodGet, "/cold-compile", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			_ = r.Close()
 			b.Fatal(err)
@@ -363,7 +363,7 @@ func BenchmarkSSRMatchedFresh(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -393,7 +393,7 @@ func BenchmarkSSRMatchedFreshParallel(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-			res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+			res, err := r.Fetch(req, FetchOptions{})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -436,7 +436,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 		Fetch: fetch.Config{
 			AllowFetch: allowFixtureRoutes("POST /api/upload"),
@@ -453,7 +453,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/upload", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -479,7 +479,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 	})
 	defer r.Close()
@@ -491,7 +491,7 @@ globalThis.__PB_SSR__ = {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/max-response", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -508,8 +508,8 @@ globalThis.__PB_SSR__ = {
 func BenchmarkSSRMatchedPooled(b *testing.B) {
 	r := New(Config{
 		Runtime: runtime.Config{
-			Bundle:   runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
-			PoolSize: 4,
+			Bundle:    runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 	})
 	defer r.Close()
@@ -521,7 +521,7 @@ func BenchmarkSSRMatchedPooled(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -547,7 +547,7 @@ globalThis.__PB_SSR__ = {
     });
   }
 };`)).WithDevReload(),
-			PoolSize: 4,
+			Execution: runtime.PoolConfig{MaxIdle: 4},
 		},
 	})
 	defer r.Close()
@@ -560,7 +560,7 @@ globalThis.__PB_SSR__ = {
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/stream", nil)
 		rw := &discardFlushWriter{header: make(http.Header)}
-		if err := r.ServeFetch(rw, req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil {
+		if err := r.ServeFetch(rw, req, FetchOptions{}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -660,14 +660,9 @@ func runRequestScopedFetch(b *testing.B, r *Renderer, target string, opts FetchO
 	}
 }
 
-func newRequestScopedBenchRenderer(isolation IsolationPolicy) *Renderer {
-	r := New(Config{
-		Runtime: runtime.Config{
-			Bundle:   runtime.BundleBytes("", requestScopedSSRBundle).WithDevReload(),
-			PoolSize: 4,
-		},
-	})
-	if isolation == IsolationFresh {
+func newRequestScopedBenchRenderer(isolation Execution) *Renderer {
+	r := New(Config{Execution: isolation, Runtime: runtime.Config{Bundle: runtime.BundleBytes("", requestScopedSSRBundle).WithDevReload()}})
+	if isolation == Fresh() {
 		_ = r.Validate(context.Background())
 	} else {
 		_ = r.Warmup(context.Background(), 4)
@@ -676,13 +671,13 @@ func newRequestScopedBenchRenderer(isolation IsolationPolicy) *Renderer {
 }
 
 func BenchmarkRequestScopedFactoryFresh(b *testing.B) {
-	r := newRequestScopedBenchRenderer(IsolationFresh)
+	r := newRequestScopedBenchRenderer(Fresh())
 	defer r.Close()
 	opts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationFresh},
-		Context:         requestScopedBenchContext(false),
-		ContextIsPublic: true,
-		CachePartition:  "request-scoped",
+
+		Context: requestScopedBenchContext(false),
+
+		CachePartition: "request-scoped",
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -690,13 +685,13 @@ func BenchmarkRequestScopedFactoryFresh(b *testing.B) {
 }
 
 func BenchmarkRequestScopedFactoryPooled(b *testing.B) {
-	r := newRequestScopedBenchRenderer(IsolationAllowPooled)
+	r := newRequestScopedBenchRenderer(Pooled())
 	defer r.Close()
 	opts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-		Context:         requestScopedBenchContext(false),
-		ContextIsPublic: true,
-		CachePartition:  "request-scoped",
+
+		Context: requestScopedBenchContext(false),
+
+		CachePartition: "request-scoped",
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -704,13 +699,13 @@ func BenchmarkRequestScopedFactoryPooled(b *testing.B) {
 }
 
 func BenchmarkRequestScopedSerializeFresh(b *testing.B) {
-	r := newRequestScopedBenchRenderer(IsolationFresh)
+	r := newRequestScopedBenchRenderer(Fresh())
 	defer r.Close()
 	opts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationFresh},
-		Context:         requestScopedBenchContext(true),
-		ContextIsPublic: true,
-		CachePartition:  "request-scoped-serialization",
+
+		Context: requestScopedBenchContext(true),
+
+		CachePartition: "request-scoped-serialization",
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -718,13 +713,13 @@ func BenchmarkRequestScopedSerializeFresh(b *testing.B) {
 }
 
 func BenchmarkRequestScopedSerializePooled(b *testing.B) {
-	r := newRequestScopedBenchRenderer(IsolationAllowPooled)
+	r := newRequestScopedBenchRenderer(Pooled())
 	defer r.Close()
 	opts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-		Context:         requestScopedBenchContext(true),
-		ContextIsPublic: true,
-		CachePartition:  "request-scoped-serialization",
+
+		Context: requestScopedBenchContext(true),
+
+		CachePartition: "request-scoped-serialization",
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -732,15 +727,15 @@ func BenchmarkRequestScopedSerializePooled(b *testing.B) {
 }
 
 func BenchmarkRequestScopedCacheHit(b *testing.B) {
-	r := newRequestScopedBenchRenderer(IsolationFresh)
+	r := newRequestScopedBenchRenderer(Fresh())
 	defer r.Close()
 	cache := NewResponseCache(r, CacheConfig{TTL: time.Hour})
 	defer cache.Close()
 	opts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationFresh, Cache: CachePolicyAuto},
-		Context:         requestScopedBenchContext(false),
-		ContextIsPublic: true,
-		CachePartition:  "request-scoped-cache",
+
+		Context: requestScopedBenchContext(false),
+
+		CachePartition: "request-scoped-cache",
 	}
 	// Prime the shared entry outside the timed loop.
 	res, status, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "https://example.test/cache-hit", nil), opts)
@@ -764,16 +759,16 @@ func BenchmarkRequestScopedCacheHit(b *testing.B) {
 	}
 }
 
-func benchmarkRequestScopedCacheMiss(b *testing.B, isolation IsolationPolicy) {
+func benchmarkRequestScopedCacheMiss(b *testing.B, isolation Execution) {
 	r := newRequestScopedBenchRenderer(isolation)
 	defer r.Close()
 	cache := NewResponseCache(r, CacheConfig{TTL: time.Hour, MaxEntries: 4096})
 	defer cache.Close()
 	opts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: isolation, Cache: CachePolicyAuto},
-		Context:         requestScopedBenchContext(false),
-		ContextIsPublic: true,
-		CachePartition:  "request-scoped-miss",
+
+		Context: requestScopedBenchContext(false),
+
+		CachePartition: "request-scoped-miss",
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -792,11 +787,11 @@ func benchmarkRequestScopedCacheMiss(b *testing.B, isolation IsolationPolicy) {
 }
 
 func BenchmarkRequestScopedCacheMissFresh(b *testing.B) {
-	benchmarkRequestScopedCacheMiss(b, IsolationFresh)
+	benchmarkRequestScopedCacheMiss(b, Fresh())
 }
 
 func BenchmarkRequestScopedCacheMissPooled(b *testing.B) {
-	benchmarkRequestScopedCacheMiss(b, IsolationAllowPooled)
+	benchmarkRequestScopedCacheMiss(b, Pooled())
 }
 
 // BenchmarkRequestScopedColdInit measures compiling the request-scoped bundle
@@ -846,8 +841,8 @@ type benchCallResult struct {
 // BenchmarkRuntimeCallPooled measures typed JSON runtime.Call on a warm pooled VM.
 func BenchmarkRuntimeCallPooled(b *testing.B) {
 	rt := runtime.New(runtime.Config{
-		PoolSize: 4,
-		Bundle:   runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
+		Execution: runtime.PoolConfig{MaxIdle: 4},
+		Bundle:    runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
 	})
 	defer rt.Close()
 	ctx := context.Background()
@@ -859,7 +854,7 @@ func BenchmarkRuntimeCallPooled(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		out, err := runtime.CallWithOptions[benchCallResult](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, "jsonEcho", arg)
+		out, err := runtime.CallWithOptions[benchCallResult](rt, ctx, runtime.CallOptions{}, "jsonEcho", arg)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -897,8 +892,8 @@ func BenchmarkRuntimeCallFresh(b *testing.B) {
 // BenchmarkRuntimeCallBytesPooled measures binary runtime.CallBytes on a warm pooled VM.
 func BenchmarkRuntimeCallBytesPooled(b *testing.B) {
 	rt := runtime.New(runtime.Config{
-		PoolSize: 4,
-		Bundle:   runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
+		Execution: runtime.PoolConfig{MaxIdle: 4},
+		Bundle:    runtime.BundleBytes("", nativeCallBenchBundle).WithDevReload(),
 	})
 	defer rt.Close()
 	ctx := context.Background()
@@ -909,7 +904,7 @@ func BenchmarkRuntimeCallBytesPooled(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		raw, err := rt.CallBytesWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "binarySlice", 16, 128)
+		raw, err := rt.CallBytesWithOptions(ctx, runtime.CallOptions{}, "binarySlice", 16, 128)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -955,8 +950,8 @@ func measureHeapAlloc() uint64 {
 func BenchmarkRetainedHeapPooled(b *testing.B) {
 	r := New(Config{
 		Runtime: runtime.Config{
-			Bundle:   runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
-			PoolSize: 1,
+			Bundle:    runtime.BundleBytes("", matchedSSRBundle).WithDevReload(),
+			Execution: runtime.PoolConfig{MaxIdle: 1},
 		},
 	})
 	defer r.Close()
@@ -969,7 +964,7 @@ func BenchmarkRetainedHeapPooled(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -1003,7 +998,7 @@ func BenchmarkRetainedHeapFresh(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/matched", nil)
-		res, err := r.Fetch(req, FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+		res, err := r.Fetch(req, FetchOptions{})
 		if err != nil {
 			b.Fatal(err)
 		}

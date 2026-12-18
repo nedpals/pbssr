@@ -26,8 +26,7 @@ func TestEffectiveConfigDefaults(t *testing.T) {
 	concurrent := max(2, min(8, runtime.GOMAXPROCS(0)))
 	want := pbssr.EffectiveConfig{
 		Runtime: pbssr.RuntimeSettings{
-			RenderTimeout: 3 * time.Second, MaxConcurrent: concurrent, PoolSize: concurrent,
-			MaxRendersPerVM: 500, MaxIdleTime: 5 * time.Minute, MaxPendingAsync: 32, MaxAsyncWorkers: 256,
+			RenderTimeout: 3 * time.Second, MaxConcurrent: concurrent, Execution: pbssr.ExecutionSettings{Mode: "fresh"}, MaxPendingAsync: 32, MaxAsyncWorkers: 256,
 			MaxPendingTimers: 4096, MaxTimerTicks: 4096,
 		},
 		HTTP: pbssr.HTTPLimits{
@@ -50,17 +49,15 @@ func TestEffectiveConfigDefaults(t *testing.T) {
 func TestEffectiveConfigComposed(t *testing.T) {
 	r := pbssr.New(pbssr.Config{
 		Runtime: pbruntime.Config{
-			RenderTimeout:        -1,
-			MaxConcurrent:        3,
-			MaxIdleTime:          -1,
-			MaxPendingTimers:     2,
-			DisableGlobalCleanup: true,
-			MaxPendingAsync:      7,
-			ExposeWindow:         true,
-			AcquireTimeout:       50 * time.Millisecond,
-			MaxRendersPerVM:      -3,
-			MaxAsyncWorkers:      8,
-			MaxTimerTicks:        10,
+			RenderTimeout:    -1,
+			MaxConcurrent:    3,
+			Execution:        pbruntime.PoolConfig{MaxIdleTime: -1, MaxRunsPerVM: -1, DisableGlobalCleanup: true},
+			MaxPendingTimers: 2,
+			MaxPendingAsync:  7,
+			ExposeWindow:     true,
+			AcquireTimeout:   50 * time.Millisecond,
+			MaxAsyncWorkers:  8,
+			MaxTimerTicks:    10,
 		},
 		Fetch: fetch.Config{
 			MaxFetchCount:         -1,
@@ -77,9 +74,8 @@ func TestEffectiveConfigComposed(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close() })
 	want := pbssr.EffectiveConfig{
 		Runtime: pbssr.RuntimeSettings{
-			RenderTimeout: -1, MaxConcurrent: 3, AcquireTimeout: 50 * time.Millisecond, PoolSize: 3,
-			MaxRendersPerVM: -3, MaxIdleTime: -1, MaxPendingAsync: 7, MaxAsyncWorkers: 8,
-			MaxPendingTimers: 2, MaxTimerTicks: 10, ExposeWindow: true, DisableGlobalCleanup: true,
+			RenderTimeout: -1, MaxConcurrent: 3, AcquireTimeout: 50 * time.Millisecond, Execution: pbssr.ExecutionSettings{Mode: "pooled", Pool: pbssr.PoolConfig{MaxIdle: 3, MaxIdleTime: -1, MaxRunsPerVM: -1, DisableGlobalCleanup: true}}, MaxPendingAsync: 7, MaxAsyncWorkers: 8,
+			MaxPendingTimers: 2, MaxTimerTicks: 10, ExposeWindow: true,
 		},
 		HTTP: pbssr.HTTPLimits{
 			MaxRequestBodyBytes: 15, MaxRequestHeaderBytes: -1, MaxResponseBodyBytes: 17, MaxResponseHeaderBytes: 18,
@@ -93,7 +89,7 @@ func TestEffectiveConfigComposed(t *testing.T) {
 	if snapshot != want {
 		t.Fatalf("composed snapshot = %+v, want %+v", snapshot, want)
 	}
-	snapshot.Runtime.PoolSize = 99
+	snapshot.Runtime.Execution.Pool.MaxIdle = 99
 	snapshot.HTTP.MaxRequestBodyBytes = 99
 	snapshot.Fetch.MaxRequestBodyBytes = 99
 	snapshot.Capabilities.OutboundFetchPolicyActive = true

@@ -169,21 +169,20 @@ func (r *Runtime) newVMState() *VM {
 		clock = realTimerClock{}
 	}
 	return &VM{
-		vm:                   goja.New(),
-		activity:             &r.activity,
-		workers:              r.workers,
-		maxPendingAsync:      cfg.MaxPendingAsync,
-		runGen:               1,
-		start:                clock.now(),
-		maxTimerTicks:        cfg.MaxTimerTicks,
-		maxPendingTimers:     cfg.MaxPendingTimers,
-		exposeWindow:         cfg.ExposeWindow,
-		disableGlobalCleanup: cfg.DisableGlobalCleanup,
-		logger:               cfg.Logger,
-		clock:                clock,
-		timers:               make(map[int64]*timerEntry),
-		localStorage:         make(map[string]string),
-		sessionStorage:       make(map[string]string),
+		vm:               goja.New(),
+		activity:         &r.activity,
+		workers:          r.workers,
+		maxPendingAsync:  cfg.MaxPendingAsync,
+		runGen:           1,
+		start:            clock.now(),
+		maxTimerTicks:    cfg.MaxTimerTicks,
+		maxPendingTimers: cfg.MaxPendingTimers,
+		exposeWindow:     cfg.ExposeWindow,
+		logger:           cfg.Logger,
+		clock:            clock,
+		timers:           make(map[int64]*timerEntry),
+		localStorage:     make(map[string]string),
+		sessionStorage:   make(map[string]string),
 	}
 }
 

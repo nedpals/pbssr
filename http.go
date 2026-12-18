@@ -18,9 +18,6 @@ import (
 
 // FetchOptions controls what the bundle can see and fetch for one document request.
 type FetchOptions struct {
-	// Policy is the canonical render policy. Its zero value evaluates as
-	// private, fresh on a cache miss, and cache-denied.
-	Policy RenderPolicy
 	// HostResponseHeaders supplies headers already chosen by the host for a
 	// buffered call. PBSSR reads these for privacy policy. Writer-based paths
 	// also consider the headers on their ResponseWriter.
@@ -30,17 +27,14 @@ type FetchOptions struct {
 	Origin string
 	// Context is JSON data passed as the second argument to fetch.
 	Context any
-	// ContextIsPublic explicitly classifies application Context for a Public render.
-	// A cache partition alone makes no assertion about Context.
-	ContextIsPublic bool
 	// RequestHeaders are exposed on the JavaScript Request. Incoming headers are opt-in.
 	RequestHeaders http.Header
 	// SubrequestHeaders are forwarded to the in-process handler.
 	SubrequestHeaders http.Header
 	// Handler optionally overrides Config.Handler for this fetch call.
 	Handler http.Handler
-	// CachePartition names the cache variant for a public render. Public renders
-	// with application Context need a partition for shared cache eligibility.
+	// CachePartition identifies a shareable variant. Requests with Context
+	// bypass shared caching unless this names all inputs that vary the output.
 	CachePartition string
 
 	// prepared holds the immutable input snapshot once an execution is
@@ -172,31 +166,6 @@ func (r *Renderer) emitIsolationDenied(req *http.Request, reason string, statusC
 	})
 }
 
-func (r *Renderer) emitIsolationDecision(req *http.Request, decision RequestPrivacyDecision) {
-	outcome := "reusable_vm"
-	if decision.FreshVM {
-		outcome = "fresh_vm"
-	}
-	reason := "public_pooled"
-	var reasons []string
-	if len(decision.Reasons) > 0 {
-		reason = string(decision.Reasons[0])
-		reasons = make([]string, len(decision.Reasons))
-		for i, pr := range decision.Reasons {
-			reasons[i] = string(pr)
-		}
-	} else if decision.FreshVM {
-		reason = "public_fresh_default"
-	}
-	r.emit(requestContext(req), DecisionEvent{
-		Event:   EventIsolationDecision,
-		Outcome: outcome,
-		Reason:  reason,
-		Reasons: reasons,
-		Method:  reqMethod(req),
-	})
-}
-
 func canProceedToFetch(req *http.Request) bool {
 	return req != nil && req.URL != nil && isSupportedDocumentMethod(req.Method)
 }
@@ -245,7 +214,8 @@ func (r *Renderer) prepareFetch(req *http.Request, location url.URL) (*url.URL, 
 }
 
 // Fetch calls the bundle's fetch(Request, context) entry and returns a buffered
-// HTTP response. The caller owns its response body.
+// HTTP response. The caller owns its response body. If neither the host nor
+// the JS response supplies Cache-Control, the result uses private, no-store.
 func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Response, error) {
 	if err := r.ValidateConfig(); err != nil {
 		return nil, err
@@ -255,10 +225,10 @@ func (r *Renderer) Fetch(req *http.Request, options FetchOptions) (*http.Respons
 		r.emitIsolationDenied(req, "invalid_request_context", 0)
 		return nil, err
 	}
-	return r.fetch(req, prepared, EvaluateRequestPrivacy(req, prepared))
+	return r.fetch(req, prepared, decide(req, prepared, nil))
 }
 
-func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision requestDecision) (*http.Response, error) {
 	if err := r.ValidateConfig(); err != nil {
 		return nil, err
 	}
@@ -267,12 +237,12 @@ func (r *Renderer) fetch(req *http.Request, options FetchOptions, decision Reque
 		return nil, err
 	}
 	if canProceedToFetch(req) {
-		r.emitIsolationDecision(req, decision)
+		r.selectExecution(req, resolved, &decision)
 	}
 	return r.fetchResolved(req, resolved, decision)
 }
 
-func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) (*http.Response, error) {
+func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOptions, decision requestDecision) (*http.Response, error) {
 	if err := r.ValidateConfig(); err != nil {
 		return nil, err
 	}
@@ -298,7 +268,7 @@ func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOption
 	})
 
 	var out *http.Response
-	err = r.rt.Run(runCtx, runtime.RunOptions{AllowPooledVM: !decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
+	err = r.rt.Run(r.branchContext(runCtx, decision.second), runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 		resp, err := r.fetchFromVM(v, location, req, options, resolved.prepared, reqBody)
 		if err != nil {
 			return err
@@ -309,7 +279,9 @@ func (r *Renderer) fetchResolved(req *http.Request, resolved resolvedFetchOption
 	if err != nil {
 		return nil, err
 	}
-	decision.ApplyResponseHeaders(out.Header)
+	if !decision.forStore {
+		decision.defaultControl(out.Header)
+	}
 	return out, nil
 }
 
@@ -325,13 +297,13 @@ func (r *Renderer) ServeFetch(w http.ResponseWriter, req *http.Request, options 
 	prepared, err := prepareFetchOptions(options)
 	if err != nil {
 		r.emitIsolationDenied(req, "invalid_request_context", 0)
-		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+		httpcontract.PrivateResponse(w.Header())
 		return err
 	}
-	return r.serveFetch(w, req, prepared, evaluateRequestPrivacy(req, prepared, w.Header()))
+	return r.serveFetch(w, req, prepared, decide(req, prepared, w.Header()))
 }
 
-func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options FetchOptions, decision RequestPrivacyDecision) error {
+func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options FetchOptions, decision requestDecision) error {
 	if err := r.ValidateConfig(); err != nil {
 		return err
 	}
@@ -340,20 +312,19 @@ func (r *Renderer) serveFetch(w http.ResponseWriter, req *http.Request, options 
 	}
 	resolved, err := r.resolveFetchOptions(req, options)
 	if err != nil {
-		decision.ApplyResponseHeaders(w.Header())
 		return err
 	}
 	if canProceedToFetch(req) {
-		r.emitIsolationDecision(req, decision)
+		r.selectExecution(req, resolved, &decision)
 	}
 	return r.serveFetchResolved(w, req, resolved, decision)
 }
 
-func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, resolved resolvedFetchOptions, decision RequestPrivacyDecision) error {
+func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, resolved resolvedFetchOptions, decision requestDecision) error {
 	if err := r.ValidateConfig(); err != nil {
 		return err
 	}
-	decision.ApplyResponseHeaders(w.Header())
+
 	var err error
 	resolved, err = prepareResolvedFetchOptions(resolved)
 	if err != nil {
@@ -375,8 +346,8 @@ func (r *Renderer) serveFetchResolved(w http.ResponseWriter, req *http.Request, 
 		Handler:           handler,
 	})
 
-	return r.rt.Run(runCtx, runtime.RunOptions{AllowPooledVM: !decision.FreshVM}, func(_ context.Context, v *runtime.VM) error {
-		return r.serveFetchFromVM(v, location, w, req, options, resolved.prepared, reqBody)
+	return r.rt.Run(r.branchContext(runCtx, decision.second), runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
+		return r.serveFetchFromVM(v, location, w, req, options, resolved.prepared, reqBody, decision)
 	})
 }
 
@@ -536,12 +507,13 @@ func (r *Renderer) fetchFromVM(v *runtime.VM, location *url.URL, req *http.Reque
 	return out, nil
 }
 
-func (r *Renderer) serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, req *http.Request, options FetchOptions, input *preparedFetchInput, reqBody []byte) error {
+func (r *Renderer) serveFetchFromVM(v *runtime.VM, location *url.URL, w http.ResponseWriter, req *http.Request, options FetchOptions, input *preparedFetchInput, reqBody []byte, decision requestDecision) error {
 	response, code, header, err := r.invokeFetchEntry(v, location, req, options, input, reqBody)
 	if err != nil {
 		return err
 	}
 
+	decision.defaultControl(header)
 	if !statusAllowsBody(code) || req.Method == http.MethodHead {
 		length := int64(-1)
 		if statusAllowsBody(code) {

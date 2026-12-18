@@ -202,8 +202,8 @@ func getNativeArgFuzzRuntime() *Runtime {
 			};
 		`))
 		nativeArgFuzzRT = New(Config{
-			Bundle:   bundle,
-			PoolSize: 4,
+			Bundle:    bundle,
+			Execution: PoolConfig{MaxIdle: 4},
 			Modules: []Module{
 				ModuleFunc(func(v *VM) error {
 					v.OnDispose(func() {
@@ -251,7 +251,7 @@ func FuzzNativeArgConversion(f *testing.F) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		pooled := CallOptions{AllowPooledVM: true}
+		pooled := CallOptions{}
 
 		// 1. Go -> JS -> Go via Call / CallWithOptions with string, float64, and nested JSON.
 		var payload any
@@ -266,7 +266,11 @@ func FuzzNativeArgConversion(f *testing.F) {
 		finiteNum := !math.IsNaN(numArg) && !math.IsInf(numArg, 0)
 		// Fresh VM Call verifies disposal and full argument round-trip.
 		beforeDisposed := nativeArgFuzzDisposed.Load()
-		rawOut, callErr := rt.Call(ctx, "echo", strArg, numArg, payload)
+		cfg := rt.cfg
+		cfg.Execution = Fresh()
+		fresh := New(cfg)
+		defer fresh.Close()
+		rawOut, callErr := fresh.Call(ctx, "echo", strArg, numArg, payload)
 		if !finiteNum {
 			if callErr == nil {
 				t.Fatalf("expected error for non-finite float64 %v, got %s", numArg, rawOut)

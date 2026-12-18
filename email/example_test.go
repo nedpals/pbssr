@@ -17,7 +17,7 @@ func ExampleNew() {
 	welcomeEmail := email.NewTemplate[welcomeProps]("welcome")
 
 	renderer := email.New(email.Config{
-		Runtime: runtime.Config{
+		Runtime: runtime.Config{Execution: runtime.Fresh(),
 			Bundle: runtime.BundleBytes("entry-email.cjs", []byte(`
 				globalThis.__PB_EMAIL__ = {
 					list() {

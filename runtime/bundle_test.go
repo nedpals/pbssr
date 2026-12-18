@@ -133,7 +133,7 @@ func TestBundleInvalidSources(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// A configured but invalid Bundle still takes precedence.
-			r := runtime.New(runtime.Config{Bundle: tt.b})
+			r := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: tt.b})
 			defer r.Close()
 			err := r.Warmup(t.Context(), 1)
 			if err == nil || !strings.Contains(err.Error(), tt.want) || (tt.is != nil && !errors.Is(err, tt.is)) {
@@ -180,8 +180,8 @@ func TestBundleFileAndFSReload(t *testing.T) {
 					files["entry.cjs"] = &fstest.MapFile{Data: []byte(src), ModTime: mod}
 				}
 			}
-			fixed := runtime.New(runtime.Config{Bundle: b})
-			dev := runtime.New(runtime.Config{Bundle: b.WithDevReload()})
+			fixed := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: b})
+			dev := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: b.WithDevReload()})
 			defer fixed.Close()
 			defer dev.Close()
 			// Construction happens before the entry exists.
@@ -250,7 +250,7 @@ func TestBundleCloseDuringRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		files := fstest.MapFS{"entry.cjs": {Data: []byte(bundleV1)}}
 		source := &blockingBundleFS{FS: files, reading: make(chan struct{}), release: make(chan struct{})}
-		r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(source, "entry.cjs").WithDevReload()})
+		r := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: runtime.BundleFS(source, "entry.cjs").WithDevReload()})
 		if source.reads.Load() != 0 {
 			t.Fatal("New read the bundle")
 		}
@@ -287,7 +287,7 @@ func writeBundle(t *testing.T, path, src string) {
 
 func assertBundleVersion(t *testing.T, r *runtime.Runtime, want int) {
 	t.Helper()
-	version, err := runtime.CallWithOptions[int](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
+	version, err := runtime.CallWithOptions[int](r, t.Context(), runtime.CallOptions{}, "version")
 	if err != nil || version != want {
 		t.Fatalf("version = %d, err = %v, want %d", version, err, want)
 	}

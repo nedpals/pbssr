@@ -16,9 +16,13 @@
 //
 // Zero-value [Config], [SiteConfig], [CacheConfig], [HandlerOptions], and
 // [FetchOptions] select documented production defaults: fresh single-use VMs per
-// request ([IsolationFresh]), bounded concurrency and request/response I/O,
+// request ([Fresh]), bounded concurrency and request/response I/O,
 // disabled fetch unless explicitly enabled, and private response headers by
-// default. These limits do not impose a Go heap quota.
+// default. [Pooled] applies even to authenticated requests. [Auto] selects a
+// branch per request. Execution settings never authorize shared caching.
+// [NewResponseCache] opts in directly. Site catch-all routes require
+// [CacheConfig.Allow]. [Site.ServeCachedPage] opts in after a host visibility check.
+// These limits do not impose a Go heap quota.
 // Negative numeric limits are rejected by ValidateConfig/Validate/NewSite unless
 // they match a documented sentinel such as [NoTimeout] or [Unlimited].
 //

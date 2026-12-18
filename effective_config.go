@@ -16,22 +16,17 @@ type EffectiveConfig struct {
 // positive values are explicit bounds; named sentinels such as NoTimeout,
 // Unlimited, and FailFast are preserved). Standalone Renderer AcquireTimeout
 // zero means immediate fail-fast, while Site defaults zero to 2s and records
-// explicit runtime.FailFast as -1. Warmup is the requested SiteConfig.Warmup
-// (0 for standalone Renderer) and only benefits pooled-VM opt-in workloads.
+// explicit runtime.FailFast as -1.
 type RuntimeSettings struct {
-	RenderTimeout        time.Duration
-	MaxConcurrent        int
-	AcquireTimeout       time.Duration
-	PoolSize             int
-	MaxRendersPerVM      int
-	MaxIdleTime          time.Duration
-	MaxPendingAsync      int
-	MaxAsyncWorkers      int
-	MaxPendingTimers     int
-	MaxTimerTicks        int
-	ExposeWindow         bool
-	DisableGlobalCleanup bool
-	Warmup               int
+	Execution        ExecutionSettings
+	RenderTimeout    time.Duration
+	MaxConcurrent    int
+	AcquireTimeout   time.Duration
+	MaxPendingAsync  int
+	MaxAsyncWorkers  int
+	MaxPendingTimers int
+	MaxTimerTicks    int
+	ExposeWindow     bool
 }
 
 // HTTPLimits reports byte limits for HTTP rendering. Negative values disable
@@ -82,19 +77,15 @@ func effectiveConfigFor(cfg rendererConfig) EffectiveConfig {
 	rt, f := cfg.Runtime, cfg.Fetch
 	return EffectiveConfig{
 		Runtime: RuntimeSettings{
-			RenderTimeout:        rt.RenderTimeout,
-			MaxConcurrent:        rt.MaxConcurrent,
-			AcquireTimeout:       rt.AcquireTimeout,
-			PoolSize:             rt.PoolSize,
-			MaxRendersPerVM:      rt.MaxRendersPerVM,
-			MaxIdleTime:          rt.MaxIdleTime,
-			MaxPendingAsync:      rt.MaxPendingAsync,
-			MaxAsyncWorkers:      rt.MaxAsyncWorkers,
-			MaxPendingTimers:     rt.MaxPendingTimers,
-			MaxTimerTicks:        rt.MaxTimerTicks,
-			ExposeWindow:         rt.ExposeWindow,
-			DisableGlobalCleanup: rt.DisableGlobalCleanup,
-			Warmup:               cfg.Warmup,
+			Execution:        cfg.plan.settings,
+			RenderTimeout:    rt.RenderTimeout,
+			MaxConcurrent:    rt.MaxConcurrent,
+			AcquireTimeout:   rt.AcquireTimeout,
+			MaxPendingAsync:  rt.MaxPendingAsync,
+			MaxAsyncWorkers:  rt.MaxAsyncWorkers,
+			MaxPendingTimers: rt.MaxPendingTimers,
+			MaxTimerTicks:    rt.MaxTimerTicks,
+			ExposeWindow:     rt.ExposeWindow,
 		},
 		HTTP: HTTPLimits{
 			MaxRequestBodyBytes:    cfg.MaxRequestBodyBytes,

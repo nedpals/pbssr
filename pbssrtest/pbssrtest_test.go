@@ -138,8 +138,8 @@ func TestCleanupRunsDeterministicallyOnFailureAndCompletion(t *testing.T) {
 
 		cfg, obs := pbssrtest.WithRendererObserver(pbssr.Config{
 			Runtime: runtime.Config{
-				Bundle:   runtime.BundleBytes("", []byte(minimalSSRBundle)).WithDevReload(),
-				PoolSize: 2,
+				Bundle:    runtime.BundleBytes("", []byte(minimalSSRBundle)).WithDevReload(),
+				Execution: runtime.PoolConfig{MaxIdle: 2},
 				Modules: []runtime.Module{
 					runtime.ModuleFunc(func(v *runtime.VM) error {
 						v.OnDispose(func() { disposed.Add(1) })
@@ -200,7 +200,7 @@ func TestCleanupRunsDeterministicallyOnFailureAndCompletion(t *testing.T) {
 				Cache:    &pbssr.CacheConfig{TTL: time.Minute},
 				Renderer: pbssr.Config{
 					Runtime: runtime.Config{
-						PoolSize: 1,
+						Execution: runtime.PoolConfig{MaxIdle: 1},
 						Modules: []runtime.Module{
 							runtime.ModuleFunc(func(v *runtime.VM) error {
 								v.OnDispose(func() { disposed.Add(1) })
@@ -303,7 +303,7 @@ func TestProductionSecurityDefaultsPreserved(t *testing.T) {
 	})
 
 	eff := r.EffectiveConfig()
-	if eff.Runtime.ExposeWindow || eff.Runtime.DisableGlobalCleanup {
+	if eff.Runtime.ExposeWindow || eff.Runtime.Execution.Pool.DisableGlobalCleanup {
 		t.Fatalf("unexpected relaxed runtime defaults: %+v", eff.Runtime)
 	}
 	if eff.Capabilities.InProcessFetchPolicy || eff.Capabilities.OutboundFetchPolicyActive || eff.Capabilities.JSFetchCredentials {
@@ -481,7 +481,7 @@ func TestRunRendererScenarios(t *testing.T) {
 		pbssrtest.RunRendererScenarios(t, cfg, []pbssrtest.Scenario{pbssrtest.ScenarioFresh}, func(ctx context.Context, r *pbssr.Renderer, opts pbssr.FetchOptions) error {
 			user := fmt.Sprintf("user-%d", seq.Add(1))
 			req := httptest.NewRequest(http.MethodGet, "/account?user="+user, nil).WithContext(ctx)
-			opts.Policy.Visibility = pbssr.Private
+
 			res, err := r.Fetch(req, opts)
 			if err != nil {
 				return err
@@ -503,7 +503,7 @@ func TestWithObserversPreserveExistingCallbacksAndDoNotMutateCacheConfig(t *test
 	t.Parallel()
 
 	var existingSiteObs, existingCacheObs atomic.Int32
-	cacheCfg := &pbssr.CacheConfig{
+	cacheCfg := &pbssr.CacheConfig{Allow: func(*http.Request) bool { return true },
 		TTL: time.Minute,
 		Observer: func(context.Context, pbssr.DecisionEvent) {
 			existingCacheObs.Add(1)
@@ -517,7 +517,7 @@ func TestWithObserversPreserveExistingCallbacksAndDoNotMutateCacheConfig(t *test
 			existingSiteObs.Add(1)
 		},
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
+			return pbssr.FetchOptions{}, nil
 		},
 	}
 
@@ -563,10 +563,9 @@ func TestParallelSafetyNoSharedGlobalState(t *testing.T) {
 			`, slug, slug)
 
 			cfg, obs := pbssrtest.WithSiteObserver(pbssr.SiteConfig{
-				PublicFS: pbssrtest.SiteFS(minimalIndexHTML, bundle),
-				Origin:   "https://example.test",
+				Renderer: pbssr.Config{Execution: pbssr.Pooled()}, PublicFS: pbssrtest.SiteFS(minimalIndexHTML, bundle), Origin: "https://example.test",
 				Options: func(*http.Request) (pbssr.FetchOptions, error) {
-					return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
+					return pbssr.FetchOptions{}, nil
 				},
 			})
 			site := pbssrtest.NewSite(t, cfg)
@@ -581,7 +580,7 @@ func TestParallelSafetyNoSharedGlobalState(t *testing.T) {
 			if data["slug"] != slug || data["path"] != "/p/"+slug {
 				t.Fatalf("bootstrap = %+v", data)
 			}
-			if !obs.Has(pbssr.EventIsolationDecision, "reusable_vm", "public_pooled") {
+			if !obs.Has(pbssr.EventIsolationDecision, "reusable_vm", "pooled") {
 				t.Fatalf("expected reusable_vm decision in isolated observer: %+v", obs.Events())
 			}
 		})

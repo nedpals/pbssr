@@ -588,8 +588,8 @@ globalThis.__PB_SSR__ = {
 func TestWarmupCloseAndStats(t *testing.T) {
 	r := New(Config{
 		Runtime: pbruntime.Config{
-			Bundle:   pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch: (req) => new Response(new URL(req.url).pathname, { status: 200 }) };`)).WithDevReload(),
-			PoolSize: 3,
+			Bundle:    pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch: (req) => new Response(new URL(req.url).pathname, { status: 200 }) };`)).WithDevReload(),
+			Execution: pbruntime.PoolConfig{MaxIdle: 3},
 		},
 	})
 
@@ -601,7 +601,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Warmup(2): stats = %+v", st)
 	}
 
-	// Warmup with n <= 0 defaults to PoolSize (3).
+	// Warmup with n <= 0 defaults to MaxIdle (3).
 	if err := r.Warmup(t.Context(), 0); err != nil {
 		t.Fatalf("Warmup(0): %v", err)
 	}
@@ -610,7 +610,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Warmup(0): stats = %+v", st)
 	}
 
-	status, body, err := fetchText(r, "/hello", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+	status, body, err := fetchText(r, "/hello", FetchOptions{})
 	if err != nil || status != 200 || body != "/hello" {
 		t.Fatalf("Fetch: got %d, %q, %v", status, body, err)
 	}
@@ -630,7 +630,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 		t.Fatalf("after Close: IdleVMs = %d, want 0", st.IdleVMs)
 	}
 
-	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); !errors.Is(err, ErrClosed) {
+	if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Fetch after Close: got %v, want ErrClosed", err)
 	}
 	if err := r.Warmup(t.Context(), 1); !errors.Is(err, ErrClosed) {
@@ -638,7 +638,7 @@ func TestWarmupCloseAndStats(t *testing.T) {
 	}
 }
 
-func TestMaxRendersPerVMRecycling(t *testing.T) {
+func TestMaxRunsPerVMRecycling(t *testing.T) {
 	r := New(Config{
 		Runtime: pbruntime.Config{
 			Bundle: pbruntime.BundleBytes("", []byte(`
@@ -649,15 +649,15 @@ globalThis.__PB_SSR__ = {
     return new Response(String(count), { status: 200 });
   }
 };`)).WithDevReload(),
-			PoolSize:        1,
-			MaxRendersPerVM: 2,
+			Execution: pbruntime.PoolConfig{MaxIdle: 1,
+				MaxRunsPerVM: 2},
 		},
 	})
 	defer r.Close()
 
 	var outputs []string
 	for i := 0; i < 5; i++ {
-		_, body, err := fetchText(r, "/", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+		_, body, err := fetchText(r, "/", FetchOptions{})
 		if err != nil {
 			t.Fatalf("Fetch %d: %v", i, err)
 		}
@@ -1079,32 +1079,32 @@ globalThis.__PB_SSR__ = {
 
 	rClean := New(Config{
 		Runtime: pbruntime.Config{
-			Bundle:   pbruntime.BundleBytes("", []byte(js)).WithDevReload(),
-			PoolSize: 1,
+			Bundle:    pbruntime.BundleBytes("", []byte(js)).WithDevReload(),
+			Execution: pbruntime.PoolConfig{MaxIdle: 1},
 		},
 	})
 	defer rClean.Close()
 
-	if _, body, err := fetchText(rClean, "/set", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "set:alice" {
+	if _, body, err := fetchText(rClean, "/set", FetchOptions{}); err != nil || body != "set:alice" {
 		t.Fatalf("set fetch = %q, %v", body, err)
 	}
-	if _, body, err := fetchText(rClean, "/check", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "undefined:undefined" {
+	if _, body, err := fetchText(rClean, "/check", FetchOptions{}); err != nil || body != "undefined:undefined" {
 		t.Fatalf("check fetch = %q, %v (expected clean global)", body, err)
 	}
 
 	rDirty := New(Config{
 		Runtime: pbruntime.Config{
-			Bundle:               pbruntime.BundleBytes("", []byte(js)).WithDevReload(),
-			PoolSize:             1,
-			DisableGlobalCleanup: true,
+			Bundle: pbruntime.BundleBytes("", []byte(js)).WithDevReload(),
+			Execution: pbruntime.PoolConfig{MaxIdle: 1,
+				DisableGlobalCleanup: true},
 		},
 	})
 	defer rDirty.Close()
 
-	if _, body, err := fetchText(rDirty, "/set", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "set:alice" {
+	if _, body, err := fetchText(rDirty, "/set", FetchOptions{}); err != nil || body != "set:alice" {
 		t.Fatalf("dirty set fetch = %q, %v", body, err)
 	}
-	if _, body, err := fetchText(rDirty, "/check", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "string:alice" {
+	if _, body, err := fetchText(rDirty, "/check", FetchOptions{}); err != nil || body != "string:alice" {
 		t.Fatalf("dirty check fetch = %q, %v (expected preserved global)", body, err)
 	}
 }
@@ -1120,7 +1120,6 @@ globalThis.__PB_SSR__ = {
     return new Response(String(counter), { status: 200 });
   }
 };`)).WithDevReload(),
-			PoolSize: 2,
 		},
 	})
 	defer r.Close()
@@ -1147,8 +1146,8 @@ globalThis.__PB_SSR__ = {
     return new Response('ok', { status: 200 });
   }
 };`)).WithDevReload(),
-			PoolSize:    2,
-			MaxIdleTime: 20 * time.Millisecond,
+			Execution: pbruntime.PoolConfig{MaxIdle: 2,
+				MaxIdleTime: 20 * time.Millisecond},
 		},
 	})
 	defer r.Close()
@@ -1162,7 +1161,7 @@ globalThis.__PB_SSR__ = {
 
 	time.Sleep(35 * time.Millisecond)
 
-	_, body, err := fetchText(r, "/", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+	_, body, err := fetchText(r, "/", FetchOptions{})
 	if err != nil || body != "ok" {
 		t.Fatalf("Fetch after idle = %q, %v", body, err)
 	}
@@ -1173,7 +1172,7 @@ globalThis.__PB_SSR__ = {
 }
 
 func TestProductionSafeDefaultsAndNegativeOverrides(t *testing.T) {
-	r := New(Config{
+	r := New(Config{Execution: Pooled(),
 		Runtime: pbruntime.Config{
 			Bundle: pbruntime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { fetch: () => new Response('ok') };`)).WithDevReload(),
 		},
@@ -1187,14 +1186,14 @@ func TestProductionSafeDefaultsAndNegativeOverrides(t *testing.T) {
 	if r.cfg.Runtime.MaxConcurrent != wantConcurrent {
 		t.Fatalf("MaxConcurrent = %d, want %d", r.cfg.Runtime.MaxConcurrent, wantConcurrent)
 	}
-	if r.cfg.Runtime.PoolSize != wantConcurrent {
-		t.Fatalf("PoolSize = %d, want %d", r.cfg.Runtime.PoolSize, wantConcurrent)
+	if r.cfg.plan.settings.Pool.MaxIdle != wantConcurrent {
+		t.Fatalf("MaxIdle = %d, want %d", r.cfg.plan.settings.Pool.MaxIdle, wantConcurrent)
 	}
-	if r.cfg.Runtime.MaxRendersPerVM != 500 {
-		t.Fatalf("MaxRendersPerVM = %d, want 500", r.cfg.Runtime.MaxRendersPerVM)
+	if r.cfg.plan.settings.Pool.MaxRunsPerVM != 500 {
+		t.Fatalf("MaxRunsPerVM = %d, want 500", r.cfg.plan.settings.Pool.MaxRunsPerVM)
 	}
-	if r.cfg.Runtime.MaxIdleTime != 5*time.Minute {
-		t.Fatalf("MaxIdleTime = %v, want 5m", r.cfg.Runtime.MaxIdleTime)
+	if r.cfg.plan.settings.Pool.MaxIdleTime != 5*time.Minute {
+		t.Fatalf("MaxIdleTime = %v, want 5m", r.cfg.plan.settings.Pool.MaxIdleTime)
 	}
 	if r.cfg.Fetch.MaxFetchCount != 32 {
 		t.Fatalf("MaxFetchCount = %d, want 32", r.cfg.Fetch.MaxFetchCount)
@@ -1222,10 +1221,10 @@ globalThis.__PB_SSR__ = {
     return new Response('ok', { status: 200 });
   }
 };`)).WithDevReload(),
-			RenderTimeout:   -1,
-			MaxConcurrent:   -1,
-			MaxRendersPerVM: -1,
-			MaxIdleTime:     -1,
+			RenderTimeout: -1,
+			MaxConcurrent: -1,
+			Execution: pbruntime.PoolConfig{MaxRunsPerVM: -1,
+				MaxIdleTime: -1},
 		},
 		Fetch: fetch.Config{
 			AllowFetch: allowFixtureRoutes("GET /ping"),
@@ -1242,8 +1241,8 @@ globalThis.__PB_SSR__ = {
 	if rUnlimited.cfg.Runtime.MaxConcurrent >= 0 {
 		t.Fatalf("expected negative MaxConcurrent, got %d", rUnlimited.cfg.Runtime.MaxConcurrent)
 	}
-	if rUnlimited.cfg.Runtime.PoolSize != max(2, runtime.GOMAXPROCS(0)) {
-		t.Fatalf("PoolSize = %d, want %d", rUnlimited.cfg.Runtime.PoolSize, max(2, runtime.GOMAXPROCS(0)))
+	if rUnlimited.cfg.plan.settings.Pool.MaxIdle != max(2, runtime.GOMAXPROCS(0)) {
+		t.Fatalf("MaxIdle = %d, want %d", rUnlimited.cfg.plan.settings.Pool.MaxIdle, max(2, runtime.GOMAXPROCS(0)))
 	}
 	if status, body, err := fetchText(rUnlimited, "/", FetchOptions{}); err != nil || status != 200 || body != "ok" {
 		t.Fatalf("unlimited fetch: got %d, %q, %v", status, body, err)

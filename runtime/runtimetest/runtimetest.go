@@ -10,13 +10,13 @@
 //
 // Choose execution modes according to the isolation guarantee under test:
 //
-//   - Fresh VMs (CallFresh, InvokeFresh, CallBytesFresh, ScenarioFresh):
+//   - Fresh VMs (runtime.Fresh, ScenarioFresh):
 //     required for sensitive, authenticated, or tenant-scoped workloads. Each
 //     run executes in a single-use Goja heap and invokes module OnDispose hooks
 //     immediately on exit, preventing module-scoped JS closures or singleton
 //     caches from leaking across runs. Go stores and native extensions remain
 //     shared across VMs unless isolated by the caller.
-//   - Pooled VMs (CallPooled, InvokePooled, CallBytesPooled, ScenarioCold,
+//   - Pooled VMs (runtime.Pooled, ScenarioCold,
 //     ScenarioWarm, ScenarioReused, ScenarioConcurrent): appropriate only for
 //     audited pure/public workloads and for testing module OnReset, global and
 //     storage cleanup, warmup, recycling, and concurrent runtime behavior.
@@ -239,52 +239,4 @@ func Exec(tb testing.TB, ctx context.Context, cfg runtime.Config, body string, a
 	rt := newEvalRuntime(cfg, body)
 	defer shutdownRuntime(rt)
 	return rt.InvokeWithOptions(evalContext(tb, ctx), runtime.CallOptions{}, SnippetEntry, args...)
-}
-
-// RunFresh executes fn on a single-use fresh VM. Use for sensitive or
-// tenant-scoped workloads that require JS heap isolation across runs.
-func RunFresh(rt *runtime.Runtime, ctx context.Context, fn func(context.Context, *runtime.VM) error) error {
-	return rt.Run(ctx, runtime.RunOptions{}, fn)
-}
-
-// RunPooled executes fn on a pooled VM (reusing an idle VM when available).
-// Use only for audited pure/public workloads.
-func RunPooled(rt *runtime.Runtime, ctx context.Context, fn func(context.Context, *runtime.VM) error) error {
-	return rt.Run(ctx, runtime.RunOptions{AllowPooledVM: true}, fn)
-}
-
-// CallFresh invokes method on a single-use fresh VM and JSON-decodes the result
-// into Out. Use for sensitive or tenant-scoped workloads that require JS heap
-// isolation across runs.
-func CallFresh[Out any](rt *runtime.Runtime, ctx context.Context, method string, args ...any) (Out, error) {
-	return runtime.CallWithOptions[Out](rt, ctx, runtime.CallOptions{}, method, args...)
-}
-
-// CallPooled invokes method on a pooled VM (reusing an idle VM when available)
-// and JSON-decodes the result into Out. Use only for audited pure/public
-// workloads.
-func CallPooled[Out any](rt *runtime.Runtime, ctx context.Context, method string, args ...any) (Out, error) {
-	return runtime.CallWithOptions[Out](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, method, args...)
-}
-
-// CallBytesFresh invokes method on a single-use fresh VM and returns a Go-owned
-// copy of its returned binary view or ArrayBuffer.
-func CallBytesFresh(rt *runtime.Runtime, ctx context.Context, method string, args ...any) ([]byte, error) {
-	return rt.CallBytesWithOptions(ctx, runtime.CallOptions{}, method, args...)
-}
-
-// CallBytesPooled invokes method on a pooled VM and returns a Go-owned copy of
-// its returned binary view or ArrayBuffer.
-func CallBytesPooled(rt *runtime.Runtime, ctx context.Context, method string, args ...any) ([]byte, error) {
-	return rt.CallBytesWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, method, args...)
-}
-
-// InvokeFresh invokes method on a single-use fresh VM for its side effects.
-func InvokeFresh(rt *runtime.Runtime, ctx context.Context, method string, args ...any) error {
-	return rt.InvokeWithOptions(ctx, runtime.CallOptions{}, method, args...)
-}
-
-// InvokePooled invokes method on a pooled VM for its side effects.
-func InvokePooled(rt *runtime.Runtime, ctx context.Context, method string, args ...any) error {
-	return rt.InvokeWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, method, args...)
 }

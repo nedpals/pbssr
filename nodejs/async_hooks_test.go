@@ -226,10 +226,9 @@ func TestNodeJSAsyncHooksWithPBSSRRendererAndConcurrentPool(t *testing.T) {
 
 	r := pbssr.New(pbssr.Config{
 		Runtime: runtime.Config{
-			PoolSize:        4,
-			MaxConcurrent:   4,
-			MaxRendersPerVM: 6,
-			AcquireTimeout:  5 * time.Second,
+			MaxConcurrent:  4,
+			Execution:      runtime.PoolConfig{MaxIdle: 4, MaxRunsPerVM: 6},
+			AcquireTimeout: 5 * time.Second,
 			Bundle: runtime.BundleBytes("ssr-als.cjs", []byte(`
 				const { AsyncLocalStorage } = require('node:async_hooks');
 				const als = new AsyncLocalStorage();
@@ -269,9 +268,7 @@ func TestNodeJSAsyncHooksWithPBSSRRendererAndConcurrentPool(t *testing.T) {
 			defer wg.Done()
 			id := fmt.Sprintf("p%02d", idx)
 			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/?id="+id, nil).WithContext(t.Context())
-			resp, err := r.Fetch(req, pbssr.FetchOptions{
-				Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
-			})
+			resp, err := r.Fetch(req, pbssr.FetchOptions{})
 			if err != nil {
 				errs <- fmt.Errorf("%s: %w", id, err)
 				return

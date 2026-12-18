@@ -69,19 +69,6 @@ func (c *decisionCapture) has(kind pbssr.DecisionEventKind, outcome, reason stri
 	return false
 }
 
-// observerWaitContext signals when a cache lookup reaches its wait select.
-// It removes timing sleeps from coalescing observer tests.
-type observerWaitContext struct {
-	context.Context
-	waiting chan struct{}
-	once    sync.Once
-}
-
-func (c *observerWaitContext) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.waiting) })
-	return c.Context.Done()
-}
-
 func TestIsolationObserverDecisions(t *testing.T) {
 	proxy, err := pbssr.NewTrustedProxyPolicy(
 		[]netip.Addr{netip.MustParseAddr("192.0.2.10")},
@@ -92,6 +79,7 @@ func TestIsolationObserverDecisions(t *testing.T) {
 	}
 	bundle := []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)
 	for _, tc := range []struct {
+		execution pbssr.Execution
 		name      string
 		request   func() *http.Request
 		opts      pbssr.FetchOptions
@@ -102,31 +90,31 @@ func TestIsolationObserverDecisions(t *testing.T) {
 		logAbsent string
 	}{
 		{
-			name:    "auto uses fresh VM",
+			execution: pbssr.Auto(), name: "auto uses pooled VM",
 			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
 			opts:    pbssr.FetchOptions{Origin: "https://allowed.example"},
-			outcome: "fresh_vm", reason: "auto",
+			outcome: "reusable_vm", reason: "anonymous",
 		},
 		{
 			name:    "public defaults to fresh VM",
 			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
-			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}},
-			outcome: "fresh_vm", reason: "public_fresh_default",
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example"},
+			outcome: "fresh_vm", reason: "fresh",
 		},
 		{
-			name:    "public with explicit pooling",
+			execution: pbssr.Pooled(), name: "public with explicit pooling",
 			request: func() *http.Request { return httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil) },
-			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}},
-			outcome: "reusable_vm", reason: "public_pooled",
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example"},
+			outcome: "reusable_vm", reason: "pooled",
 		},
 		{
-			name: "public credentials override pooling",
+			execution: pbssr.Auto(), name: "auto detects credentials",
 			request: func() *http.Request {
 				req := httptest.NewRequest(http.MethodGet, "https://allowed.example/", nil)
 				req.Header.Set("Cookie", "sid=secret")
 				return req
 			},
-			opts:    pbssr.FetchOptions{Origin: "https://allowed.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}},
+			opts:    pbssr.FetchOptions{Origin: "https://allowed.example"},
 			outcome: "fresh_vm", reason: "request_credentials",
 		},
 		{
@@ -172,7 +160,7 @@ func TestIsolationObserverDecisions(t *testing.T) {
 			var capture decisionCapture
 			var logBuf syncBuf
 			obs := pbssr.CombineObservers(capture.observe, pbssr.NewSlogObserver(slog.New(slog.NewJSONHandler(&logBuf, nil))))
-			r := pbssr.New(pbssr.Config{
+			r := pbssr.New(pbssr.Config{Execution: tc.execution,
 				Runtime: pbruntime.Config{
 					Bundle: pbruntime.BundleBytes("", bundle).WithDevReload(),
 				},
@@ -260,7 +248,13 @@ func TestCacheObserverDecisions(t *testing.T) {
 
 	var nowMu sync.Mutex
 	now := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
-	cache := pbssr.NewResponseCache(r, pbssr.CacheConfig{
+	waiting := make(chan struct{}, 1)
+	cache := pbssr.NewResponseCache(r, pbssr.CacheConfig{Observer: func(ctx context.Context, ev pbssr.DecisionEvent) {
+		obs(ctx, ev)
+		if ev.Outcome == "waiting" {
+			waiting <- struct{}{}
+		}
+	},
 		TTL:                  time.Second,
 		StaleWhileRevalidate: 5 * time.Second,
 		MaxBytes:             1024, // MaxBytes/4 = 256
@@ -275,16 +269,18 @@ func TestCacheObserverDecisions(t *testing.T) {
 	})
 	defer cache.Close()
 
-	pub := pbssr.FetchOptions{Origin: "https://app.example", Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}
+	pub := pbssr.FetchOptions{Origin: "https://app.example"}
 
-	// 1. Bypass reasons: private_request, method, cache_control, bypass_cache
-	res, st, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/p", nil), pbssr.FetchOptions{Origin: "https://app.example"})
+	// 1. Bypass reasons: request_credentials, method, cache_control, missing_cache_partition
+	credentialed := httptest.NewRequest(http.MethodGet, "/p", nil)
+	credentialed.Header.Set("Cookie", "session=x")
+	res, st, err := cache.FetchWithStatus(credentialed, pbssr.FetchOptions{Origin: "https://app.example"})
 	if err != nil || st != pbssr.CacheBypass {
 		t.Fatalf("auto bypass = %v %v", st, err)
 	}
 	_ = res.Body.Close()
-	if !cap.has(pbssr.EventCacheDecision, "bypass", "private_request") {
-		t.Fatalf("missing bypass/private_request: %+v", cap.snapshot())
+	if !cap.has(pbssr.EventCacheDecision, "bypass", "request_credentials") {
+		t.Fatalf("missing bypass/request_credentials: %+v", cap.snapshot())
 	}
 
 	res, st, err = cache.FetchWithStatus(httptest.NewRequest(http.MethodPost, "/p", nil), pub)
@@ -307,16 +303,13 @@ func TestCacheObserverDecisions(t *testing.T) {
 		t.Fatalf("missing bypass/cache_control: %+v", cap.snapshot())
 	}
 
-	res, st, err = cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/p", nil), pbssr.FetchOptions{
-		Origin: "https://app.example",
-		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Cache: pbssr.CachePolicyBypass},
-	})
+	res, st, err = cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/p", nil), pbssr.FetchOptions{Context: "x", Origin: "https://app.example"})
 	if err != nil || st != pbssr.CacheBypass {
 		t.Fatalf("explicit bypass = %v %v", st, err)
 	}
 	_ = res.Body.Close()
-	if !cap.has(pbssr.EventCacheDecision, "bypass", "bypass_cache") {
-		t.Fatalf("missing bypass/bypass_cache: %+v", cap.snapshot())
+	if !cap.has(pbssr.EventCacheDecision, "bypass", "missing_cache_partition") {
+		t.Fatalf("missing bypass/missing_cache_partition: %+v", cap.snapshot())
 	}
 
 	// 2. Miss -> Hit -> Stale
@@ -363,17 +356,17 @@ func TestCacheObserverDecisions(t *testing.T) {
 		flightErrs <- err
 	}()
 	<-started
-	waiterCtx := &observerWaitContext{Context: t.Context(), waiting: make(chan struct{})}
+
 	go func() {
 		defer wg.Done()
-		req := httptest.NewRequestWithContext(waiterCtx, http.MethodGet, "/slow", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/slow", nil)
 		resp, _, err := cache.FetchWithStatus(req, pub)
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
 		flightErrs <- err
 	}()
-	<-waiterCtx.waiting
+	<-waiting
 	close(release)
 	wg.Wait()
 	close(flightErrs)
@@ -665,7 +658,7 @@ func TestEndToEndRedactionAllDomains(t *testing.T) {
 		PublicDir:       secretDir,
 		Origin:          "https://app.example",
 		FallbackToShell: true,
-		Cache:           &pbssr.CacheConfig{TTL: time.Minute},
+		Cache:           &pbssr.CacheConfig{Allow: func(*http.Request) bool { return true }, TTL: time.Minute},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Set-Cookie", "sub=SENTINEL_FETCH_SET_COOKIE")
 			w.WriteHeader(http.StatusOK)
@@ -682,10 +675,9 @@ func TestEndToEndRedactionAllDomains(t *testing.T) {
 		Options: func(r *http.Request) (pbssr.FetchOptions, error) {
 			if strings.Contains(r.URL.Path, "public") {
 				return pbssr.FetchOptions{
-					Policy:          pbssr.RenderPolicy{Visibility: pbssr.Public},
-					ContextIsPublic: true,
-					CachePartition:  "v1",
-					Context:         map[string]any{"bootstrap": "SENTINEL_BOOTSTRAP"},
+
+					CachePartition: "v1",
+					Context:        map[string]any{"bootstrap": "SENTINEL_BOOTSTRAP"},
 				}, nil
 			}
 			return pbssr.FetchOptions{
@@ -862,10 +854,9 @@ func TestObserverReentrantAndRace(t *testing.T) {
 
 	renderer := pbssr.New(pbssr.Config{
 		Runtime: pbruntime.Config{
-			Bundle:          pbruntime.BundleFile(bundlePath).WithDevReload(),
-			PoolSize:        4,
-			MaxConcurrent:   4,
-			MaxRendersPerVM: 3,
+			Bundle:        pbruntime.BundleFile(bundlePath).WithDevReload(),
+			Execution:     pbruntime.PoolConfig{MaxIdle: 4, MaxRunsPerVM: 3},
+			MaxConcurrent: 4,
 		},
 		Fetch: fetch.Config{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -891,7 +882,7 @@ func TestObserverReentrantAndRace(t *testing.T) {
 		Cache:  respCache,
 		Options: func(req *http.Request) (pbssr.FetchOptions, error) {
 			if strings.HasPrefix(req.URL.Path, "/pub") {
-				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
+				return pbssr.FetchOptions{}, nil
 			}
 			return pbssr.FetchOptions{}, nil
 		},
@@ -960,7 +951,7 @@ func TestObserverConfigComposition(t *testing.T) {
 	}
 	_ = res.Body.Close()
 
-	if !rootCap.has(pbssr.EventIsolationDecision, "fresh_vm", "auto") {
+	if !rootCap.has(pbssr.EventIsolationDecision, "fresh_vm", "fresh") {
 		t.Fatalf("root observer missed isolation_decision: %+v", rootCap.snapshot())
 	}
 	if rootCap.has(pbssr.EventLifecycle, "", "") || rootCap.has(pbssr.EventFetchDecision, "", "") {

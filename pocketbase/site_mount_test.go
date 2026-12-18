@@ -80,11 +80,11 @@ func TestMountedSitesOwnTheirRoutesAndBuilds(t *testing.T) {
 		status                          int
 		body, frontend, cache, location string
 	}{
-		{http.MethodGet, "/login", 200, "main|/login|login|shared|404", "main", "private, no-store", ""},
-		{http.MethodGet, "/console/login", 200, "console|/console/login|login|shared|404", "console", "private, no-store", ""},
-		{http.MethodHead, "/console/login", 200, "", "console", "private, no-store", ""},
+		{http.MethodGet, "/login", 200, "main|/login|login|shared|404", "main", "no-store", ""},
+		{http.MethodGet, "/console/login", 200, "console|/console/login|login|shared|404", "console", "no-store", ""},
+		{http.MethodHead, "/console/login", 200, "", "console", "no-store", ""},
 		{http.MethodGet, "/console/login?redirect=1", 302, "", "", "", "/console/welcome"},
-		{http.MethodGet, "/console/home", 200, "console|/console/home|catchall|shared|404", "console", "private, no-store", ""},
+		{http.MethodGet, "/console/home", 200, "console|/console/home|catchall|shared|404", "console", "public, max-age=60", ""},
 		{http.MethodGet, "/console?x=1", 307, "", "", "", "/console/?x=1"},
 		{http.MethodGet, "/assets/app.js", 200, "main-asset", "", "public, max-age=31536000, immutable", ""},
 		{http.MethodGet, "/console/assets/app.js", 200, "console-asset", "", "public, max-age=31536000, immutable", ""},

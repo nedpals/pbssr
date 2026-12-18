@@ -24,9 +24,13 @@ func TestSustainedRuntimeResources(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				files := fstest.MapFS{}
 				var disposed, workers, callbacks, dirtyRuns atomic.Int64
+				var modeExec Execution
+				if mode.pooled {
+					modeExec = PoolConfig{MaxIdle: 1}
+				}
 				r := New(Config{
-					Bundle:   BundleFS(files, "entry.js").WithDevReload(),
-					PoolSize: 1,
+					Bundle:    BundleFS(files, "entry.js").WithDevReload(),
+					Execution: modeExec,
 					Modules: []Module{ModuleFunc(func(v *VM) error {
 						v.OnDispose(func() { disposed.Add(1) })
 						v.OnRunEnd(func() {
@@ -40,8 +44,8 @@ func TestSustainedRuntimeResources(t *testing.T) {
 				defer r.Close()
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				callOpts := CallOptions{AllowPooledVM: mode.pooled}
-				runOpts := RunOptions{AllowPooledVM: mode.pooled}
+				callOpts := CallOptions{}
+				runOpts := RunOptions{}
 
 				publish := func(revision int) {
 					files["entry.js"] = &fstest.MapFile{Data: []byte(fmt.Sprintf(

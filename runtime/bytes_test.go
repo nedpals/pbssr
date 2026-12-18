@@ -84,7 +84,7 @@ func TestCallBytes(t *testing.T) {
 			empty() { return null },
 			missing() {}
 		}
-	`)
+	`, func(c *runtime.Config) { c.Execution = runtime.Pooled() })
 	ctx := t.Context()
 	for method, want := range map[string][]byte{
 		"all":    {9, 8, 0, 255, 3, 4, 7, 6},
@@ -100,7 +100,7 @@ func TestCallBytes(t *testing.T) {
 	if got, err := r.CallBytes(ctx, "sub", 8, 8); err != nil || got == nil || len(got) != 0 {
 		t.Errorf("zero-length view: %#v, %v", got, err)
 	}
-	pooled := runtime.CallOptions{AllowPooledVM: true}
+	pooled := runtime.CallOptions{}
 	got, err := r.CallBytesWithOptions(ctx, pooled, "sub", 2, 4)
 	if err != nil || !bytes.Equal(got, []byte{0, 255}) {
 		t.Fatalf("subarray: %v, %v", got, err)
@@ -113,9 +113,9 @@ func TestCallBytes(t *testing.T) {
 	if err != nil || !bytes.Equal(again, []byte{42, 255}) || got[0] != 0 {
 		t.Errorf("aliased bytes: Go %v, JS %v, %v", got, again, err)
 	}
-	fresh, err := r.CallBytes(ctx, "sub", 2, 4)
-	if err != nil || !bytes.Equal(fresh, []byte{0, 255}) {
-		t.Errorf("fresh: %v, %v", fresh, err)
+	plain, err := r.CallBytes(ctx, "sub", 2, 4)
+	if err != nil || !bytes.Equal(plain, []byte{42, 255}) {
+		t.Errorf("fresh: %v, %v", plain, err)
 	}
 	for _, method := range []string{"fake", "array", "str", "empty", "missing"} {
 		if got, err := r.CallBytes(ctx, method); err == nil || got != nil {

@@ -71,7 +71,7 @@ globalThis.__PB_EMAIL__ = {
 func newFixtureRenderer(t *testing.T) *email.Renderer {
 	t.Helper()
 	r := emailtest.New(t, email.Config{
-		Runtime: runtime.Config{Bundle: runtime.BundleBytes("entry-email.cjs", []byte(fixtureBundle))},
+		Runtime: runtime.Config{Execution: runtime.Fresh(), Bundle: runtime.BundleBytes("entry-email.cjs", []byte(fixtureBundle))},
 	})
 	emailtest.RequireTemplates(t, r, welcomeEmail.Name, "no-subject")
 	return r

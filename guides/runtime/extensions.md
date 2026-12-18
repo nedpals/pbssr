@@ -55,7 +55,7 @@ Register per-VM hooks inside `InitVM(v *runtime.VM)`:
 | `v.OnRunStart(func(context.Context) error)` | Forward (registration order) | At run start after run context and async queue setup. The first error or panic skips remaining starts and the run callback. |
 | `v.OnRunEnd(func())` | Reverse (LIFO) | On every run exit after pending async tasks cancel and all execution-scoped timers clear, even if `OnRunStart` failed partway or the run panicked. Must tolerate skipped starts. |
 | `v.OnReset(func())` | Reverse (LIFO) | Only on successful pooled runs eligible for reuse, immediately before clearing `localStorage`, `sessionStorage`, stray globals, and residual timers. |
-| `v.OnDispose(func())` | Reverse (LIFO) | Exactly once when a VM is discarded: failed init, fresh runs, errors, timeouts, `MaxRendersPerVM` recycling, `MaxIdleTime` eviction, reload retirement, or `Close`/`Shutdown`. |
+| `v.OnDispose(func())` | Reverse (LIFO) | Runs once on discard, including failed initialization, fresh runs, errors, timeouts, `MaxRunsPerVM` recycling, `MaxIdleTime` eviction, reload or shutdown. |
 
 Failure cleanup rules:
 
@@ -167,7 +167,7 @@ func TestKVExtension(t *testing.T) {
 		Modules: []runtime.Module{asyncmod.New(store)},
 	})
 
-	got, err := runtimetest.CallFresh[string](rt, runtimetest.Context(t), "read", "hello")
+	got, err := runtime.Call[string](rt, runtimetest.Context(t), "read", "hello")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestKVExtension(t *testing.T) {
 Key helpers in `runtimetest`:
 
 - **Sources and snippets:** `BundleSource`, `BundleMapFS`, and `SnippetBundle` construct in-memory sources (including external source maps via `fstest.MapFS`). `Eval[T]`, `EvalRaw`, `EvalBytes`, and `Exec` wrap a JS body in an explicit ES2020 `async function()` and settle Promises through the real `VM.Await` loop without leaking `*goja.Runtime` or `goja.Value` handles.
-- **Fresh vs pooled scenarios:** Use `CallFresh`, `InvokeFresh`, `CallBytesFresh`, `RunFresh`, and `ScenarioFresh` for sensitive, authenticated, or tenant-scoped workloads and for verifying `OnDispose`. Use `CallPooled`, `InvokePooled`, `CallBytesPooled`, `RunPooled`, `ScenarioCold`, `ScenarioWarm`, `ScenarioReused`, `ScenarioConcurrent`, and `AllScenarios()` only for audited pure/public workloads and for verifying `OnReset`, global cleanup, warmup, and recycling.
+- **VM scenarios.** Use the production `runtime.Call`, `rt.Invoke`, `rt.CallBytes` or `rt.Run` with the runtime you construct. Use `runtimetest.RunScenarios` with `ScenarioFresh` to test disposal. For audited bundles, `AllScenarios()` also covers cold, warm, reused and concurrent execution.
 - **Deterministic synchronization and observation:** Use `runtimetest.Gate` and `runtimetest.RunConcurrent` for channel-barrier cancellation and concurrency tests instead of `time.Sleep`, and combine `runtimetest.WithObserver` with `rt.Stats()` / `runtimetest.StatsDelta` to assert lifecycle transitions. Because helpers accept `testing.TB`, the same setup works in benchmarks too.
 
 Run extension tests with `go test -race -count=10 ./...`. See [examples/extensions/extensions_test.go](../../examples/extensions/extensions_test.go), [examples/extensions/runtimetest_example_test.go](../../examples/extensions/runtimetest_example_test.go), and [runtime/runtimetest/example_test.go](../../runtime/runtimetest/example_test.go).

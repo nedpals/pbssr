@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/dop251/goja"
 	"github.com/nedpals/playground/pbssr/internal/entry"
@@ -19,12 +18,9 @@ import (
 )
 
 const (
-	defaultBundlePath      = "server/email/entry-email.cjs"
-	defaultGlobalName      = "__PB_EMAIL__"
-	defaultMaxConcurrent   = 2
-	defaultPoolSize        = 2
-	defaultMaxIdleTime     = time.Minute
-	defaultMaxRendersPerVM = 200
+	defaultBundlePath    = "server/email/entry-email.cjs"
+	defaultGlobalName    = "__PB_EMAIL__"
+	defaultMaxConcurrent = 2
 )
 
 var (
@@ -128,7 +124,7 @@ func NewTemplate[P any](name string) Template[P] {
 	return Template[P]{Name: name}
 }
 
-// Render renders the template using r with typed props in a fresh VM.
+// Render renders the template using r with typed props using the configured execution mode.
 // Subject fallback wording and message delivery remain the caller's responsibility.
 func (t Template[P]) Render(ctx context.Context, r *Renderer, props P) (Message, error) {
 	if r == nil {
@@ -158,7 +154,7 @@ type Config struct {
 	// When Runtime.Bundle is non-zero, it overrides Dir, FS, and Dev and keeps its own
 	// bundle name, GlobalName, and reload policy.
 	// Email-tuned defaults when zero: GlobalName="__PB_EMAIL__", MaxConcurrent=2,
-	// PoolSize=2, MaxIdleTime=1m, MaxRendersPerVM=200, RenderTimeout=3s.
+	// RenderTimeout=3s.
 	// Runtime follows runtime.Config limit semantics: zero selects defaults,
 	// positive values are explicit bounds, and negative values require the
 	// documented sentinels (runtime.NoTimeout/Unlimited) or fail validation.
@@ -321,9 +317,6 @@ func New(cfg Config) *Renderer {
 	}
 	r.GlobalName = cmp.Or(globalName, defaultGlobalName)
 	r.MaxConcurrent = cmp.Or(r.MaxConcurrent, defaultMaxConcurrent)
-	r.PoolSize = cmp.Or(r.PoolSize, defaultPoolSize)
-	r.MaxIdleTime = cmp.Or(r.MaxIdleTime, defaultMaxIdleTime)
-	r.MaxRendersPerVM = cmp.Or(r.MaxRendersPerVM, defaultMaxRendersPerVM)
 	renderer := &Renderer{rt: runtime.NewWithEntryCheck(r, checkEmailEntry)}
 	if manifestErr != nil {
 		renderer.initErr = manifestErr
@@ -348,7 +341,7 @@ func checkEmailEntry(obj *goja.Object, _ string) error {
 	return err
 }
 
-// Render renders the named email template with the provided props in a fresh VM.
+// Render renders the named email template with the provided props using the configured execution mode.
 // Empty or unknown template names return a *TemplateNotFoundError wrapping ErrTemplateNotFound.
 func (r *Renderer) Render(ctx context.Context, name string, props any) (Message, error) {
 	if err := r.preflightError(); err != nil {
@@ -378,7 +371,7 @@ func (r *Renderer) Render(ctx context.Context, name string, props any) (Message,
 	return msg, nil
 }
 
-// Templates lists the templates exposed by the email bundle in a fresh VM.
+// Templates lists the templates exposed by the email bundle using the configured execution mode.
 func (r *Renderer) Templates(ctx context.Context) ([]TemplateInfo, error) {
 	if err := r.preflightError(); err != nil {
 		return nil, err
@@ -405,7 +398,7 @@ func (r *Renderer) Validate(ctx context.Context) error {
 	return r.rt.Validate(ctx)
 }
 
-// ValidateTemplates validates the email bundle in a fresh VM and verifies that every
+// ValidateTemplates validates the email bundle and verifies that every
 // required template name is registered by the bundle's list export, without rendering
 // any templates or consuming pooled VMs.
 // When no required names are given, it behaves like Validate and checks both render
@@ -491,8 +484,7 @@ func (r *Renderer) Stats() runtime.Stats {
 // Runtime returns the underlying pbssr/runtime.Runtime. The reference is
 // borrowed from this Renderer: ownership is not transferred, and closing or
 // shutting down the Renderer closes the returned Runtime. Direct runtime calls
-// use runtime reuse semantics and do not inherit the fresh email render
-// guarantee.
+// share the configured execution mode with Render and Templates.
 func (r *Renderer) Runtime() *runtime.Runtime {
 	if r == nil {
 		return nil

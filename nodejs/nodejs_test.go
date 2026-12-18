@@ -103,8 +103,8 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 				}
 			};
 		`)).WithDevReload(),
-			PoolSize: 2,
-			OnInitVM: nodejs.Init(nodejs.Options{}),
+			Execution: runtime.PoolConfig{MaxIdle: 2},
+			OnInitVM:  nodejs.Init(nodejs.Options{}),
 		},
 		Fetch: fetch.Config{
 			AllowFetch: func(req *http.Request) bool {
@@ -121,7 +121,7 @@ func TestBufferInteropAndPoolReuse(t *testing.T) {
 	defer r.Close()
 
 	for i := 0; i < 4; i++ {
-		body := fetchBodyWithOptions(t, r, fmt.Sprintf("/p%d", i), pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
+		body := fetchBodyWithOptions(t, r, fmt.Sprintf("/p%d", i), pbssr.FetchOptions{})
 		wantPrefix := fmt.Sprintf("hello-/p%d|", i)
 		if !strings.HasPrefix(body, wantPrefix) {
 			t.Fatalf("fetch %d body = %q, want prefix %q", i, body, wantPrefix)
@@ -431,7 +431,7 @@ func TestNativeModulesChainAndConcurrency(t *testing.T) {
 				}
 			};
 		`)).WithDevReload(),
-			PoolSize:       4,
+			Execution:      runtime.PoolConfig{MaxIdle: 4},
 			MaxConcurrent:  4,
 			AcquireTimeout: 5 * time.Second,
 			OnInitVM: nodejs.Chain(

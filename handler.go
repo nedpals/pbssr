@@ -117,7 +117,7 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 			var err error
 			input, err = opts.Options(req)
 			if err != nil {
-				RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+				httpcontract.PrivateResponse(w.Header())
 				fail(err, false, "options_error", 0, false)
 				return
 			}
@@ -127,14 +127,17 @@ func Handler(renderer *Renderer, opts HandlerOptions) http.Handler {
 		}
 		prepared, prepErr := prepareFetchOptions(input)
 		if prepErr != nil {
-			RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+			httpcontract.PrivateResponse(w.Header())
 			fail(prepErr, false, "invalid_request_context", 0, false)
 			return
 		}
 		input = prepared
-		decision := evaluateRequestPrivacy(req, input, w.Header())
-		decision.ApplyResponseHeaders(w.Header())
+		decision := decide(req, input, w.Header())
+
 		if opts.Stream {
+			if opts.Cache != nil {
+				opts.Cache.streamBypass(req)
+			}
 			tracked := &responseTracker{ResponseWriter: w}
 			if err := renderer.serveFetch(tracked, req, input, decision); err != nil {
 				fail(err, tracked.Written(), "render_error", 0, true)
@@ -175,8 +178,8 @@ func writeHTTPError(w http.ResponseWriter, disp httpcontract.Disposition) {
 	if disp.Action == httpcontract.ActionIgnoreCanceled || disp.StatusCode == 0 {
 		return
 	}
-	if disp.PrivateHeaders {
-		RequestPrivacyDecision{Visibility: Private}.ApplyResponseHeaders(w.Header())
+	if disp.PrivateHeaders || disp.StatusCode >= 400 {
+		httpcontract.PrivateResponse(w.Header())
 	}
 	if disp.RetryAfter {
 		setBusyRetryAfter(w.Header())

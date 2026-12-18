@@ -185,8 +185,8 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 
 		r := emailtest.New(fake, email.Config{
 			Runtime: runtime.Config{
-				Bundle:   runtime.BundleBytes("entry-email.cjs", []byte(richEmailBundle)),
-				PoolSize: 2,
+				Bundle:    runtime.BundleBytes("entry-email.cjs", []byte(richEmailBundle)),
+				Execution: runtime.PoolConfig{MaxIdle: 2},
 				Modules: []runtime.Module{
 					runtime.ModuleFunc(func(v *runtime.VM) error {
 						v.OnDispose(func() { disposed.Add(1) })
@@ -240,7 +240,7 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 					"server/email/entry-email.cjs": richEmailBundle,
 				}),
 				Runtime: runtime.Config{
-					PoolSize: 1,
+					Execution: runtime.PoolConfig{MaxIdle: 1},
 					Modules: []runtime.Module{
 						runtime.ModuleFunc(func(v *runtime.VM) error {
 							v.OnDispose(func() { disposed.Add(1) })

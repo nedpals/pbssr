@@ -55,7 +55,7 @@ func TestFetchAsyncAdmission(t *testing.T) {
 }
 
 func TestFetchExpiredAbortListener(t *testing.T) {
-	r := New(Config{
+	r := New(Config{Execution: Pooled(),
 		Runtime: runtime.Config{
 			Bundle: runtime.BundleBytes("", []byte(`
 			let listener, expired = false;
@@ -82,7 +82,7 @@ func TestFetchExpiredAbortListener(t *testing.T) {
 	})
 	defer r.Close()
 	for range 2 {
-		if _, body, err := fetchText(r, "/", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}); err != nil || body != "false" {
+		if _, body, err := fetchText(r, "/", FetchOptions{}); err != nil || body != "false" {
 			t.Fatalf("body=%q err=%v", body, err)
 		}
 	}

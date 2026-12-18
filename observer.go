@@ -18,6 +18,10 @@ const (
 )
 
 // DecisionEvent is a bounded, redacted record of a policy or lifecycle decision.
+// For EventIsolationDecision, Outcome names the VM mode. Reasons starts with
+// "explicit" or "adaptive", TargetKind identifies the mode or Auto branch, and
+// Reason records the selection criterion. EventLifecycle reports actual
+// vm_created, vm_reused and vm_retired events.
 type DecisionEvent = runtime.DecisionEvent
 
 // DecisionObserver receives structured decision events synchronously outside

@@ -187,7 +187,7 @@ func TestDefensiveCloningAtConstruction(t *testing.T) {
 	}
 
 	rt := runtime.New(runtime.Config{
-		PoolSize:       4,
+		Execution:      runtime.PoolConfig{MaxIdle: 4},
 		MaxConcurrent:  4,
 		AcquireTimeout: 5 * time.Second,
 		Bundle: runtime.BundleBytes("clone.cjs", []byte(`

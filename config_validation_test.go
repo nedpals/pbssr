@@ -17,11 +17,11 @@ import (
 func TestRootConfigValidationUniformLimits(t *testing.T) {
 	valid := pbssr.Config{
 		Runtime: pbruntime.Config{
-			RenderTimeout:   pbruntime.NoTimeout,
-			MaxConcurrent:   pbruntime.Unlimited,
-			AcquireTimeout:  pbruntime.FailFast,
-			MaxRendersPerVM: pbruntime.Unlimited,
-			MaxIdleTime:     pbruntime.NoTimeout,
+			RenderTimeout:  pbruntime.NoTimeout,
+			MaxConcurrent:  pbruntime.Unlimited,
+			AcquireTimeout: pbruntime.FailFast,
+			Execution: pbruntime.PoolConfig{MaxRunsPerVM: pbruntime.Unlimited,
+				MaxIdleTime: pbruntime.NoTimeout},
 		},
 		Fetch: fetch.Config{
 			MaxFetchCount:         pbruntime.Unlimited,
@@ -86,7 +86,7 @@ func TestRootConfigValidationUniformLimits(t *testing.T) {
 }
 
 func TestSiteConfigValidationAcquireTimeoutAndWarmupEffective(t *testing.T) {
-	if err := (pbssr.SiteConfig{Warmup: -1}).ValidateConfig(); !errors.Is(err, pbssr.ErrInvalidConfig) {
+	if err := (pbssr.SiteConfig{Renderer: pbssr.Config{Execution: pbssr.PoolConfig{Warmup: -1}}}).ValidateConfig(); !errors.Is(err, pbssr.ErrInvalidConfig) {
 		t.Fatalf("negative Warmup = %v, want ErrInvalidConfig", err)
 	}
 	if err := (pbssr.SiteConfig{Renderer: pbssr.Config{Runtime: pbruntime.Config{AcquireTimeout: -2}}}).ValidateConfig(); !errors.Is(err, pbssr.ErrInvalidConfig) {
@@ -97,21 +97,21 @@ func TestSiteConfigValidationAcquireTimeoutAndWarmupEffective(t *testing.T) {
 	}
 
 	files := fstest.MapFS{
-		"index.html":              {Data: []byte("<html><!--ssr--></html>")},
+		"index.html":                  {Data: []byte("<html><!--ssr--></html>")},
 		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("ok"); } };`)},
 	}
 	site, err := pbssr.NewSite(pbssr.SiteConfig{
 		PublicFS: files,
-		Warmup:   2,
-		Renderer: pbssr.Config{Runtime: pbruntime.Config{AcquireTimeout: pbruntime.FailFast}},
+
+		Renderer: pbssr.Config{Execution: pbssr.PoolConfig{Warmup: 2}, Runtime: pbruntime.Config{AcquireTimeout: pbruntime.FailFast}},
 	})
 	if err != nil {
 		t.Fatalf("NewSite: %v", err)
 	}
 	t.Cleanup(func() { _ = site.Close() })
 	eff := site.Renderer().EffectiveConfig()
-	if eff.Runtime.Warmup != 2 {
-		t.Fatalf("EffectiveConfig Warmup = %d, want 2", eff.Runtime.Warmup)
+	if eff.Runtime.Execution.Pool.Warmup != 2 {
+		t.Fatalf("EffectiveConfig Warmup = %d, want 2", eff.Runtime.Execution.Pool.Warmup)
 	}
 	if eff.Runtime.AcquireTimeout != pbruntime.FailFast {
 		t.Fatalf("EffectiveConfig AcquireTimeout = %v, want FailFast", eff.Runtime.AcquireTimeout)
@@ -125,7 +125,7 @@ func TestSiteConfigValidationAcquireTimeoutAndWarmupEffective(t *testing.T) {
 	if got := defaultSite.Renderer().EffectiveConfig().Runtime.AcquireTimeout; got != 2*time.Second {
 		t.Fatalf("Site default AcquireTimeout = %v, want 2s", got)
 	}
-	if got := defaultSite.Renderer().EffectiveConfig().Runtime.Warmup; got != 0 {
+	if got := defaultSite.Renderer().EffectiveConfig().Runtime.Execution.Pool.Warmup; got != 0 {
 		t.Fatalf("Site default Warmup = %d, want 0", got)
 	}
 	standalone := pbssr.New(pbssr.Config{})
@@ -135,7 +135,7 @@ func TestSiteConfigValidationAcquireTimeoutAndWarmupEffective(t *testing.T) {
 	}
 
 	// NewSite rejects invalid configuration before touching PublicDir.
-	if _, err := pbssr.NewSite(pbssr.SiteConfig{Warmup: -1}); !errors.Is(err, pbssr.ErrInvalidConfig) {
+	if _, err := pbssr.NewSite(pbssr.SiteConfig{Renderer: pbssr.Config{Execution: pbssr.PoolConfig{Warmup: -1}}}); !errors.Is(err, pbssr.ErrInvalidConfig) {
 		t.Fatalf("NewSite negative Warmup = %v, want ErrInvalidConfig", err)
 	}
 	if _, err := pbssr.NewSite(pbssr.SiteConfig{Renderer: pbssr.Config{Runtime: pbruntime.Config{AcquireTimeout: -2}}}); !errors.Is(err, pbssr.ErrInvalidConfig) {

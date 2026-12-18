@@ -48,6 +48,8 @@ var ErrFetchLimitExceeded = fetch.ErrFetchLimitExceeded
 // fetch, and runtime lifecycle domains unless a nested subsystem observer
 // overrides it.
 type Config struct {
+	// Execution defaults to Fresh(). Set it here or on Runtime, never both.
+	Execution Execution
 	// Runtime sets the bundle source, Goja pool, modules, and execution limits.
 	Runtime runtime.Config
 	// Fetch sets the in-process and outbound JavaScript Fetch capabilities.

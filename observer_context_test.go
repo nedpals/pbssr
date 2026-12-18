@@ -82,7 +82,7 @@ func TestSiteObserverRequestContextCorrelation(t *testing.T) {
 		}
 	};`
 	files := fstest.MapFS{
-		"index.html":              {Data: []byte("<html>SHELL</html>")},
+		"index.html":                  {Data: []byte("<html>SHELL</html>")},
 		"server/ssr/entry-server.cjs": {Data: []byte(bundle)},
 	}
 	var cap siteContextCapture
@@ -173,19 +173,18 @@ func TestSiteObserverRequestContextCorrelation(t *testing.T) {
 
 func TestCacheObserverHitContextAndBackgroundLifecycleContext(t *testing.T) {
 	files := fstest.MapFS{
-		"index.html":              {Data: []byte("<html>SHELL</html>")},
+		"index.html":                  {Data: []byte("<html>SHELL</html>")},
 		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("cached", { status: 200 }); } };`)},
 	}
 	var cap siteContextCapture
 	site, err := pbssr.NewSite(pbssr.SiteConfig{
 		PublicFS: files,
-		Cache:    &pbssr.CacheConfig{TTL: time.Hour},
+		Cache:    &pbssr.CacheConfig{Allow: func(*http.Request) bool { return true }, TTL: time.Hour},
 		Observer: cap.observe,
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
 			return pbssr.FetchOptions{
-				Policy:          pbssr.RenderPolicy{Visibility: pbssr.Public},
-				ContextIsPublic: true,
-				CachePartition:  "ctx-test",
+
+				CachePartition: "ctx-test",
 			}, nil
 		},
 	})

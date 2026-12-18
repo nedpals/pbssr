@@ -22,7 +22,7 @@ func ExampleNew() {
 		_, _ = io.WriteString(w, `{"message":"from go api"}`)
 	})
 
-	renderer := pbssr.New(pbssr.Config{
+	renderer := pbssr.New(pbssr.Config{Execution: pbssr.Auto(),
 		Runtime: runtime.Config{
 			Bundle: runtime.BundleBytes("entry-server.cjs", []byte(`
 				globalThis.__PB_SSR__ = {
@@ -121,4 +121,14 @@ func ExampleNewSite() {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.test/about", nil))
 	fmt.Println(rec.Code, rec.Body.String())
 	// Output: 200 <main>hello net/http</main>
+}
+
+func ExampleResponseCache_Handler() {
+	renderer := pbssr.New(pbssr.Config{Runtime: runtime.Config{Bundle: runtime.BundleFile("dist/server/ssr/entry-server.cjs")}})
+	defer renderer.Close()
+	cached := pbssr.NewResponseCache(renderer, pbssr.CacheConfig{TTL: time.Minute})
+	defer cached.Close()
+	mux := http.NewServeMux()
+	mux.Handle("GET /events/", cached.Handler(pbssr.HandlerOptions{}))
+	mux.Handle("/", pbssr.Handler(renderer, pbssr.HandlerOptions{}))
 }

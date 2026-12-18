@@ -34,10 +34,8 @@ type rendererConfig struct {
 	MaxRequestHeaderBytes  int64
 	MaxResponseBodyBytes   int64
 	MaxResponseHeaderBytes int64
-	// Warmup records SiteConfig.Warmup without changing Renderer pooling
-	// semantics; standalone Renderer values report 0.
-	Warmup int
-	cfgErr error
+	plan                   executionPlan
+	cfgErr                 error
 }
 
 func hasSource(r runtime.Config) bool {
@@ -50,7 +48,11 @@ func hasSource(r runtime.Config) bool {
 // runtime.FailFast/NoTimeout on corresponding runtime fields). Errors wrap
 // runtime.ErrInvalidConfig (aliased as ErrInvalidConfig).
 func (c Config) ValidateConfig() error {
-	if err := c.Runtime.ValidateConfig(); err != nil {
+	r := c.Runtime
+	if _, err := c.executionPlan(&r); err != nil {
+		return err
+	}
+	if err := r.ValidateConfig(); err != nil {
 		return err
 	}
 	if err := c.Fetch.ValidateConfig(); err != nil {
@@ -92,12 +94,14 @@ func (c Config) runtimeConfig() runtime.Config {
 }
 
 func (c Config) normalize(r runtime.Config) rendererConfig {
+	plan, _ := c.executionPlan(&r)
 	f := c.Fetch
 	f.MaxRequestBodyBytes = cmp.Or(f.MaxRequestBodyBytes, c.MaxRequestBodyBytes)
 	if f.Observer == nil {
 		f.Observer = c.Observer
 	}
 	return rendererConfig{
+		plan:                   plan,
 		Runtime:                r.Normalized(),
 		Fetch:                  f.Normalized(),
 		Observer:               c.Observer,

@@ -134,6 +134,7 @@ func TestShutdownWaitsForIdleDisposal(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		var r *runtime.Runtime
 		r = newTestRuntime(t, lifecycleBundle, func(c *runtime.Config) {
+			c.Execution = runtime.Pooled()
 			c.Modules = []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 				v.OnDispose(func() {
 					_ = r.Close()
@@ -184,7 +185,7 @@ func TestShutdownDuringReloadAndWarmup(t *testing.T) {
 			}
 			return nil
 		})
-		r := runtime.New(runtime.Config{
+		r := runtime.New(runtime.Config{Execution: runtime.Pooled(),
 			Modules: []runtime.Module{mod},
 			Bundle:  runtime.BundleFS(files, "bundle").WithDevReload(),
 		})
@@ -229,6 +230,7 @@ func TestShutdownDuringReloadAndWarmup(t *testing.T) {
 func TestShutdownInterruptsWarmupOnExpiry(t *testing.T) {
 	started, disposed := make(chan struct{}), make(chan struct{})
 	r := newTestRuntime(t, "signal(); for (;;) {}", func(c *runtime.Config) {
+		c.Execution = runtime.Pooled()
 		c.Modules = []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 			v.OnDispose(func() { close(disposed) })
 			return v.Goja().Set("signal", func() { close(started) })

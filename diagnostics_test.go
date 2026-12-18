@@ -164,7 +164,7 @@ func TestSentinelErrorsPreserved(t *testing.T) {
 			Runtime: runtime.Config{
 				Bundle:        runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = { async fetch() { await fetch('/hold'); return new Response('ok'); } };`)),
 				MaxConcurrent: 1,
-				PoolSize:      1,
+				Execution:     runtime.PoolConfig{MaxIdle: 1},
 			},
 			Fetch: fetch.Config{
 				AllowFetch: allowFixtureRoutes("GET /hold"),

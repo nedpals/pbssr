@@ -105,7 +105,7 @@ func TestRendererRejectsInvalidPublication(t *testing.T) {
 			files := fstest.MapFS{"entry": {Data: []byte(good)}}
 			var starts, disposed atomic.Int32
 			var r *Renderer
-			r = New(Config{Runtime: runtime.Config{
+			r = New(Config{Execution: Pooled(), Runtime: runtime.Config{
 				Bundle: runtime.BundleFS(files, "entry").WithDevReload(), GlobalName: "App",
 				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 					v.OnRunStart(func(context.Context) error { starts.Add(1); return nil })
@@ -154,7 +154,7 @@ func TestRendererRejectsInvalidPublication(t *testing.T) {
 				t.Fatalf("rejection: err=%v starts=%d disposed=%d stats=%+v", err, starts.Load(), disposed.Load(), st)
 			}
 			files["entry"].Data = []byte(good)
-			_, body, err := fetchText(r, "/", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+			_, body, err := fetchText(r, "/", FetchOptions{})
 			if err != nil || body != "one" || r.Stats().VMCreations != 2 {
 				t.Fatalf("standby: %q %v %+v", body, err, r.Stats())
 			}
@@ -198,7 +198,7 @@ func TestRendererImplicitPublicationShapes(t *testing.T) {
 					return new Response("ok");
 				}
 				var App = ` + shape
-				r := New(Config{Runtime: runtime.Config{
+				r := New(Config{Execution: Pooled(), Runtime: runtime.Config{
 					Bundle:     runtime.BundleBytes("entry.cjs", []byte(src)),
 					GlobalName: "App",
 				}})
@@ -234,10 +234,10 @@ func TestRendererImplicitPublicationShapes(t *testing.T) {
 func TestSiteRejectsInvalidPublication(t *testing.T) {
 	t.Run("NewSite warmup rejects invalid entry", func(t *testing.T) {
 		files := fstest.MapFS{
-			"index.html":              {Data: []byte("<html></html>")},
+			"index.html":                  {Data: []byte("<html></html>")},
 			"server/ssr/entry-server.cjs": {Data: []byte(`var __PB_SSR__ = { fetch: false }`)},
 		}
-		site, err := NewSite(SiteConfig{PublicFS: files, Warmup: 1})
+		site, err := NewSite(SiteConfig{PublicFS: files, Renderer: Config{Execution: PoolConfig{Warmup: 1}}})
 		if err == nil || !strings.Contains(err.Error(), "fetch") || site != nil {
 			t.Fatalf("NewSite warmup: site=%v err=%v", site, err)
 		}
@@ -308,7 +308,7 @@ func TestSiteRejectsInvalidPublication(t *testing.T) {
 		}
 		site, err := NewSite(SiteConfig{
 			PublicFS: files,
-			Cache:    &CacheConfig{TTL: time.Hour},
+			Cache:    &CacheConfig{Allow: func(*http.Request) bool { return true }, TTL: time.Hour},
 			Renderer: Config{Runtime: runtime.Config{
 				Bundle: runtime.BundleFS(files, "server/entry-server.cjs").WithDevReload(),
 			}},
@@ -318,18 +318,18 @@ func TestSiteRejectsInvalidPublication(t *testing.T) {
 		}
 		defer site.Close()
 
-		res, err := site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+		res, err := site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
 		if err != nil || readBodyString(t, res) != "<h1>cached</h1>" {
 			t.Fatalf("initial fetch: %v", err)
 		}
 		before := site.Renderer().Stats()
 		files["server/entry-server.cjs"].Data = []byte(`var __PB_SSR__ = {}`)
-		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
 		if err == nil || !strings.Contains(err.Error(), "fetch") || res != nil || site.Renderer().Runtime().Revision() != 1 || site.Cache().Stats().Entries != 1 {
 			t.Fatalf("rejected reload: err=%v rev=%d cache=%+v", err, site.Renderer().Runtime().Revision(), site.Cache().Stats())
 		}
 		files["server/entry-server.cjs"].Data = []byte(good)
-		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}})
+		res, err = site.Fetch(httptest.NewRequest("GET", "/", nil), FetchOptions{})
 		if err != nil || readBodyString(t, res) != "<h1>cached</h1>" || site.Renderer().Stats().TotalRenders != before.TotalRenders {
 			t.Fatalf("restored hit: err=%v before=%+v after=%+v", err, before, site.Renderer().Stats())
 		}

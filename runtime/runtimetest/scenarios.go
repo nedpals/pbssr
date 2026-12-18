@@ -194,7 +194,7 @@ func StatsDelta(before, after runtime.Stats) runtime.Stats {
 type Scenario string
 
 const (
-	// ScenarioFresh runs workload on single-use fresh VMs (zero-value AllowPooledVM) and
+	// ScenarioFresh runs workload on single-use fresh VMs and
 	// verifies every run creates and immediately retires its own VM without
 	// pooling. Use for sensitive or tenant-scoped workloads.
 	ScenarioFresh Scenario = "fresh"
@@ -207,7 +207,7 @@ const (
 	// on an already-warm VM without creating an additional VM.
 	ScenarioWarm Scenario = "warm"
 
-	// ScenarioReused runs workload sequentially on a PoolSize=1 runtime and
+	// ScenarioReused runs workload sequentially on a MaxIdle=1 runtime and
 	// verifies the same pooled VM is reused across runs.
 	ScenarioReused Scenario = "reused"
 
@@ -272,6 +272,7 @@ func RunScenarios(t *testing.T, baseCfg runtime.Config, scenarios []Scenario, wo
 func runFreshScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc) {
 	t.Helper()
 	cfg, obs := WithObserver(baseCfg)
+	cfg.Execution = runtime.Fresh()
 	rt := New(t, cfg)
 	ctx := Context(t)
 	opts := runtime.CallOptions{}
@@ -305,6 +306,9 @@ func runFreshScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFun
 func runColdScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc) {
 	t.Helper()
 	cfg, obs := WithObserver(baseCfg)
+	if _, ok := cfg.Normalized().Execution.(runtime.PoolConfig); !ok {
+		cfg.Execution = runtime.Pooled()
+	}
 	rt := New(t, cfg)
 	ctx := Context(t)
 
@@ -315,7 +319,7 @@ func runColdScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc
 		t.Fatalf("cold runtime initial stats = %+v, want zero creations and idle VMs", before)
 	}
 
-	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
 		t.Fatalf("cold run failed: %v", err)
 	}
 	after := rt.Stats()
@@ -330,11 +334,14 @@ func runColdScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc
 func runWarmScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc) {
 	t.Helper()
 	cfg, obs := WithObserver(baseCfg)
+	if _, ok := cfg.Normalized().Execution.(runtime.PoolConfig); !ok {
+		cfg.Execution = runtime.Pooled()
+	}
 	norm := cfg.Normalized()
 	rt := New(t, cfg)
 	ctx := Context(t)
 
-	Warmup(t, rt, norm.PoolSize)
+	Warmup(t, rt, norm.Execution.(runtime.PoolConfig).MaxIdle)
 	before := rt.Stats()
 	if before.IdleVMs < 1 {
 		t.Fatalf("warm runtime IdleVMs = %d, want >= 1", before.IdleVMs)
@@ -343,7 +350,7 @@ func runWarmScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc
 		t.Fatalf("missing vm_created event after Warmup: %+v", obs.Events())
 	}
 
-	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
 		t.Fatalf("warm run failed: %v", err)
 	}
 	delta := StatsDelta(before, rt.Stats())
@@ -358,14 +365,19 @@ func runWarmScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc
 func runReusedScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc) {
 	t.Helper()
 	cfg, obs := WithObserver(baseCfg)
-	cfg.PoolSize = 1
-	if cfg.MaxRendersPerVM == 1 {
-		t.Fatal("runtimetest.RunScenarios(reused): MaxRendersPerVM=1 prevents VM reuse")
+	if _, ok := cfg.Normalized().Execution.(runtime.PoolConfig); !ok {
+		cfg.Execution = runtime.Pooled()
+	}
+	p, _ := cfg.Normalized().Execution.(runtime.PoolConfig)
+	p.MaxIdle = 1
+	cfg.Execution = p
+	if p.MaxRunsPerVM == 1 {
+		t.Fatal("runtimetest.RunScenarios(reused): MaxRunsPerVM=1 prevents VM reuse")
 	}
 	rt := New(t, cfg)
 	ctx := Context(t)
 
-	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
 		t.Fatalf("reused run 1 failed: %v", err)
 	}
 	s1 := rt.Stats()
@@ -373,7 +385,7 @@ func runReusedScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFu
 		t.Fatalf("reused run 1 stats = %+v, want IdleVMs=1 and VMCreations>=1", s1)
 	}
 
-	if err := workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true}); err != nil {
+	if err := workload(ctx, rt, runtime.CallOptions{}); err != nil {
 		t.Fatalf("reused run 2 failed: %v", err)
 	}
 	s2 := rt.Stats()
@@ -394,6 +406,9 @@ func runReusedScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFu
 func runConcurrentScenario(t *testing.T, baseCfg runtime.Config, workload WorkloadFunc) {
 	t.Helper()
 	cfg, _ := WithObserver(baseCfg)
+	if _, ok := cfg.Normalized().Execution.(runtime.PoolConfig); !ok {
+		cfg.Execution = runtime.Pooled()
+	}
 	norm := cfg.Normalized()
 	workers := norm.MaxConcurrent
 	if workers <= 0 || workers > 4 {
@@ -406,7 +421,7 @@ func runConcurrentScenario(t *testing.T, baseCfg runtime.Config, workload Worklo
 	ctx := Context(t)
 
 	err := RunConcurrent(ctx, workers, func(ctx context.Context, _ int) error {
-		return workload(ctx, rt, runtime.CallOptions{AllowPooledVM: true})
+		return workload(ctx, rt, runtime.CallOptions{})
 	})
 	if err != nil {
 		t.Fatalf("concurrent run failed: %v", err)

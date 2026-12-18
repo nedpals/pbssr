@@ -52,7 +52,6 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		AllowMissingBuild: dev,
 		Origin:            origin,
 		Handler:           apiMux,
-		Warmup:            1,
 		Renderer: pbssr.Config{
 			Fetch: fetch.Config{
 				AllowFetch: func(req *http.Request) bool {

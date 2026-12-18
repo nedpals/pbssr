@@ -208,7 +208,7 @@ type callOutcome struct {
 func startCall(rt *Runtime, method string) <-chan callOutcome {
 	done := make(chan callOutcome, 1)
 	go func() {
-		raw, err := rt.CallWithOptions(context.Background(), CallOptions{AllowPooledVM: true}, method)
+		raw, err := rt.CallWithOptions(context.Background(), CallOptions{}, method)
 		done <- callOutcome{raw: raw, err: err}
 	}()
 	return done
@@ -500,7 +500,7 @@ func TestTimerPendingBudgetAcrossAllKindsAndClear(t *testing.T) {
 			}
 		};
 	`, clock, func(c *Config) { c.MaxPendingTimers = 1 })
-	if out, err := rt1.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "reentrant"); err != nil || string(out) != `"ok"` {
+	if out, err := rt1.CallWithOptions(t.Context(), CallOptions{}, "reentrant"); err != nil || string(out) != `"ok"` {
 		t.Fatalf("reentrant: %s err=%v", out, err)
 	}
 
@@ -734,11 +734,10 @@ func TestTimerExceptionsAndCumulativeTickLimit(t *testing.T) {
 			};
 		`, clock, func(c *Config) {
 			c.MaxTimerTicks = 2
-			c.PoolSize = 1
-			c.MaxRendersPerVM = 10
+			c.Execution = PoolConfig{MaxIdle: 1, MaxRunsPerVM: 10}
 		})
 		for i := range 3 {
-			raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "two")
+			raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "two")
 			if err != nil || string(raw) != `"ok"` {
 				t.Fatalf("run %d: %s err=%v", i, raw, err)
 			}
@@ -770,11 +769,10 @@ func TestUnawaitedTimersDoNotBlockOrLeakAcrossPooledRuns(t *testing.T) {
 			}
 		};
 	`, clock, func(c *Config) {
-		c.PoolSize = 1
-		c.MaxRendersPerVM = 10
+		c.Execution = PoolConfig{MaxIdle: 1, MaxRunsPerVM: 10}
 	})
 	for i := range 2 {
-		raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "arm")
+		raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "arm")
 		if err != nil || string(raw) != "0" {
 			t.Fatalf("arm %d: %s err=%v", i, raw, err)
 		}
@@ -782,14 +780,14 @@ func TestUnawaitedTimersDoNotBlockOrLeakAcrossPooledRuns(t *testing.T) {
 			t.Fatalf("arm %d left active wait timer", i)
 		}
 	}
-	raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "settle")
+	raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "settle")
 	if err != nil || string(raw) != "0" {
 		t.Fatalf("settle: %s err=%v", raw, err)
 	}
 	if clock.activeCount() != 0 {
 		t.Fatal("settle left active wait timer")
 	}
-	raw, err = rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "check")
+	raw, err = rt.CallWithOptions(t.Context(), CallOptions{}, "check")
 	if err != nil || string(raw) != "0" {
 		t.Fatalf("check: %s err=%v", raw, err)
 	}
@@ -797,7 +795,7 @@ func TestUnawaitedTimersDoNotBlockOrLeakAcrossPooledRuns(t *testing.T) {
 		t.Fatalf("expected same pooled VM, stats=%+v", st)
 	}
 	clock.advance(10 * time.Second)
-	raw, err = rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "check")
+	raw, err = rt.CallWithOptions(t.Context(), CallOptions{}, "check")
 	if err != nil || string(raw) != "0" {
 		t.Fatalf("check after advance: %s err=%v", raw, err)
 	}
@@ -834,14 +832,14 @@ func TestAwaitStopsWhenPromiseSettlesWithUnrelatedPendingTimers(t *testing.T) {
 			})
 		})}
 	})
-	raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "zero")
+	raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "zero")
 	if err != nil || string(raw) != `"ready"` {
 		t.Fatalf("zero: %s err=%v", raw, err)
 	}
 	if clock.activeCount() != 0 {
 		t.Fatal("zero fast path armed a wait timer for unrelated delayed work")
 	}
-	raw, err = rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "host")
+	raw, err = rt.CallWithOptions(t.Context(), CallOptions{}, "host")
 	if err != nil || string(raw) != `"host-ready"` {
 		t.Fatalf("host: %s err=%v", raw, err)
 	}
@@ -967,11 +965,11 @@ func TestAwaitInterleavesTimersAndHostCompletions(t *testing.T) {
 		t.Fatal("host completion left wait timer active")
 	}
 
-	raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "simultaneous")
+	raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "simultaneous")
 	if err != nil || string(raw) != `["timer","host"]` {
 		t.Fatalf("simultaneous: %s err=%v", raw, err)
 	}
-	raw, err = rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "raceTimerWins")
+	raw, err = rt.CallWithOptions(t.Context(), CallOptions{}, "raceTimerWins")
 	if err != nil || string(raw) != `"timer"` {
 		t.Fatalf("raceTimerWins: %s err=%v", raw, err)
 	}
@@ -1029,7 +1027,7 @@ func TestTimerCleanupOnCancellationAndLifecycle(t *testing.T) {
 				}
 			};
 		`, clock, func(c *Config) {
-			c.PoolSize = 1
+			c.Execution = PoolConfig{MaxIdle: 1}
 			c.Modules = []Module{ModuleFunc(func(v *VM) error {
 				check := func() {
 					checked++
@@ -1051,7 +1049,7 @@ func TestTimerCleanupOnCancellationAndLifecycle(t *testing.T) {
 				return nil
 			})}
 		})
-		if raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "work"); err != nil || string(raw) != `"ok"` {
+		if raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "work"); err != nil || string(raw) != `"ok"` {
 			t.Fatalf("work: %s err=%v", raw, err)
 		}
 		if checked < 2 {
@@ -1083,8 +1081,7 @@ func TestTimerInitWarmupValidationAndReloadCleanup(t *testing.T) {
 				}
 			};
 		`, clock, func(c *Config) {
-			c.PoolSize = 1
-			c.MaxRendersPerVM = 10
+			c.Execution = PoolConfig{MaxIdle: 1, MaxRunsPerVM: 10}
 		})
 		if err := rt.Warmup(t.Context(), 1); err != nil {
 			t.Fatalf("Warmup: %v", err)
@@ -1121,6 +1118,7 @@ func TestTimerInitWarmupValidationAndReloadCleanup(t *testing.T) {
 			setInterval(() => __fire(), 10);
 			throw new Error("init-fail");
 		`, clock, func(c *Config) {
+			c.Execution = Pooled()
 			c.Modules = []Module{ModuleFunc(func(v *VM) error {
 				return v.Goja().Set("__fire", func() { fired++ })
 			})}
@@ -1153,7 +1151,7 @@ func TestTimerInitWarmupValidationAndReloadCleanup(t *testing.T) {
 		var violations atomic.Int32
 		rt := New(Config{
 			Bundle:        BundleFS(files, "bundle").WithDevReload(),
-			PoolSize:      1,
+			Execution:     PoolConfig{MaxIdle: 1},
 			MaxConcurrent: 1,
 			Modules: []Module{ModuleFunc(func(v *VM) error {
 				if err := v.Goja().Set("__fire", func() { fired.Add(1) }); err != nil {
@@ -1254,10 +1252,9 @@ func TestAbortSignalTimeoutDeterministic(t *testing.T) {
 				check() { return saved !== undefined && saved.aborted; }
 			};
 		`, clock, func(c *Config) {
-			c.PoolSize = 1
-			c.MaxRendersPerVM = 10
+			c.Execution = PoolConfig{MaxIdle: 1, MaxRunsPerVM: 10}
 		})
-		raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "arm")
+		raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "arm")
 		if err != nil || string(raw) != "false" {
 			t.Fatalf("arm: %s err=%v", raw, err)
 		}
@@ -1265,7 +1262,7 @@ func TestAbortSignalTimeoutDeterministic(t *testing.T) {
 			t.Fatal("sync run left active wait timer")
 		}
 		clock.advance(10 * time.Second)
-		raw, err = rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "check")
+		raw, err = rt.CallWithOptions(t.Context(), CallOptions{}, "check")
 		if err != nil || string(raw) != "false" {
 			t.Fatalf("check after advance: %s err=%v", raw, err)
 		}
@@ -1346,8 +1343,7 @@ func TestStreamingTimersDuringPullsAndCancellation(t *testing.T) {
 			late() { return lateFired; }
 		};
 	`, clock, func(c *Config) {
-		c.PoolSize = 1
-		c.MaxRendersPerVM = 10
+		c.Execution = PoolConfig{MaxIdle: 1, MaxRunsPerVM: 10}
 	})
 	done := startCall(rt, "consume")
 	clock.waitArmed(t)
@@ -1362,7 +1358,7 @@ func TestStreamingTimersDuringPullsAndCancellation(t *testing.T) {
 		t.Fatal("stream finish left active wait timer")
 	}
 
-	raw, err := rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "cancelStream")
+	raw, err := rt.CallWithOptions(t.Context(), CallOptions{}, "cancelStream")
 	if err != nil || string(raw) != `"x:stop"` {
 		t.Fatalf("cancelStream: %s err=%v", raw, err)
 	}
@@ -1370,7 +1366,7 @@ func TestStreamingTimersDuringPullsAndCancellation(t *testing.T) {
 		t.Fatal("stream cancellation left active wait timer")
 	}
 	clock.advance(10 * time.Second)
-	raw, err = rt.CallWithOptions(t.Context(), CallOptions{AllowPooledVM: true}, "late")
+	raw, err = rt.CallWithOptions(t.Context(), CallOptions{}, "late")
 	if err != nil || string(raw) != "false" {
 		t.Fatalf("late after cancellation: %s err=%v", raw, err)
 	}

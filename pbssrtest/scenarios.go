@@ -21,22 +21,22 @@ const (
 	ScenarioFresh Scenario = "fresh"
 
 	// ScenarioCold runs the workload once on a cold renderer (Revision == 0,
-	// zero prior warmup or validation) with Public + IsolationAllowPooled options and
+	// zero prior warmup or validation) with pooled execution and
 	// verifies initial bundle publication.
 	ScenarioCold Scenario = "cold"
 
 	// ScenarioWarm pre-warms idle VMs via Warmup and verifies the workload
 	// executes on an already-warm pooled VM (VMCreations delta == 0) using
-	// explicit Public + IsolationAllowPooled options.
+	// explicit pooled execution.
 	ScenarioWarm Scenario = "warm"
 
-	// ScenarioPooled runs the workload twice sequentially on a PoolSize=1
-	// renderer with explicit Public + IsolationAllowPooled options and verifies the
+	// ScenarioPooled runs the workload twice sequentially on a MaxIdle=1
+	// renderer with explicit pooled execution and verifies the
 	// same pooled VM is reused without creating a second VM.
 	ScenarioPooled Scenario = "pooled"
 
 	// ScenarioConcurrent releases barrier-synchronized goroutines against a
-	// shared renderer simultaneously with Public + IsolationAllowPooled options and
+	// shared renderer simultaneously with pooled execution and
 	// verifies clean concurrent execution with ActiveRenders returning to 0.
 	ScenarioConcurrent Scenario = "concurrent"
 )
@@ -58,16 +58,15 @@ func PublicScenarios() []Scenario {
 
 // RendererWorkloadFunc executes one SSR test operation against r using opts.
 // Callers may add request-specific fields (such as Origin or Context with
-// ContextIsPublic) on top of opts, but must preserve opts.Policy so scenario
-// invariants remain intact.
+// CachePartition) on top of opts.
 //
 // Implementations used with ScenarioConcurrent must be concurrency-safe and
 // return errors rather than calling testing.TB methods off the test goroutine.
 type RendererWorkloadFunc func(ctx context.Context, r *pbssr.Renderer, opts pbssr.FetchOptions) error
 
 // RunRendererScenarios runs workload as a subtest for each requested Scenario,
-// creating an isolated real *pbssr.Renderer with production security defaults
-// intact and asserting public Stats and DecisionObserver invariants for each
+// overriding both Execution fields for the scenario and checking
+// Stats and DecisionObserver events for each
 // execution mode.
 func RunRendererScenarios(t *testing.T, baseCfg pbssr.Config, scenarios []Scenario, workload RendererWorkloadFunc) {
 	t.Helper()
@@ -80,17 +79,22 @@ func RunRendererScenarios(t *testing.T, baseCfg pbssr.Config, scenarios []Scenar
 
 	for _, scenario := range scenarios {
 		t.Run(string(scenario), func(t *testing.T) {
+			cfg := baseCfg
+			cfg.Runtime.Execution = nil
+			cfg.Execution = pbssr.Pooled()
 			switch scenario {
 			case ScenarioFresh:
-				runFreshScenario(t, baseCfg, workload)
+				cfg.Execution = pbssr.Fresh()
+				runFreshScenario(t, cfg, workload)
 			case ScenarioCold:
-				runColdScenario(t, baseCfg, workload)
+				runColdScenario(t, cfg, workload)
 			case ScenarioWarm:
-				runWarmScenario(t, baseCfg, workload)
+				runWarmScenario(t, cfg, workload)
 			case ScenarioPooled:
-				runPooledScenario(t, baseCfg, workload)
+				cfg.Execution = pbssr.PoolConfig{MaxIdle: 1}
+				runPooledScenario(t, cfg, workload)
 			case ScenarioConcurrent:
-				runConcurrentScenario(t, baseCfg, workload)
+				runConcurrentScenario(t, cfg, workload)
 			default:
 				t.Fatalf("pbssrtest.RunRendererScenarios: unknown scenario %q", scenario)
 			}
@@ -103,7 +107,7 @@ func runFreshScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorkl
 	cfg, obs := WithRendererObserver(baseCfg)
 	r := newRendererUnvalidated(t, cfg)
 	ctx := Context(t)
-	opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Private, Isolation: pbssr.IsolationFresh, Cache: pbssr.CachePolicyBypass}}
+	opts := pbssr.FetchOptions{}
 
 	if err := workload(ctx, r, opts); err != nil {
 		t.Fatalf("fresh run 1 failed: %v", err)
@@ -147,9 +151,7 @@ func runColdScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorklo
 		t.Fatalf("cold renderer initial stats = %+v, want zero creations and idle VMs", before)
 	}
 
-	opts := pbssr.FetchOptions{
-		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
-	}
+	opts := pbssr.FetchOptions{}
 	if err := workload(ctx, r, opts); err != nil {
 		t.Fatalf("cold run failed: %v", err)
 	}
@@ -168,7 +170,7 @@ func runWarmScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorklo
 	r := newRendererUnvalidated(t, cfg)
 	ctx := Context(t)
 
-	poolSize := r.EffectiveConfig().Runtime.PoolSize
+	poolSize := r.EffectiveConfig().Runtime.Execution.Pool.MaxIdle
 	WarmupRenderer(t, r, poolSize)
 	before := r.Stats()
 	if before.IdleVMs < 1 {
@@ -178,9 +180,7 @@ func runWarmScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorklo
 		t.Fatalf("missing vm_created event after Warmup: %+v", obs.Events())
 	}
 
-	opts := pbssr.FetchOptions{
-		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
-	}
+	opts := pbssr.FetchOptions{}
 	if err := workload(ctx, r, opts); err != nil {
 		t.Fatalf("warm run failed: %v", err)
 	}
@@ -189,26 +189,20 @@ func runWarmScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorklo
 		t.Fatalf("warm run delta = %+v, want TotalRenders >= 1", delta)
 	}
 	if delta.VMCreations != 0 {
-		t.Fatalf("warm run created %d new VMs instead of reusing warm pool (check privacy signals/options; before=%+v after=%+v events=%+v)", delta.VMCreations, before, r.Stats(), obs.Events())
+		t.Fatalf("warm run created %d new VMs instead of reusing warm pool (before=%+v after=%+v events=%+v)", delta.VMCreations, before, r.Stats(), obs.Events())
 	}
-	if !obs.Has(pbssr.EventIsolationDecision, "reusable_vm", "public_pooled") {
-		t.Fatalf("warm run missing reusable_vm/public_pooled isolation decision: %+v", obs.Events())
+	if !obs.Has(pbssr.EventIsolationDecision, "reusable_vm", "pooled") {
+		t.Fatalf("warm run missing reusable_vm/pooled isolation decision: %+v", obs.Events())
 	}
 }
 
 func runPooledScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWorkloadFunc) {
 	t.Helper()
 	cfg, obs := WithRendererObserver(baseCfg)
-	cfg.Runtime.PoolSize = 1
-	cfg.Runtime.PoolSize = 1
 	r := newRendererUnvalidated(t, cfg)
-	if r.EffectiveConfig().Runtime.MaxRendersPerVM == 1 {
-		t.Fatal("pbssrtest.RunRendererScenarios(pooled): MaxRendersPerVM=1 prevents VM reuse")
-	}
+
 	ctx := Context(t)
-	opts := pbssr.FetchOptions{
-		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
-	}
+	opts := pbssr.FetchOptions{}
 
 	if err := workload(ctx, r, opts); err != nil {
 		t.Fatalf("pooled run 1 failed: %v", err)
@@ -234,7 +228,7 @@ func runPooledScenario(t *testing.T, baseCfg pbssr.Config, workload RendererWork
 	if freshRetires := obs.Count(pbssr.EventLifecycle, "vm_retired", "fresh_vm"); freshRetires != 0 {
 		t.Fatalf("pooled scenario observed %d fresh_vm retirements, want 0", freshRetires)
 	}
-	if reused := obs.Count(pbssr.EventIsolationDecision, "reusable_vm", "public_pooled"); reused < 2 {
+	if reused := obs.Count(pbssr.EventIsolationDecision, "reusable_vm", "pooled"); reused < 2 {
 		t.Fatalf("pooled scenario reusable_vm decisions = %d, want >= 2 (events=%+v)", reused, obs.Events())
 	}
 }
@@ -251,9 +245,7 @@ func runConcurrentScenario(t *testing.T, baseCfg pbssr.Config, workload Renderer
 		workers = 2
 	}
 	ctx := Context(t)
-	opts := pbssr.FetchOptions{
-		Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled},
-	}
+	opts := pbssr.FetchOptions{}
 
 	err := runtimetest.RunConcurrent(ctx, workers, func(ctx context.Context, _ int) error {
 		return workload(ctx, r, opts)

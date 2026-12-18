@@ -51,9 +51,7 @@ func RegisterJSVM(vm *goja.Runtime, renderer *pbssr.Renderer, name ...string) er
 			if v := optsObj.Get("subrequestHeaders"); !isNullish(v) {
 				fetchOpts.SubrequestHeaders = extractHeaderMap(vm, v)
 			}
-			if v := optsObj.Get("freshVM"); !isNullish(v) && v.ToBoolean() {
-				fetchOpts.Policy.Visibility = pbssr.Private
-			}
+
 			if v := optsObj.Get("stream"); !isNullish(v) {
 				stream = v.ToBoolean()
 			}
@@ -61,15 +59,14 @@ func RegisterJSVM(vm *goja.Runtime, renderer *pbssr.Renderer, name ...string) er
 
 		fetchOpts = eventFetchOptions(re, fetchOpts)
 		if stream {
-			if err := renderer.ServeFetch(re.Response, re.Request, fetchOpts); err != nil {
+			if err := renderer.ServeFetch(re.Response, eventRequest(re), fetchOpts); err != nil {
 				panic(vm.NewGoError(err))
 			}
 			return goja.Undefined()
 		}
 
-		decision := pbssr.EvaluateRequestPrivacy(re.Request, fetchOpts)
-		res, err := renderer.Fetch(re.Request, fetchOpts)
-		decision.ApplyResponseHeaders(re.Response.Header())
+		res, err := renderer.Fetch(eventRequest(re), fetchOpts)
+
 		if err != nil {
 			panic(vm.NewGoError(err))
 		}

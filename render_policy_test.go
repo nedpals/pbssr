@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,132 +17,7 @@ import (
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
-func TestRenderPolicyCanonicalDecisionTable(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/policy", nil)
-	visibilities := []struct {
-		name  string
-		value Visibility
-	}{
-		{"Auto", Auto},
-		{"Public", Public},
-		{"Private", Private},
-	}
-	isolations := []struct {
-		name  string
-		value IsolationPolicy
-	}{
-		{"Fresh", IsolationFresh},
-		{"AllowPooled", IsolationAllowPooled},
-	}
-	caches := []struct {
-		name  string
-		value CachePolicy
-	}{
-		{"Auto", CachePolicyAuto},
-		{"Bypass", CachePolicyBypass},
-	}
-	for _, vis := range visibilities {
-		for _, iso := range isolations {
-			for _, cache := range caches {
-				name := fmt.Sprintf("%s/%s/%s", vis.name, iso.name, cache.name)
-				t.Run(name, func(t *testing.T) {
-					opts := FetchOptions{Policy: RenderPolicy{
-						Visibility: vis.value,
-						Isolation:  iso.value,
-						Cache:      cache.value,
-					}}
-					decision := EvaluateRequestPrivacy(req, opts)
-					wantPublic := vis.value == Public
-					wantVisibility := Public
-					if !wantPublic {
-						wantVisibility = Private
-					}
-					wantFresh := !wantPublic || iso.value != IsolationAllowPooled
-					wantCache := wantPublic && cache.value == CachePolicyAuto
-					if decision.Visibility != wantVisibility || decision.FreshVM != wantFresh ||
-						decision.SharedCacheEligible != wantCache {
-						t.Fatalf("decision = %+v, want visibility=%v fresh=%v cache=%v",
-							decision, wantVisibility, wantFresh, wantCache)
-					}
-					if vis.value != Public {
-						wantReason := ReasonAuto
-						if vis.value == Private {
-							wantReason = ReasonExplicitPrivate
-						}
-						if !slices.Contains(decision.Reasons, wantReason) {
-							t.Fatalf("reasons = %v, want %q", decision.Reasons, wantReason)
-						}
-					}
-					if cache.value == CachePolicyBypass && !slices.Contains(decision.Reasons, ReasonBypassCache) {
-						t.Fatalf("reasons = %v, want %q", decision.Reasons, ReasonBypassCache)
-					}
-				})
-			}
-		}
-	}
-}
-
-func TestRenderPolicyHostSignalsOverridePublic(t *testing.T) {
-	type fixture struct {
-		name   string
-		req    func() *http.Request
-		edit   func(*FetchOptions)
-		reason PrivacyReason
-	}
-	for _, tc := range []fixture{
-		{
-			name: "request credentials",
-			req: func() *http.Request {
-				r := httptest.NewRequest(http.MethodGet, "/private", nil)
-				r.Header.Set("Authorization", "Bearer synthetic")
-				return r
-			},
-			reason: ReasonRequestCredentials,
-		},
-		{
-			name: "host response privacy header",
-			req:  func() *http.Request { return httptest.NewRequest(http.MethodGet, "/private", nil) },
-			edit: func(o *FetchOptions) {
-				o.HostResponseHeaders = http.Header{"Cache-Control": {"private"}}
-			},
-			reason: ReasonHostPrivacyHeaders,
-		},
-		{
-			name: "unclassified context",
-			req:  func() *http.Request { return httptest.NewRequest(http.MethodGet, "/private", nil) },
-			edit: func(o *FetchOptions) {
-				o.Context = map[string]string{"user": "alice"}
-			},
-			reason: ReasonUnclassifiedContext,
-		},
-		{
-			name: "subrequest credentials",
-			req:  func() *http.Request { return httptest.NewRequest(http.MethodGet, "/private", nil) },
-			edit: func(o *FetchOptions) {
-				o.SubrequestHeaders = http.Header{"Cookie": {"session=synthetic"}}
-			},
-			reason: ReasonSubrequestCredentials,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := FetchOptions{Policy: RenderPolicy{
-				Visibility: Public,
-				Isolation:  IsolationAllowPooled,
-				Cache:      CachePolicyAuto,
-			}}
-			if tc.edit != nil {
-				tc.edit(&opts)
-			}
-			decision := EvaluateRequestPrivacy(tc.req(), opts)
-			if decision.Visibility != Private || !decision.FreshVM || decision.SharedCacheEligible ||
-				!slices.Contains(decision.Reasons, tc.reason) {
-				t.Fatalf("decision = %+v, want private fresh bypass containing %q", decision, tc.reason)
-			}
-		})
-	}
-}
-
-func TestRenderPolicyConcurrentUsersAndPrivateLateResponse(t *testing.T) {
+func TestExecutionConcurrentUsersAndPrivateLateResponse(t *testing.T) {
 	const bundle = `
 globalThis.__PB_SSR__ = {
   async fetch(req, ctx) {
@@ -163,10 +38,9 @@ globalThis.__PB_SSR__ = {
 };`
 	var arrived atomic.Int32
 	release := make(chan struct{})
-	r := New(Config{
+	r := New(Config{Execution: AutoConfig{Classify: func(_ *http.Request, o FetchOptions) bool { return o.CachePartition == "anon" }},
 		Runtime: runtime.Config{
-			Bundle:   runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
-			PoolSize: 2,
+			Bundle: runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
 		},
 		Fetch: fetch.Config{
 			AllowFetch: func(req *http.Request) bool { return req.URL.Path == "/backend/hold" },
@@ -200,17 +74,17 @@ globalThis.__PB_SSR__ = {
 		{
 			name: "anonymous",
 			opts: FetchOptions{
-				Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
-				Context:         map[string]string{"user": "anon"},
-				ContextIsPublic: true,
-				CachePartition:  "anon",
+
+				Context: map[string]string{"user": "anon"},
+
+				CachePartition: "anon",
 			},
 			body: "user=anon",
 		},
 		{
 			name: "alice",
 			opts: FetchOptions{
-				Policy:  RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
+
 				Context: map[string]string{"user": "alice"},
 			},
 			body: "user=alice",
@@ -218,7 +92,7 @@ globalThis.__PB_SSR__ = {
 		{
 			name: "bob",
 			opts: FetchOptions{
-				Policy:  RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
+
 				Context: map[string]string{"user": "bob"},
 			},
 			body: "user=bob",
@@ -282,10 +156,10 @@ globalThis.__PB_SSR__ = {
 	}
 
 	// A late private response is never shared/stored even for a Public policy.
-	lateOpts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationFresh, Cache: CachePolicyAuto}}
+	lateOpts := FetchOptions{}
 	for i := 0; i < 2; i++ {
 		res, status, err := cache.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/late-private", nil), lateOpts)
-		if err != nil || status != CacheMiss {
+		if err != nil || status != CacheBypass {
 			t.Fatalf("late private fetch %d = %q %v", i, status, err)
 		}
 		if body := readBodyString(t, res); body != "late-private" {
@@ -297,10 +171,10 @@ globalThis.__PB_SSR__ = {
 	}
 }
 
-// TestRenderPolicySitePublicFreshCacheHit verifies the same Public + fresh
+// TestExecutionSitePublicFreshCacheHit verifies the same Public + fresh
 // policy path through Site (template context and partition):
 // cache hit serves without VM, miss renders fresh.
-func TestRenderPolicySitePublicFreshCacheHit(t *testing.T) {
+func TestExecutionSitePublicFreshCacheHit(t *testing.T) {
 	bundle := `
 let count = 0;
 globalThis.__PB_SSR__ = {
@@ -313,13 +187,13 @@ globalThis.__PB_SSR__ = {
 };`
 	site, err := NewSite(SiteConfig{
 		PublicFS: fstest.MapFS{
-			"index.html":              {Data: []byte("<html><!--ssr--></html>")},
+			"index.html":                  {Data: []byte("<html><!--ssr--></html>")},
 			"server/ssr/entry-server.cjs": {Data: []byte(bundle)},
 		},
 		Origin: "https://example.test",
-		Cache:  &CacheConfig{TTL: time.Minute},
+		Cache:  &CacheConfig{Allow: func(*http.Request) bool { return true }, TTL: time.Minute},
 		Options: func(*http.Request) (FetchOptions, error) {
-			return FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationFresh, Cache: CachePolicyAuto}}, nil
+			return FetchOptions{}, nil
 		},
 	})
 	if err != nil {

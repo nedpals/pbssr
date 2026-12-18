@@ -8,14 +8,17 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"strings"
+
+	"github.com/nedpals/playground/pbssr/runtime"
 )
 
 // Canonical render error sentinels. Owning packages alias these variables so
 // errors.Is keeps working across pbssr, runtime, fetch and pocketbase.
 var (
-	ErrBundleNotFound          = errors.New("pbssr: SSR bundle not found")
-	ErrBusy                    = errors.New("pbssr: render capacity exhausted")
-	ErrClosed                  = errors.New("pbssr: renderer is closed")
+	ErrBundleNotFound          = runtime.ErrBundleNotFound
+	ErrBusy                    = runtime.ErrBusy
+	ErrClosed                  = runtime.ErrClosed
 	ErrRequestBodyTooLarge     = errors.New("pbssr: request body too large")
 	ErrResponseBodyTooLarge    = errors.New("pbssr: response body too large")
 	ErrInvalidProxyOrigin      = errors.New("pbssr: invalid trusted proxy origin")
@@ -114,4 +117,35 @@ func Classify(err error, req *http.Request) Disposition {
 		d.StatusCode = http.StatusInternalServerError
 	}
 	return d
+}
+
+// Request flags carry adapter decisions without forwarding credentials to JS.
+type requestFlag uint8
+
+const (
+	Authenticated requestFlag = iota
+	CachedPage
+)
+
+func (f requestFlag) With(req *http.Request) *http.Request {
+	if req == nil {
+		return nil
+	}
+	return req.WithContext(context.WithValue(req.Context(), f, true))
+}
+func (f requestFlag) IsSet(req *http.Request) bool {
+	return req != nil && req.Context().Value(f) == true
+}
+
+// PrivateResponse replaces any host policy for an adapter-owned error.
+func PrivateResponse(h http.Header) {
+	if h == nil {
+		return
+	}
+	for k := range h {
+		if strings.EqualFold(k, "Cache-Control") {
+			delete(h, k)
+		}
+	}
+	h.Set("Cache-Control", "private, no-store")
 }

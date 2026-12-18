@@ -5,171 +5,75 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nedpals/playground/pbssr/internal/httpcontract"
 )
 
-// Visibility describes the host's classification of the complete render.
-type Visibility uint8
-
-const (
-	// Auto treats unclassified renders as private.
-	Auto Visibility = iota
-	// Public asserts that the inputs and output are public, subject to mandatory checks.
-	Public
-	// Private requires fresh execution and forbids sharing.
-	Private
-)
-
-// IsolationPolicy selects VM execution isolation on a cache miss.
-type IsolationPolicy uint8
-
-const (
-	// IsolationFresh is the zero value: a single-use fresh VM on a cache miss.
-	IsolationFresh IsolationPolicy = iota
-	// IsolationAllowPooled opts an audited, stateless Public render into VM reuse.
-	IsolationAllowPooled
-)
-
-// CachePolicy selects shared response cache behavior independently of isolation.
-type CachePolicy uint8
-
-const (
-	// CachePolicyAuto is the zero value: the cache is eligible iff the render is Public,
-	// a cache is configured and all mandatory sharing checks pass.
-	CachePolicyAuto CachePolicy = iota
-	// CachePolicyBypass skips shared lookup, storage and request coalescing without
-	// granting VM pooling.
-	CachePolicyBypass
-)
-
-// RenderPolicy is the canonical render policy nested as FetchOptions.Policy.
-// Its zero value evaluates as private, fresh and cache-denied.
-type RenderPolicy struct {
-	Visibility Visibility
-	Isolation  IsolationPolicy
-	Cache      CachePolicy
+// requestDecision is captured before detaching a cache miss from its caller.
+type requestDecision struct {
+	bypass       string
+	second       bool
+	hostControl  []string
+	explicitPage bool
+	forStore     bool
 }
 
-// PrivacyReason describes a policy decision without exposing request data.
-type PrivacyReason string
-
-const (
-	ReasonAuto                  PrivacyReason = "auto"
-	ReasonExplicitPrivate       PrivacyReason = "explicit_private"
-	ReasonInvalidVisibility     PrivacyReason = "invalid_visibility"
-	ReasonInvalidIsolation      PrivacyReason = "invalid_isolation"
-	ReasonInvalidCache          PrivacyReason = "invalid_cache"
-	ReasonInvalidRequest        PrivacyReason = "invalid_request"
-	ReasonRequestCredentials    PrivacyReason = "request_credentials"
-	ReasonJSRequestCredentials  PrivacyReason = "js_request_credentials"
-	ReasonSubrequestCredentials PrivacyReason = "subrequest_credentials"
-	ReasonUnclassifiedContext   PrivacyReason = "unclassified_context"
-	ReasonMissingCachePartition PrivacyReason = "missing_cache_partition"
-	ReasonHostPrivacyHeaders    PrivacyReason = "host_privacy_headers"
-	ReasonRequestCacheControl   PrivacyReason = "request_cache_control"
-	ReasonUncacheableMethod     PrivacyReason = "uncacheable_method"
-	ReasonHandlerOverride       PrivacyReason = "handler_override"
-	ReasonBypassCache           PrivacyReason = "bypass_cache"
-)
-
-// RequestPrivacyDecision is the effective HTTP privacy policy. A Public render
-// can use the shared cache only if SharedCacheEligible is true and the cache's
-// own checks pass. FreshVM describes execution on a cache miss; it is
-// independent of cache eligibility.
-type RequestPrivacyDecision struct {
-	Visibility          Visibility
-	FreshVM             bool
-	SharedCacheEligible bool
-	Reasons             []PrivacyReason
+func privateReason(req *http.Request, opts FetchOptions) string {
+	switch {
+	case req == nil || req.URL == nil:
+		return "invalid_request"
+	case httpcontract.Authenticated.IsSet(req):
+		return "authenticated"
+	case req.URL.User != nil || req.TLS != nil && len(req.TLS.PeerCertificates) > 0 || hasCredentialHeaders(req.Header):
+		return "request_credentials"
+	case hasCredentialHeaders(opts.RequestHeaders):
+		return "js_request_credentials"
+	case hasCredentialHeaders(opts.SubrequestHeaders):
+		return "subrequest_credentials"
+	case req.Method != http.MethodGet && req.Method != http.MethodHead:
+		return "method"
+	}
+	return ""
 }
 
-// EvaluateRequestPrivacy evaluates a request before Site adds its template.
-// It reads the options and headers without changing them. The host owns the
-// classification of data PBSSR cannot recognize, such as private URLs, custom
-// authentication, bodies, and loader results.
-func EvaluateRequestPrivacy(req *http.Request, opts FetchOptions) RequestPrivacyDecision {
-	return evaluateRequestPrivacy(req, opts, nil)
-}
-
-func evaluateRequestPrivacy(req *http.Request, opts FetchOptions, writerHeaders http.Header) RequestPrivacyDecision {
-	d := RequestPrivacyDecision{Visibility: Public}
-	addReason := func(reason PrivacyReason) {
-		if !slices.Contains(d.Reasons, reason) {
-			d.Reasons = append(d.Reasons, reason)
+func decide(req *http.Request, opts FetchOptions, writer http.Header) requestDecision {
+	d := requestDecision{bypass: privateReason(req, opts)}
+	for _, h := range []http.Header{writer, opts.HostResponseHeaders} {
+		for k, v := range h {
+			if strings.EqualFold(k, "Cache-Control") && len(v) > 0 {
+				d.hostControl = append([]string(nil), v...)
+				break
+			}
+		}
+		if len(d.hostControl) > 0 {
+			break
 		}
 	}
-	markPrivate := func(reason PrivacyReason) {
-		d.Visibility = Private
-		addReason(reason)
+	if d.bypass != "" {
+		return d
 	}
-	policy := opts.Policy
-	switch policy.Visibility {
-	case Auto:
-		markPrivate(ReasonAuto)
-	case Public:
-	case Private:
-		markPrivate(ReasonExplicitPrivate)
-	default:
-		markPrivate(ReasonInvalidVisibility)
-	}
-	if req == nil || req.URL == nil {
-		markPrivate(ReasonInvalidRequest)
-	} else {
-		if req.URL.User != nil || (req.TLS != nil && len(req.TLS.PeerCertificates) != 0) || hasCredentialHeaders(req.Header) {
-			markPrivate(ReasonRequestCredentials)
-		}
-		if req.Method != http.MethodGet && req.Method != http.MethodHead {
-			markPrivate(ReasonUncacheableMethod)
-		}
-	}
-	if hasCredentialHeaders(opts.RequestHeaders) {
-		markPrivate(ReasonJSRequestCredentials)
-	}
-	if hasCredentialHeaders(opts.SubrequestHeaders) {
-		markPrivate(ReasonSubrequestCredentials)
-	}
-	if opts.Context != nil && !opts.ContextIsPublic {
-		markPrivate(ReasonUnclassifiedContext)
-	}
-	if hasHostPrivacyHeaders(opts.HostResponseHeaders) || hasHostPrivacyHeaders(writerHeaders) {
-		markPrivate(ReasonHostPrivacyHeaders)
-	}
-
-	allowPooled := false
-	switch policy.Isolation {
-	case IsolationFresh:
-	case IsolationAllowPooled:
-		allowPooled = true
-	default:
-		addReason(ReasonInvalidIsolation)
-	}
-	d.FreshVM = d.Visibility == Private || !allowPooled
-	d.SharedCacheEligible = d.Visibility == Public
-	bypass := func(reason PrivacyReason) {
-		d.SharedCacheEligible = false
-		addReason(reason)
-	}
-	switch policy.Cache {
-	case CachePolicyAuto:
-	case CachePolicyBypass:
-		bypass(ReasonBypassCache)
-	default:
-		bypass(ReasonInvalidCache)
-	}
-	if req != nil {
-		if req.Method != http.MethodGet && req.Method != http.MethodHead {
-			bypass(ReasonUncacheableMethod)
-		}
-		if hasCacheDirective(req.Header, "no-cache", "no-store") || hasHeader(req.Header, "Pragma") {
-			bypass(ReasonRequestCacheControl)
-		}
-	}
-	if opts.Context != nil && opts.ContextIsPublic && opts.CachePartition == "" {
-		bypass(ReasonMissingCachePartition)
-	}
-	if opts.Handler != nil {
-		bypass(ReasonHandlerOverride)
+	switch {
+	case hasHostPrivacyHeaders(writer) || hasHostPrivacyHeaders(opts.HostResponseHeaders):
+		d.bypass = "host_privacy_headers"
+	case hasCacheDirective(req.Header, "no-cache", "no-store") || hasHeader(req.Header, "Pragma"):
+		d.bypass = "cache_control"
+	case opts.Context != nil && opts.CachePartition == "":
+		d.bypass = "missing_cache_partition"
+	case opts.Handler != nil:
+		d.bypass = "handler_override"
 	}
 	return d
+}
+
+func (d requestDecision) defaultControl(h http.Header) {
+	if h == nil || hasHeader(h, "Cache-Control") {
+		return
+	}
+	if len(d.hostControl) > 0 {
+		h["Cache-Control"] = slices.Clone(d.hostControl)
+		return
+	}
+	h.Set("Cache-Control", privateCacheControl)
 }
 
 func hasHeader(headers http.Header, name string) bool {
@@ -239,25 +143,3 @@ func isPublicCacheDirective(directive string) bool {
 }
 
 const privateCacheControl = "private, no-store"
-
-// ApplyResponseHeaders enforces the decision's cache restriction on a response.
-func (d RequestPrivacyDecision) ApplyResponseHeaders(headers http.Header) {
-	if d.Visibility != Private || headers == nil {
-		return
-	}
-	for key := range headers {
-		if strings.EqualFold(key, "Cache-Control") {
-			delete(headers, key)
-		}
-	}
-	headers.Set("Cache-Control", privateCacheControl)
-}
-
-// forcePrivatePolicy narrows a host-supplied policy so callers cannot widen a
-// private request back to Public.
-func forcePrivatePolicy(opts *FetchOptions) {
-	if opts == nil {
-		return
-	}
-	opts.Policy.Visibility = Private
-}

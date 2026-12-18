@@ -114,7 +114,7 @@ func TestFetchWorkerRetention(t *testing.T) {
 			close(started)
 			<-r.Context().Done()
 			<-release
-		})}, runtime.Config{MaxAsyncWorkers: 1, PoolSize: 1, OnInitVM: func(vm *goja.Runtime) error {
+		})}, runtime.Config{MaxAsyncWorkers: 1, Execution: runtime.PoolConfig{MaxIdle: 1}, OnInitVM: func(vm *goja.Runtime) error {
 		return vm.Set("waitForHandler", func() {
 			select {
 			case <-started:
@@ -304,9 +304,9 @@ func TestStreamBudgetRunEnd(t *testing.T) {
 		  body = new ReadableStream({cancel() { canceled = true; }});
 		  fetch("/upload",{method:"POST",body}).finally(() => { settled = true; });
 		  return true;
-		}};`, fetch.Config{}, runtime.Config{PoolSize: 1})
+		}};`, fetch.Config{}, runtime.Config{Execution: runtime.PoolConfig{MaxIdle: 1}})
 	for range 2 {
-		if ok, err := runtime.CallWithOptions[bool](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run"); !ok || err != nil {
+		if ok, err := runtime.CallWithOptions[bool](rt, t.Context(), runtime.CallOptions{}, "run"); !ok || err != nil {
 			t.Fatalf("cleanup: %t %v", ok, err)
 		}
 	}

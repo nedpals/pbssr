@@ -28,11 +28,11 @@ func TestSiteComposedSource(t *testing.T) {
 			want = "B"
 		}
 		site, err := NewSite(SiteConfig{
-			PublicFS: files, Dev: !reload, Origin: "https://app.example", Warmup: 1,
+			PublicFS: files, Dev: !reload, Origin: "https://app.example",
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "site") }),
 			Renderer: Config{
 				Runtime: runtime.Config{
-					Bundle:     bundle,
+					Bundle: bundle, Execution: runtime.PoolConfig{Warmup: 1},
 					GlobalName: "app",
 				},
 				Fetch: fetch.Config{

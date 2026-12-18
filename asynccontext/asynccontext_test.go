@@ -282,8 +282,8 @@ func TestDelayedTimersAndIntervalsPreserveAsyncLocalStorage(t *testing.T) {
 func TestGenerationExpiryPooledReuseCancellationRecycleAndRace(t *testing.T) {
 	t.Run("pooled VM reuse discards expired promise snapshot from prior run", func(t *testing.T) {
 		rt := runtime.New(runtime.Config{
-			PoolSize:        1,
-			MaxRendersPerVM: 10,
+			Execution: runtime.PoolConfig{MaxIdle: 1,
+				MaxRunsPerVM: 10},
 			Bundle: runtime.BundleBytes("expiry.cjs", []byte(`
 				const als = new AsyncLocalStorage();
 				let leakedResolve = null;
@@ -314,14 +314,14 @@ func TestGenerationExpiryPooledReuseCancellationRecycleAndRace(t *testing.T) {
 		})
 		defer rt.Close()
 
-		if _, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run1"); err != nil {
+		if _, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{}, "run1"); err != nil {
 			t.Fatalf("run1 failed: %v", err)
 		}
 		type run2Out struct {
 			LeakedSeen string            `json:"leakedSeen"`
 			Current    map[string]string `json:"current"`
 		}
-		got, err := runtime.CallWithOptions[run2Out](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run2")
+		got, err := runtime.CallWithOptions[run2Out](rt, t.Context(), runtime.CallOptions{}, "run2")
 		if err != nil {
 			t.Fatalf("run2 failed: %v", err)
 		}
@@ -366,7 +366,7 @@ func TestGenerationExpiryPooledReuseCancellationRecycleAndRace(t *testing.T) {
 		}
 	})
 
-	t.Run("cancellation mid-fetch and recycle via MaxRendersPerVM", func(t *testing.T) {
+	t.Run("cancellation mid-fetch and recycle via MaxRunsPerVM", func(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		defer close(release)
@@ -384,8 +384,8 @@ func TestGenerationExpiryPooledReuseCancellationRecycleAndRace(t *testing.T) {
 		})
 
 		rt := runtime.New(runtime.Config{
-			PoolSize:        1,
-			MaxRendersPerVM: 1,
+			Execution: runtime.PoolConfig{MaxIdle: 1,
+				MaxRunsPerVM: 1},
 			Bundle: runtime.BundleBytes("cancel-recycle.cjs", []byte(`
 				const als = new AsyncLocalStorage();
 				globalThis.__PB_SSR__ = {
@@ -449,10 +449,9 @@ func TestGenerationExpiryPooledReuseCancellationRecycleAndRace(t *testing.T) {
 			_, _ = w.Write([]byte(r.URL.Query().Get("id")))
 		})
 		rt := runtime.New(runtime.Config{
-			PoolSize:        4,
-			MaxConcurrent:   4,
-			MaxRendersPerVM: 6,
-			AcquireTimeout:  5 * time.Second,
+			MaxConcurrent:  4,
+			Execution:      runtime.PoolConfig{MaxIdle: 4, MaxRunsPerVM: 6},
+			AcquireTimeout: 5 * time.Second,
 			Bundle: runtime.BundleBytes("pool-race.cjs", []byte(`
 				const alsA = new AsyncLocalStorage();
 				const alsB = new AsyncLocalStorage();

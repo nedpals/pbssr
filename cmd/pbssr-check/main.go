@@ -389,7 +389,7 @@ func check(ctx context.Context, opts checkOptions) error {
 			Bundle:        runtime.BundleFile(target.bundlePath),
 			GlobalName:    target.globalName,
 			MaxConcurrent: 1,
-			PoolSize:      1,
+			Execution:     runtime.Fresh(),
 			Logger:        logger,
 		},
 		MaxResponseBodyBytes: 1 << 20,

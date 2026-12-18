@@ -19,7 +19,7 @@ PBSSR renders trusted JavaScript web apps inside a Go or PocketBase binary using
 - [Host with `net/http`](hosting/net-http.md) mounts a complete frontend with `pbssr.NewSite`, adds SSR to an existing Go app with `MountPath` or `pbssr.Handler`, and covers page fallbacks and response header ownership.
 - [Host with PocketBase](hosting/pocketbase.md) integrates one or more frontends with PocketBase routing, record-change cache invalidation, and low-level JSVM hooks.
 - [Configure `fetch()` and canonical origins](hosting/fetch-and-origins.md) sets up in-process route grants, outbound destinations, `TrustedProxy`, and per-render Fetch budgets.
-- [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md) covers `RenderPolicy`, request privacy checks, fresh versus pooled VMs, and `ResponseCache` with singleflight and stale-while-revalidate.
+- [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md) covers `Execution`, public route selection and `ResponseCache` with singleflight and stale-while-revalidate.
 
 ## Build the frontend
 

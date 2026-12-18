@@ -33,8 +33,6 @@ type SiteConfig struct {
 	PublicFS fs.FS
 	// AllowMissingBuild allows API/static development before the directory or index.html exists.
 	AllowMissingBuild bool
-	// Warmup pre-initializes up to Warmup VMs on serve when Warmup > 0 and app.IsDev() is false.
-	Warmup int
 	// OnReady is called with the initialized *Site inside OnServe after routes and hooks are prepared.
 	OnReady func(*Site)
 	// Renderer overrides bounded site defaults (including the default 2s AcquireTimeout;
@@ -42,7 +40,8 @@ type SiteConfig struct {
 	// Source defaults to the SSR manifest entry (server/ssr/pbssr-manifest.json).
 	// Logger defaults to forwarding error/warn to app.Logger().
 	Renderer pbssr.Config
-	// Cache enables production response caching; development always renders fresh.
+	// Cache enables production caching. Set Cache.Allow for catch-all routes.
+	// ServeCachedPage explicitly opts in after a visibility check.
 	Cache *pbssr.CacheConfig
 	// InvalidateCollections purges the site's cache after successful record changes.
 	InvalidateCollections []string
@@ -50,7 +49,7 @@ type SiteConfig struct {
 	// Precedence: SiteConfig.Origin > SiteConfig.Handler.Origin > app.Settings().Meta.AppURL.
 	Origin string
 	// Handler configures the default page handler. When Handler.Options is nil,
-	// PocketBase authentication remains private even when Options returns Public.
+	// PocketBase authentication bypasses shared caching.
 	// Precedence & policy:
 	//   - The selected renderer Fetch handler (if non-nil) takes precedence over the default NewRouterHandler(app, e).
 	//   - When Handler.Stream is true, streaming bypasses Cache and FallbackOn5xx.
@@ -150,10 +149,19 @@ func (s *Site) Handle(handle func(*core.RequestEvent, RenderPage) error) func(*c
 	}
 }
 
+// ServeCachedPage opts a visibility-checked page into the site cache.
+// Authenticated requests always bypass shared caching.
+func (s *Site) ServeCachedPage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
+	return s.servePage(re, opts, true)
+}
+
 // ServePage renders an SSR page request, injecting the HTML template into opts.Context,
 // forwarding Content-Type on body-bearing methods only, applying Cache/Fallback, and streaming the response.
-// PocketBase authentication is a mandatory private signal.
+// PocketBase authentication selects the private branch of pbssr.Auto().
 func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
+	return s.servePage(re, opts, false)
+}
+func (s *Site) servePage(re *core.RequestEvent, opts pbssr.FetchOptions, cached bool) error {
 	if pbssr.IsSubrequest(re.Request) {
 		return router.NewNotFoundError("", nil)
 	}
@@ -161,10 +169,11 @@ func (s *Site) ServePage(re *core.RequestEvent, opts pbssr.FetchOptions) error {
 		opts.Origin = resolveAppOrigin(re.App)
 	}
 
-	if re != nil && re.Auth != nil {
-		opts.Policy.Visibility = pbssr.Private
+	req := eventRequest(re)
+	if cached {
+		req = httpcontract.CachedPage.With(req)
 	}
-	res, committed, err := s.core.RenderPageResponse(re.Response, re.Request, opts)
+	res, committed, err := s.core.RenderPageResponse(re.Response, req, opts)
 	if err != nil {
 		if committed {
 			s.reportPageError(re, err)
@@ -317,6 +326,7 @@ func (s *Site) tryPageFallback(re *core.RequestEvent, err error, triggerReason s
 			StatusCode: upstreamStatus,
 			Method:     reqMethod(re.Request),
 		})
+		httpcontract.PrivateResponse(re.Response.Header())
 		fallbackErr := s.fallback(re, err)
 		if fallbackErr != nil && re.Written() {
 			s.reportPageError(re, fallbackErr)
@@ -440,17 +450,17 @@ func RegisterSite(app core.App, config SiteConfig) {
 			PublicFS:          config.PublicFS,
 			Dev:               app.IsDev(),
 			AllowMissingBuild: config.AllowMissingBuild,
-			Warmup:            config.Warmup,
-			Renderer:          rcfg,
-			Handler:           NewRouterHandler(app, e),
-			Cache:             config.Cache,
-			Origin:            origin,
-			Stream:            config.Handler.Stream,
-			FallbackToShell:   config.FallbackToShell,
-			FallbackOn5xx:     config.Handler.FallbackOn5xx,
-			IsPage:            config.IsPage,
-			AllowMethods:      config.AllowMethods,
-			Observer:          observer,
+
+			Renderer:        rcfg,
+			Handler:         NewRouterHandler(app, e),
+			Cache:           config.Cache,
+			Origin:          origin,
+			Stream:          config.Handler.Stream,
+			FallbackToShell: config.FallbackToShell,
+			FallbackOn5xx:   config.Handler.FallbackOn5xx,
+			IsPage:          config.IsPage,
+			AllowMethods:    config.AllowMethods,
+			Observer:        observer,
 		})
 		if err != nil {
 			return err
@@ -549,9 +559,7 @@ func buildDefaultPageHandler(site *Site, opts HandlerOptions) func(*core.Request
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
 				if !re.Written() {
-					fetchOpts.Policy.Visibility = pbssr.Private
-					input := eventFetchOptions(re, fetchOpts)
-					pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
+					httpcontract.PrivateResponse(re.Response.Header())
 				}
 				site.reportPageError(re, err)
 				emitOptionsErrorFallback(site.observer, re, err)

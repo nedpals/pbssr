@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -52,24 +51,24 @@ func SanitizeHTTPMethod(method string) string {
 		return ""
 	}
 	switch strings.ToUpper(method) {
-	case http.MethodGet:
-		return http.MethodGet
-	case http.MethodHead:
-		return http.MethodHead
-	case http.MethodPost:
-		return http.MethodPost
-	case http.MethodPut:
-		return http.MethodPut
-	case http.MethodPatch:
-		return http.MethodPatch
-	case http.MethodDelete:
-		return http.MethodDelete
-	case http.MethodOptions:
-		return http.MethodOptions
-	case http.MethodTrace:
-		return http.MethodTrace
-	case http.MethodConnect:
-		return http.MethodConnect
+	case "GET":
+		return "GET"
+	case "HEAD":
+		return "HEAD"
+	case "POST":
+		return "POST"
+	case "PUT":
+		return "PUT"
+	case "PATCH":
+		return "PATCH"
+	case "DELETE":
+		return "DELETE"
+	case "OPTIONS":
+		return "OPTIONS"
+	case "TRACE":
+		return "TRACE"
+	case "CONNECT":
+		return "CONNECT"
 	default:
 		return "OTHER"
 	}

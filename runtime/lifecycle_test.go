@@ -87,10 +87,13 @@ func TestLifecycle(t *testing.T) {
 				return nil
 			})
 			r := newTestRuntime(t, lifecycleBundle, func(c *runtime.Config) {
+				if tc.name != "fresh" && tc.name != "dispose panic" {
+					c.Execution = runtime.Pooled()
+				}
 				c.Modules = []runtime.Module{mod}
 				switch tc.name {
 				case "recycle":
-					c.MaxRendersPerVM = 1
+					c.Execution = runtime.PoolConfig{MaxRunsPerVM: 1}
 				case "bundle error":
 					c.Bundle = runtime.BundleBytes("", []byte("throw Error('init')"))
 				case "missing entry":
@@ -100,7 +103,7 @@ func TestLifecycle(t *testing.T) {
 				}
 			})
 			run := func() error {
-				opts := runtime.RunOptions{AllowPooledVM: tc.name != "fresh" && tc.name != "dispose panic"}
+				opts := runtime.RunOptions{}
 				return r.Run(ctx, opts, func(_ context.Context, v *runtime.VM) error {
 					record("execute")
 					switch tc.name {
@@ -165,6 +168,7 @@ func TestFailedWarmupDisposes(t *testing.T) {
 			defer cancel()
 			disposed := 0
 			r := newTestRuntime(t, lifecycleBundle, func(c *runtime.Config) {
+				c.Execution = runtime.Pooled()
 				c.Modules = []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 					v.OnDispose(func() { disposed++ })
 					v.OnRunEnd(func() { t.Error("warmup ran end hook") })
@@ -226,7 +230,7 @@ func TestMultiModuleOrderingAndGlobalSnapshot(t *testing.T) {
 			},
 		};
 	`, func(c *runtime.Config) {
-		c.PoolSize = 1
+		c.Execution = runtime.PoolConfig{MaxIdle: 1}
 		c.Modules = modules
 		c.OnInitVM = func(vm *goja.Runtime) error {
 			record("init:hook")
@@ -243,7 +247,7 @@ func TestMultiModuleOrderingAndGlobalSnapshot(t *testing.T) {
 	})
 
 	for i := range 2 {
-		got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "check")
+		got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{}, "check")
 		if err != nil {
 			t.Fatalf("call %d failed: %v", i, err)
 		}
@@ -352,13 +356,13 @@ func TestMultiModuleReloadFailurePreservesPublishedPool(t *testing.T) {
 	})
 
 	rt := runtime.New(runtime.Config{
-		Bundle:   runtime.BundleFile(bundlePath).WithDevReload(),
-		PoolSize: 1,
-		Modules:  []runtime.Module{m1, m2},
+		Bundle:    runtime.BundleFile(bundlePath).WithDevReload(),
+		Execution: runtime.PoolConfig{MaxIdle: 1},
+		Modules:   []runtime.Module{m1, m2},
 	})
 	defer rt.Close()
 
-	got, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
+	got, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{}, "version")
 	if err != nil || got != "v1" {
 		t.Fatalf("initial call: %q, %v", got, err)
 	}
@@ -372,7 +376,7 @@ func TestMultiModuleReloadFailurePreservesPublishedPool(t *testing.T) {
 	if err := os.WriteFile(bundlePath, []byte(`globalThis.__PB_SSR__ = { version() { return "v2"; } };`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version"); err == nil {
+	if _, err := runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{}, "version"); err == nil {
 		t.Fatal("expected reload failure")
 	}
 	// Candidate VM's m2 and m1 disposers ran; published v1 revision and idle VM remain intact.
@@ -388,7 +392,7 @@ func TestMultiModuleReloadFailurePreservesPublishedPool(t *testing.T) {
 	if err := os.WriteFile(bundlePath, []byte(`globalThis.__PB_SSR__ = { version() { return "v1"; } };`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err = runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
+	got, err = runtime.CallWithOptions[string](rt, t.Context(), runtime.CallOptions{}, "version")
 	if err != nil || got != "v1" {
 		t.Fatalf("recovered call: %q, %v", got, err)
 	}

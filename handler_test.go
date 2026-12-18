@@ -109,7 +109,7 @@ func TestHandlerUsesResponseCache(t *testing.T) {
 	cache := NewResponseCache(r, CacheConfig{})
 	defer cache.Close()
 	handler := Handler(nil, HandlerOptions{Cache: cache, Options: func(*http.Request) (FetchOptions, error) {
-		return FetchOptions{Policy: RenderPolicy{Visibility: Public}}, nil
+		return FetchOptions{}, nil
 	}})
 	for i := 0; i < 2; i++ {
 		w := httptest.NewRecorder()

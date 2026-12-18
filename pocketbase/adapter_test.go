@@ -802,7 +802,7 @@ globalThis.__PB_SSR__ = {
 		e.Router.GET("/cached", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Cache: cache,
 			Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
+				return pbssr.FetchOptions{}, nil
 			},
 		}))
 		return e.Next()
@@ -853,7 +853,7 @@ globalThis.__PB_SSR__ = {
 	}
 }
 
-func TestPocketBaseHandlerAuthOverridesPublicPooling(t *testing.T) {
+func TestPocketBaseHandlerAuthSelectsAutoPrivate(t *testing.T) {
 	app, err := tests.NewTestApp()
 	if err != nil {
 		t.Fatalf("NewTestApp: %v", err)
@@ -886,16 +886,15 @@ globalThis.__PB_SSR__ = {
 
 	renderer := pbssr.New(pbssr.Config{
 		Runtime: runtime.Config{
-			Bundle:   runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
-			PoolSize: 1,
-		},
+			Bundle: runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+		}, Execution: pbssr.Auto(),
 	})
 	defer renderer.Close()
 
 	app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		e.Router.GET("/state", pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 			Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}, nil
+				return pbssr.FetchOptions{}, nil
 			},
 		})).BindFunc(func(re *core.RequestEvent) error {
 			if re.Request.Header.Get("X-Test-Auth") == "1" {

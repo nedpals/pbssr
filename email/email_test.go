@@ -364,8 +364,7 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 	  list() { const result = previous; previous = "from list"; return [{name: result}]; }
 	};`
 	r := email.New(email.Config{Runtime: runtime.Config{
-		Bundle:   runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
-		PoolSize: 1,
+		Bundle: runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
 	}})
 	defer r.Close()
 	ctx := context.Background()
@@ -373,10 +372,6 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.Validate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// Poison the idle VM through the explicitly exposed raw runtime.
-	if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "x", map[string]any{"secret": "pooled secret"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{"alice secret", "bob secret"} {
@@ -391,10 +386,13 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 			t.Fatalf("fresh list: %+v, %v", list, err)
 		}
 	}
-	// Fresh calls bypass and do not overwrite the idle pool.
-	msg, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "x", map[string]any{"secret": "last"})
-	if err != nil || msg.HTML != "pooled secret" {
-		t.Fatalf("raw pooled call: %+v, %v", msg, err)
+	pooled := email.New(email.Config{Runtime: runtime.Config{Execution: runtime.Pooled(), Bundle: runtime.BundleBytes("email.js", []byte(bundle))}})
+	defer pooled.Close()
+	if _, err := pooled.Render(ctx, "x", map[string]string{"secret": "prior"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := pooled.Render(ctx, "x", map[string]string{}); err != nil || msg.HTML != "prior" {
+		t.Fatalf("pooled: %+v %v", msg, err)
 	}
 }
 
@@ -470,7 +468,7 @@ func TestEmailExplicitBundle(t *testing.T) {
 		if err := r.Runtime().Warmup(t.Context(), 0); err != nil {
 			t.Fatal(err)
 		}
-		if st := r.Stats(); st.IdleVMs != 2 {
+		if st := r.Stats(); st.IdleVMs != 0 {
 			t.Fatalf("email defaults: %+v", st)
 		}
 		files["custom.js"].Data = []byte(strings.ReplaceAll(sampleEmailBundle, "Hello", "Howdy"))
@@ -503,8 +501,8 @@ func TestEmailRejectsInvalidPublication(t *testing.T) {
 			var starts, disposed atomic.Int32
 			var r *email.Renderer
 			r = email.New(email.Config{Runtime: runtime.Config{
-				GlobalName: "Mail",
-				Bundle:     runtime.BundleFS(files, "entry").WithDevReload(),
+				GlobalName: "Mail", Execution: runtime.Pooled(),
+				Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
 				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 					v.OnRunStart(func(context.Context) error { starts.Add(1); return nil })
 					v.OnDispose(func() {
@@ -544,7 +542,7 @@ func TestEmailRejectsInvalidPublication(t *testing.T) {
 				t.Fatalf("standby: %+v %v %+v", msg, err, r.Stats())
 			}
 			files["entry"].Data = []byte(strings.Replace(good, "welcome", "new", 1))
-			if list, err := r.Templates(ctx); err != nil || len(list) != 1 || list[0].Name != "new" || r.Runtime().Revision() != 2 || r.Stats().VMCreations != 4 {
+			if list, err := r.Templates(ctx); err != nil || len(list) != 1 || list[0].Name != "new" || r.Runtime().Revision() != 2 || r.Stats().VMCreations != 3 {
 				t.Fatalf("replacement: %+v %v %+v", list, err, r.Stats())
 			}
 		})
@@ -555,8 +553,8 @@ func TestEmailRenderOnlyBundleRejected(t *testing.T) {
 	const renderOnly = `var Mail = { render(name) { return { html: "<p:" + name + "</p>" }; } }`
 	files := fstest.MapFS{"entry": {Data: []byte(renderOnly)}}
 	r := email.New(email.Config{Runtime: runtime.Config{
-		GlobalName: "Mail",
-		Bundle:     runtime.BundleFS(files, "entry"),
+		GlobalName: "Mail", Execution: runtime.Pooled(),
+		Bundle: runtime.BundleFS(files, "entry"),
 	}})
 	defer r.Close()
 	ctx := t.Context()
@@ -588,8 +586,8 @@ func TestEmailImplicitPublicationShapes(t *testing.T) {
 				}
 				r := email.New(email.Config{
 					Runtime: runtime.Config{
-						GlobalName: "Mail",
-						Bundle:     runtime.BundleBytes("entry-email.cjs", []byte(src)),
+						GlobalName: "Mail", Execution: runtime.Pooled(),
+						Bundle: runtime.BundleBytes("entry-email.cjs", []byte(src)),
 					},
 				})
 				defer r.Close()
@@ -741,7 +739,6 @@ func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
 		Runtime: runtime.Config{
 			Bundle:         runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
 			MaxConcurrent:  4,
-			PoolSize:       2,
 			AcquireTimeout: 5 * time.Second,
 		},
 	})
@@ -751,8 +748,8 @@ func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
 	if err := r.Runtime().Warmup(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	// Poison the idle VM via the raw runtime.
-	if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "secret", secretProps{User: "pool", Secret: "poisoned"}); err != nil {
+	// Mutate a fresh VM via the raw runtime.
+	if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{}, "render", "secret", secretProps{User: "pool", Secret: "poisoned"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -794,11 +791,6 @@ func TestTemplateTypedRenderFreshVMIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Idle pooled VM was neither consumed nor cleared by typed fresh renders.
-	msg, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "secret", secretProps{User: "check", Secret: "after"})
-	if err != nil || msg.Text != "poisoned" {
-		t.Fatalf("expected untouched poisoned pool VM, got %+v, %v", msg, err)
-	}
 }
 
 func TestValidateTemplates(t *testing.T) {
@@ -872,7 +864,7 @@ func TestValidateTemplates(t *testing.T) {
 		}
 	})
 
-	t.Run("fresh VM isolation against poisoned pooled VM", func(t *testing.T) {
+	t.Run("fresh VM isolation after mutation", func(t *testing.T) {
 		bundle := `
 		let listed = ["welcome", "otp"];
 		globalThis.__PB_EMAIL__ = {
@@ -887,26 +879,20 @@ func TestValidateTemplates(t *testing.T) {
 			}
 		};`
 		r := email.New(email.Config{Runtime: runtime.Config{
-		Bundle:   runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
-		PoolSize: 1,
-	}})
+			Bundle: runtime.BundleBytes("entry-email.cjs", []byte(bundle)),
+		}})
 		defer r.Close()
 
 		if err := r.Runtime().Warmup(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "render", "welcome", nil); err != nil {
+		if _, err := runtime.CallWithOptions[email.Message](r.Runtime(), ctx, runtime.CallOptions{}, "render", "welcome", nil); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
 			if err := r.ValidateTemplates(ctx, "welcome", "otp"); err != nil {
 				t.Fatalf("ValidateTemplates saw poisoned/mutated state: %v", err)
 			}
-		}
-		// Idle pool still holds the poisoned VM, proving ValidateTemplates bypassed it.
-		list, err := runtime.CallWithOptions[[]email.TemplateInfo](r.Runtime(), ctx, runtime.CallOptions{AllowPooledVM: true}, "list")
-		if err != nil || len(list) != 1 || list[0].Name != "poisoned" {
-			t.Fatalf("expected poisoned pool VM untouched, got %+v, %v", list, err)
 		}
 	})
 

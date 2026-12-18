@@ -24,7 +24,7 @@ func TestRejectedRevisionKeepsPool(t *testing.T) {
 			files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
 			var created atomic.Int32
 			var disposed [4]atomic.Int32
-			r := runtime.New(runtime.Config{
+			r := runtime.New(runtime.Config{Execution: runtime.Pooled(),
 				Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
 				Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 					id := created.Add(1)
@@ -44,7 +44,7 @@ func TestRejectedRevisionKeepsPool(t *testing.T) {
 			defer r.Close()
 			assertBundleVersion(t, r, 1)
 			files["entry"] = &fstest.MapFile{Data: []byte(tt.src)}
-			_, err := r.CallWithOptions(t.Context(), runtime.CallOptions{AllowPooledVM: true}, "version")
+			_, err := r.CallWithOptions(t.Context(), runtime.CallOptions{}, "version")
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("reload: %v", err)
 			}
@@ -70,7 +70,7 @@ func TestRejectedRevisionKeepsPool(t *testing.T) {
 
 func TestFailedFirstInitializationDoesNotPinSource(t *testing.T) {
 	files := fstest.MapFS{"entry": {Data: []byte("var other = {}")}}
-	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry")})
+	r := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: runtime.BundleFS(files, "entry")})
 	defer r.Close()
 	if err := r.Warmup(t.Context(), 1); err == nil || r.Stats().BundleReloads != 0 {
 		t.Fatalf("warmup: %v %+v", err, r.Stats())
@@ -143,7 +143,7 @@ func TestCandidateHooksCanReloadAndClose(t *testing.T) {
 		}
 		return nil
 	})
-	r = runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload(), Modules: []runtime.Module{mod}})
+	r = runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: runtime.BundleFS(files, "entry").WithDevReload(), Modules: []runtime.Module{mod}})
 	defer r.Close()
 	assertBundleVersion(t, r, 1)
 	files["entry"] = &fstest.MapFile{Data: []byte(bundleV2)}
@@ -168,7 +168,7 @@ func TestCandidateHooksCanReloadAndClose(t *testing.T) {
 
 func TestRevisionUsesContentDigest(t *testing.T) {
 	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
-	r := runtime.New(runtime.Config{
+	r := runtime.New(runtime.Config{Execution: runtime.Pooled(),
 		Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
 	})
 	defer r.Close()
@@ -244,7 +244,7 @@ func TestValidateCancellationPreservesRevision(t *testing.T) {
 		v.OnDispose(func() { disposed.Add(1) })
 		return v.Goja().Set("started", func() { close(started) })
 	})
-	r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload(), Modules: []runtime.Module{mod}})
+	r := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: runtime.BundleFS(files, "entry").WithDevReload(), Modules: []runtime.Module{mod}})
 	defer r.Close()
 	assertBundleVersion(t, r, 1)
 	files["entry"] = &fstest.MapFile{Data: []byte("started(); for (;;) {}")}
@@ -295,7 +295,7 @@ func TestCheckedRevision(t *testing.T) {
 func TestValidateEntryBeforePublication(t *testing.T) {
 	files := fstest.MapFS{"entry": {Data: []byte(bundleV1)}}
 	var disposed int
-	r := runtime.New(runtime.Config{
+	r := runtime.New(runtime.Config{Execution: runtime.Pooled(),
 		Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
 		Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 			v.OnDispose(func() { disposed++ })
@@ -359,7 +359,7 @@ func TestValidateEntryConcurrentRequirements(t *testing.T) {
 func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
 	t.Run("standalone runtime allows plain global object", func(t *testing.T) {
 		files := fstest.MapFS{"entry": {Data: []byte(`var __PB_SSR__ = {}`)}}
-		r := runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "entry").WithDevReload()})
+		r := runtime.New(runtime.Config{Execution: runtime.Pooled(), Bundle: runtime.BundleFS(files, "entry").WithDevReload()})
 		defer r.Close()
 		ctx := t.Context()
 		if err := r.Warmup(ctx, 1); err != nil {
@@ -368,7 +368,7 @@ func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
 		if rev, err := r.CheckedRevision(ctx); err != nil || rev != 1 {
 			t.Fatalf("CheckedRevision: %d %v", rev, err)
 		}
-		if err := r.Run(ctx, runtime.RunOptions{AllowPooledVM: true}, func(_ context.Context, v *runtime.VM) error {
+		if err := r.Run(ctx, runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 			if v.Entry() == nil {
 				t.Fatal("nil entry")
 			}
@@ -396,7 +396,7 @@ func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
 			}
 			return nil
 		}
-		r = runtime.NewWithEntryCheck(runtime.Config{
+		r = runtime.NewWithEntryCheck(runtime.Config{Execution: runtime.Pooled(),
 			Bundle: runtime.BundleFS(files, "entry").WithDevReload(),
 			Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 				v.OnDispose(func() {
@@ -430,7 +430,7 @@ func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
 
 		// Valid reload via Call publishes in one VM without duplicate validation.
 		files["entry"] = &fstest.MapFile{Data: []byte(`var __PB_SSR__ = { work() { return "v2"; } }`)}
-		got, err := runtime.CallWithOptions[string](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "work")
+		got, err := runtime.CallWithOptions[string](r, ctx, runtime.CallOptions{}, "work")
 		if err != nil || got != "v2" {
 			t.Fatalf("reload Call: %q %v", got, err)
 		}

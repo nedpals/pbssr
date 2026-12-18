@@ -184,44 +184,44 @@ func TestCallFormatsAndGenerics(t *testing.T) {
 		}
 	})
 
-	t.Run("default calls keep the warm pool untouched", func(t *testing.T) {
+	t.Run("all calls use the configured pool", func(t *testing.T) {
 		r := newTestRuntime(t, `
 			let counter = 0;
 			globalThis.__PB_SSR__ = { inc() { return ++counter; } };
-		`)
+`, func(c *runtime.Config) { c.Execution = runtime.Pooled() })
 		if err := r.Warmup(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
-		pooled := runtime.CallOptions{AllowPooledVM: true}
+		pooled := runtime.CallOptions{}
 		for _, tc := range []struct {
 			name string
 			opts runtime.CallOptions
 			want int
 		}{
 			{"pooled", pooled, 1},
-			{"zero options", runtime.CallOptions{}, 1},
-			{"pooled again", pooled, 2},
+			{"zero options", runtime.CallOptions{}, 2},
+			{"pooled again", pooled, 3},
 		} {
 			if got, err := runtime.CallWithOptions[int](r, ctx, tc.opts, "inc"); err != nil || got != tc.want {
 				t.Fatalf("%s: got %d, %v, want %d", tc.name, got, err, tc.want)
 			}
 		}
-		if got, err := runtime.Call[int](r, ctx, "inc"); err != nil || got != 1 {
-			t.Fatalf("plain Call: got %d, %v, want 1", got, err)
+		if got, err := runtime.Call[int](r, ctx, "inc"); err != nil || got != 4 {
+			t.Fatalf("plain Call: got %d, %v, want 4", got, err)
 		}
 		if err := r.Run(ctx, runtime.RunOptions{}, func(_ context.Context, vm *runtime.VM) error {
 			value, err := vm.CallEntry(vm.Entry(), "inc")
 			if err != nil {
 				return err
 			}
-			if got := value.ToInteger(); got != 1 {
-				t.Errorf("plain Run: got %d, want 1", got)
+			if got := value.ToInteger(); got != 5 {
+				t.Errorf("plain Run: got %d, want 5", got)
 			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if st := r.Stats(); st.VMCreations != 4 || st.IdleVMs != 1 {
+		if st := r.Stats(); st.VMCreations != 1 || st.IdleVMs != 1 {
 			t.Fatalf("unexpected pool stats: %+v", st)
 		}
 	})
@@ -257,10 +257,10 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 		`, func(c *runtime.Config) {
 			c.Modules = []runtime.Module{mod}
 			c.MaxConcurrent = 1
-			c.PoolSize = 1
+			c.Execution = runtime.PoolConfig{MaxIdle: 1}
 		})
 
-		v1, err := runtime.CallWithOptions[int](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "check")
+		v1, err := runtime.CallWithOptions[int](r, ctx, runtime.CallOptions{}, "check")
 		if err != nil || v1 != 7 {
 			t.Fatalf("expected 7, got %d (%v)", v1, err)
 		}
@@ -272,11 +272,11 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 		}
 
 		// Second run on same pooled VM: stray global was cleaned, module global survived.
-		stray, err := runtime.CallWithOptions[string](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "hasStray")
+		stray, err := runtime.CallWithOptions[string](r, ctx, runtime.CallOptions{}, "hasStray")
 		if err != nil || stray != "undefined" {
 			t.Fatalf("expected stray global to be undefined, got %q (%v)", stray, err)
 		}
-		v2, err := runtime.CallWithOptions[int](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "check")
+		v2, err := runtime.CallWithOptions[int](r, ctx, runtime.CallOptions{}, "check")
 		if err != nil || v2 != 7 {
 			t.Fatalf("expected module global to survive cleanGlobals, got %d (%v)", v2, err)
 		}
@@ -399,11 +399,10 @@ func TestBoltOnModuleAndDispatchAsync(t *testing.T) {
 func TestPoolLifecycleAndReload(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("Warmup, Stats, MaxRendersPerVM, Close", func(t *testing.T) {
+	t.Run("Warmup, Stats, MaxRunsPerVM, Close", func(t *testing.T) {
 		r := newTestRuntime(t, `var __PB_SSR__ = { ping: function() { return "pong"; } };`, func(c *runtime.Config) {
 			c.MaxConcurrent = 2
-			c.PoolSize = 2
-			c.MaxRendersPerVM = 2
+			c.Execution = runtime.PoolConfig{MaxIdle: 2, MaxRunsPerVM: 2}
 		})
 
 		if err := r.Warmup(ctx, 2); err != nil {
@@ -415,7 +414,7 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 		}
 
 		for i := 0; i < 3; i++ {
-			if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); err != nil {
+			if _, err := r.CallWithOptions(ctx, runtime.CallOptions{}, "ping"); err != nil {
 				t.Fatalf("Call %d failed: %v", i, err)
 			}
 		}
@@ -433,7 +432,7 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 		if err := r.Warmup(ctx, 1); !errors.Is(err, runtime.ErrClosed) {
 			t.Fatalf("expected ErrClosed on Warmup after Close, got %v", err)
 		}
-		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); !errors.Is(err, runtime.ErrClosed) {
+		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{}, "ping"); !errors.Is(err, runtime.ErrClosed) {
 			t.Fatalf("expected ErrClosed on Call after Close, got %v", err)
 		}
 	})
@@ -441,14 +440,13 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 	t.Run("MaxIdleTime evicts stale VMs", func(t *testing.T) {
 		r := newTestRuntime(t, `var __PB_SSR__ = { ping: function() { return "ok"; } };`, func(c *runtime.Config) {
 			c.MaxConcurrent = 1
-			c.PoolSize = 1
-			c.MaxIdleTime = 15 * time.Millisecond
+			c.Execution = runtime.PoolConfig{MaxIdle: 1, MaxIdleTime: 15 * time.Millisecond}
 		})
-		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); err != nil {
+		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{}, "ping"); err != nil {
 			t.Fatalf("first Call failed: %v", err)
 		}
 		time.Sleep(30 * time.Millisecond)
-		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "ping"); err != nil {
+		if _, err := r.CallWithOptions(ctx, runtime.CallOptions{}, "ping"); err != nil {
 			t.Fatalf("second Call failed: %v", err)
 		}
 		st := r.Stats()
@@ -462,7 +460,7 @@ func TestPoolLifecycleAndReload(t *testing.T) {
 		release := make(chan struct{})
 		r := newTestRuntime(t, `var __PB_SSR__ = {};`, func(c *runtime.Config) {
 			c.MaxConcurrent = 1
-			c.PoolSize = 1
+			c.Execution = runtime.PoolConfig{MaxIdle: 1}
 		})
 
 		var wg sync.WaitGroup
@@ -651,10 +649,10 @@ func TestCoreWebAPIsAndNoFetchByDefault(t *testing.T) {
 		};
 	`, func(c *runtime.Config) {
 		c.MaxConcurrent = 1
-		c.PoolSize = 1
+		c.Execution = runtime.PoolConfig{MaxIdle: 1}
 	})
 
-	raw, err := r.CallWithOptions(ctx, runtime.CallOptions{AllowPooledVM: true}, "inspect")
+	raw, err := r.CallWithOptions(ctx, runtime.CallOptions{}, "inspect")
 	if err != nil {
 		t.Fatalf("Call inspect failed: %v", err)
 	}
@@ -724,7 +722,7 @@ func TestCoreWebAPIsAndNoFetchByDefault(t *testing.T) {
 	}
 
 	// Verify storage is cleared on reset between pooled runs.
-	cleared, err := runtime.CallWithOptions[map[string]*string](r, ctx, runtime.CallOptions{AllowPooledVM: true}, "checkStorageCleared")
+	cleared, err := runtime.CallWithOptions[map[string]*string](r, ctx, runtime.CallOptions{}, "checkStorageCleared")
 	if err != nil {
 		t.Fatalf("checkStorageCleared failed: %v", err)
 	}

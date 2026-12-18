@@ -340,12 +340,11 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 				},
 			};
 		`, func(c *runtime.Config) {
-			c.PoolSize = 1
-			c.MaxRendersPerVM = 10
+			c.Execution = runtime.PoolConfig{MaxIdle: 1, MaxRunsPerVM: 10}
 			c.Modules = []runtime.Module{newTestContextModule()}
 		})
 
-		if got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run1"); err != nil || got != "armed" {
+		if got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{}, "run1"); err != nil || got != "armed" {
 			t.Fatalf("run1: %q, %v", got, err)
 		}
 		// Run 2 resolves the leaked Promise from Run 1 while inside its own context.
@@ -355,7 +354,7 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 			Observed     string `json:"observed"`
 			AfterResolve string `json:"afterResolve"`
 		}
-		got, err := runtime.CallWithOptions[run2Res](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "run2", true)
+		got, err := runtime.CallWithOptions[run2Res](r, t.Context(), runtime.CallOptions{}, "run2", true)
 		if err != nil {
 			t.Fatalf("run2 failed: %v", err)
 		}
@@ -405,7 +404,7 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 				},
 			};
 		`, func(c *runtime.Config) {
-			c.PoolSize = 1
+			c.Execution = runtime.PoolConfig{MaxIdle: 1}
 			c.Modules = []runtime.Module{newTestContextModule(), asyncMod}
 		})
 
@@ -429,7 +428,7 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 		}
 	})
 
-	t.Run("recycle via MaxRendersPerVM and Shutdown clean up cleanly", func(t *testing.T) {
+	t.Run("recycle via MaxRunsPerVM and Shutdown clean up cleanly", func(t *testing.T) {
 		r := newTestRuntime(t, `
 			globalThis.__PB_SSR__ = {
 				async echo(tag) {
@@ -440,14 +439,13 @@ func TestAsyncContextGenerationExpiry(t *testing.T) {
 				},
 			};
 		`, func(c *runtime.Config) {
-			c.PoolSize = 1
-			c.MaxRendersPerVM = 1
+			c.Execution = runtime.PoolConfig{MaxIdle: 1, MaxRunsPerVM: 1}
 			c.Modules = []runtime.Module{newTestContextModule()}
 		})
 
 		for i := range 3 {
 			want := fmt.Sprintf("req-%d", i)
-			got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "echo", want)
+			got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{}, "echo", want)
 			if err != nil || got != want {
 				t.Fatalf("call %d: got %q, %v, want %q", i, got, err, want)
 			}
@@ -531,9 +529,8 @@ func TestAsyncContextConcurrentPoolRace(t *testing.T) {
 			},
 		};
 	`, func(c *runtime.Config) {
-		c.PoolSize = 4
 		c.MaxConcurrent = 4
-		c.MaxRendersPerVM = 8
+		c.Execution = runtime.PoolConfig{MaxIdle: 4, MaxRunsPerVM: 8}
 		c.AcquireTimeout = 5 * time.Second
 		c.Modules = []runtime.Module{newTestContextModule(), asyncMod}
 	})
@@ -546,7 +543,7 @@ func TestAsyncContextConcurrentPoolRace(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			id := fmt.Sprintf("req-%02d", idx)
-			got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{AllowPooledVM: true}, "work", id)
+			got, err := runtime.CallWithOptions[string](r, t.Context(), runtime.CallOptions{}, "work", id)
 			if err != nil {
 				errs <- fmt.Errorf("%s: %w", id, err)
 				return

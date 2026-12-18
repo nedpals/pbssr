@@ -108,11 +108,11 @@ func TestPocketBaseObserverFallbackAndRedaction(t *testing.T) {
 
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
-			"index.html":              {Data: []byte("<html>PB_SHELL</html>")},
+			"index.html":                  {Data: []byte("<html>PB_SHELL</html>")},
 			"server/ssr/entry-server.cjs": {Data: bundle},
 		},
 		FallbackToShell: true,
-		Cache:           &pbssr.CacheConfig{TTL: time.Minute},
+		Cache:           &pbssr.CacheConfig{Allow: func(*http.Request) bool { return true }, TTL: time.Minute},
 		Renderer: pbssr.Config{
 			TrustedProxy: proxy,
 		},
@@ -129,7 +129,6 @@ func TestPocketBaseObserverFallbackAndRedaction(t *testing.T) {
 				case "/public":
 					return pbssr.FetchOptions{
 						Origin: "https://app.example",
-						Policy: pbssr.RenderPolicy{Visibility: pbssr.Public},
 					}, nil
 				default:
 					return pbssr.FetchOptions{

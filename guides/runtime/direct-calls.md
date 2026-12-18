@@ -104,12 +104,18 @@ All four call helpers JSON-encode Go arguments, call the named export once (pass
 
 `Run`, `Call`, `Invoke`, and `CallBytes` use a fresh single-use VM by default so JavaScript state cannot carry over between calls.
 
-For a stateless workload you have audited for retained JavaScript state, opt into VM reuse through `CallWithOptions`, `InvokeWithOptions`, `CallBytesWithOptions`, or `RunWithOptions`:
+The sealed `runtime.Execution` interface applies to every run and call on a runtime. Leave `Config.Execution` unset or use `runtime.Fresh()` for single-use VMs. For an audited bundle, choose `runtime.Pooled()` for default limits or configure a pool explicitly.
 
 ```go
+rt := runtime.New(runtime.Config{
+	Bundle:     runtime.BundleFile("dist/server/library/entry-library.cjs"),
+	GlobalName: "__MY_LIB__",
+	Execution:  runtime.PoolConfig{MaxIdle: 2, MaxRunsPerVM: 100},
+})
+defer rt.Close()
+
 res, err := runtime.CallWithOptions[Summary](rt, ctx, runtime.CallOptions{
-	AllowPooledVM: true,
-	Timeout:       2 * time.Second, // overrides Config.RenderTimeout; runtime.NoTimeout disables
+	Timeout: 2 * time.Second,
 }, "summarize", []int{1, 2}, "items")
 ```
 

@@ -8,15 +8,15 @@ PBSSR executes trusted first-party JavaScript bundles and extensions inside your
 
 1. **Do you trust the bundle and its extensions?** Audit every bundle, npm dependency, Go module, and hook running in the process. Treat incoming requests and upstream responses as untrusted.
 2. **What capabilities does the bundle need?** Start with zero Fetch grants. Allow only specific in-process routes or outbound destinations, and configure credential forwarding separately. Your Go handlers still authorize every caller.
-3. **Could the output be private?** Keep HTTP rendering on `Auto` or `Private`, and emit only data the visitor is allowed to see. Even a signed-out visitor may be viewing an invitation link, password-reset page, or personalized view.
+3. **Could the output be private?** Check access before rendering or looking up a cached page. A signed-out visitor may have a password-reset link.
 
 HTTP rendering, email rendering, and direct runtime calls all use fresh VMs by default. Keep sensitive executions fresh.
 
 | Workload | Recommended starting posture |
 | --- | --- |
-| Dashboard, invitation, or password-reset page | Private rendering (`Auto`/`Private`) and host authorization. Keep tokens and private fields out of shared caches and bootstrap JSON. |
+| Dashboard, invitation, or password-reset page | Authorize access in Go, keep fresh VMs and exclude the route from shared caching. Keep tokens out of bootstrap JSON. |
 | Public marketing or article page | Fresh rendering first. Opt into `ResponseCache` only after verifying response headers, public context, and `CachePartition`. |
-| Personal or transactional email | `pbssr/email` (always fresh VMs, Fetch disabled by default). Application validates recipients/headers and owns delivery. |
+| Personal or transactional email | Keep the `pbssr/email` defaults of fresh VMs and no Fetch bindings. |
 | Direct JS call on customer data | Fresh `runtime.Call` (default). Give native modules only the inputs and privileges needed for that call. |
 
 ## 2. Grant explicit capabilities
@@ -42,12 +42,13 @@ Use [`EffectiveConfig()` and `Capabilities()`](runtime/lifecycle-and-bundles.md#
 
 ## 3. Understand VM isolation, privacy, and caching
 
-- **Fresh vs pooled VMs:** A fresh VM gives one execution its own JavaScript heap and disposes it afterward. A pooled VM retains module closures and mutations to existing objects across runs; cleanup clears newly added enumerable globals and execution-scoped timers, not the JS heap. Opt into `IsolationAllowPooled` (HTTP) or `AllowPooledVM: true` (direct runtime) only for audited public or stateless bundles that create all mutable state per request.
-- **Request privacy before cache or VM choice:** `Visibility` is the master privacy gate evaluated before cache lookup and VM acquisition. Whenever effective `Visibility` is `Private` (default `Auto`, explicit `Private`, or downgraded from `Public` by credentials, unclassified `Context`, mutating methods, or restrictive host headers), PBSSR forces `Cache-Control: private, no-store`, bypasses `ResponseCache`, and forces a fresh VM even if `IsolationAllowPooled` was set. A late response header discovered after rendering cannot undo an earlier cache lookup or recall streamed bytes.
-- **Caching and pooling are separate on `Public` renders:** When effective `Visibility` is `Public`, `Isolation` and `Cache` act independently. `Visibility: Public` with default `IsolationFresh` allows `ResponseCache` hits (skipping VM creation completely) while rendering misses in a fresh VM. `Policy.Cache: pbssr.CachePolicyBypass` (and other cache-only bypasses such as missing `CachePartition` or a per-request `Handler`) skips the cache without downgrading `Visibility` to `Private` and without changing `Isolation`.
+- **VM reuse.** HTTP, direct calls and email default to a fresh JavaScript heap per execution. Go state remains shared. Audit closures, dependencies and mutations to existing objects before pooling. Cleanup cannot reset the heap.
+- **Request classification.** Explicit `Pooled()` applies even to credentialed requests. `pbssr.Auto()` pools anonymous GET and HEAD requests by default, including sensitive links without credentials. A custom `Classify` replaces the built-in checks.
+- **Shared responses.** Restrict `ResponseCache` to verified public pages. Credentials always bypass it. A bypass leaves VM selection unchanged. Verify access before lookup, since a hit skips JavaScript.
+- **Downstream caches.** PBSSR defaults an unset `Cache-Control` to `private, no-store`. An explicit `public` policy can reach a proxy even on authenticated requests. Check both host and JavaScript headers.
 - **`AsyncLocalStorage` is not an isolation boundary:** `pbssr/asynccontext` propagates context within a single run; it does not separate tenant state on a pooled VM.
 
-See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md) for the full `RenderPolicy` table and `ResponseCache` rules.
+See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md) for route selection, cache partitions and bypass reasons.
 
 ## 4. Boundary responsibilities
 

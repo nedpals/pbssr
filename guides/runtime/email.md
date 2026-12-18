@@ -1,6 +1,6 @@
 # Render email templates
 
-`github.com/nedpals/pbssr/email` renders React Email or plain JavaScript email templates inside fresh Goja VMs and returns a transport-independent `email.Message` (`Subject`, `HTML`, `Text`). Node is only needed at build time; production Go binaries and Go tests render prebuilt bundles in-process without Node, a browser, or an SMTP server.
+`github.com/nedpals/pbssr/email` renders React Email or plain JavaScript templates in Goja and returns an `email.Message` (`Subject`, `HTML`, `Text`). Go tests and production binaries can render prebuilt bundles offline.
 
 `email.Renderer` is a renderer, not a mailer. Recipients, sender addresses, subject fallback text, MIME encoding, retries, queueing, HTML sanitization, and SMTP/provider delivery stay in your application. See [GoDoc for `pbssr/email`](https://pkg.go.dev/github.com/nedpals/pbssr/email) for exported types and defaults.
 
@@ -97,7 +97,7 @@ func main() {
 ### Bundle discovery, isolation, and error contracts
 
 - **Bundle sources:** Without `Runtime.Bundle`, `email.New` reads `server/email/pbssr-manifest.json` from `FS` or `Dir` (requiring `kind: "email"`), resolves its effective generation entry and global name, and checks `requires` capabilities; it falls back to `server/email/entry-email.cjs` when no manifest exists. Setting `Runtime.Bundle` (via `BundleFS`, `BundleFile`, or `BundleBytes`) overrides `Dir`, `FS`, and `Dev` and skips manifest discovery. `Runtime.GlobalName` overrides the manifest global (default `__PB_EMAIL__`). With no source configured, `Render` returns `ErrBundleNotFound`.
-- **Fresh-VM isolation only:** Email templates often contain per-recipient secrets (OTPs, magic links, reset tokens). `Render`, `Template[P].Render`, `Templates`, `Validate`, and `ValidateTemplates` always run in fresh single-use Goja VMs without Fetch bindings by default, so module closures cannot leak across recipients. Because fresh renders never pull from an idle pool, `email.Renderer` has no `Warmup` method; call `Validate` or `ValidateTemplates` at startup to compile and cache the program once per revision. `Close()` and `Shutdown(ctx)` drain active renders gracefully.
+- **Fresh VMs by default.** Keep the default for recipient data such as reset tokens. Email installs no Fetch bindings by default. You can set `email.Config.Runtime.Execution` to `runtime.Pooled()` or `runtime.PoolConfig{...}` after auditing the bundle for state retained across recipients. Call `Validate` or `ValidateTemplates` at startup. The renderer exposes `Close()` and `Shutdown(ctx)` for cleanup.
 - **Typed descriptors and test seams:** `email.Template[P]` checks Go prop types at compile time without validating arbitrary TypeScript runtime schemas inside the bundle. Applications needing a mockable interface can define one satisfied by `*email.Renderer`:
 
 ```go

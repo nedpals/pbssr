@@ -81,7 +81,7 @@ See [Host with `net/http`](https://github.com/nedpals/pbssr/blob/main/guides/hos
 
 - **Run trusted code.** PBSSR runs application bundles and extensions inside the Go process. Use a separate isolation boundary for untrusted code.
 - **Grant access explicitly.** Both in-process and outbound `fetch()` start denied; grant only the routes and destinations your bundle needs. Your Go handlers still authorize every caller.
-- **Keep HTTP and email private by default.** Fresh single-use VMs are the default for sensitive renders. Opt into VM pooling and public response caching separately after review.
+- **Start with fresh VMs.** HTTP and email renders use a fresh VM by default. Audit shared JavaScript state before enabling pooling. Explicit pooling includes authenticated requests.
 - **Keep host controls in Go.** PBSSR bounds supported execution and I/O (not a hard Go heap quota). The host owns authorization, data exposure, and server/process limits.
 
 See the [security guide](https://github.com/nedpals/pbssr/blob/main/guides/security.md) and [SECURITY.md](https://github.com/nedpals/pbssr/blob/main/SECURITY.md).
@@ -92,7 +92,7 @@ See the [security guide](https://github.com/nedpals/pbssr/blob/main/guides/secur
 - **In-process and outbound `fetch()`:** Concurrent Go goroutine dispatch with explicit route allowlists (`fetch.AllowRoutes`) and dial-time address filtering on the built-in outbound transport.
 - **Server-side Web Platform APIs:** `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`, Web Streams (`ReadableStream`, `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), `crypto.subtle`, execution-scoped timers, and Go-backed `Intl` with IANA timezones.
 - **Streaming SSR:** Incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` for React 19 `<Suspense>`.
-- **Response caching:** In-memory `ResponseCache` with singleflight coalescing, stale-while-revalidate, privacy guards, and PocketBase collection invalidation hooks.
+- **Response caching:** Opt into in-memory `ResponseCache` with singleflight, stale-while-revalidate, and PocketBase collection invalidation. Set `Cache.Allow` for Site catch-all routes. Credentialed requests bypass the cache.
 - **Vite plugin and Goja CLI:** One `pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to smoke-test built bundles directly in Goja before deploying.
 
 ## Origin and use

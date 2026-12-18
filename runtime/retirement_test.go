@@ -88,7 +88,7 @@ func TestRetireDuringOwnership(t *testing.T) {
 					}
 					return nil
 				})
-				r = runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "bundle").WithDevReload(), PoolSize: 1, Modules: []runtime.Module{mod}})
+				r = runtime.New(runtime.Config{Bundle: runtime.BundleFS(files, "bundle").WithDevReload(), Execution: runtime.PoolConfig{MaxIdle: 1}, Modules: []runtime.Module{mod}})
 				defer r.Close()
 				done := make(chan error, 1)
 				go func() {
@@ -96,7 +96,7 @@ func TestRetireDuringOwnership(t *testing.T) {
 						done <- r.Warmup(t.Context(), 1)
 						return
 					}
-					done <- r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true}, func(context.Context, *runtime.VM) error {
+					done <- r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error {
 						if phase == "run" {
 							hold()
 						}
@@ -162,16 +162,16 @@ func TestDisposeIdle(t *testing.T) {
 			return nil
 		})
 		r = runtime.New(runtime.Config{
-			PoolSize:    2,
-			MaxIdleTime: time.Second,
-			Modules:     []runtime.Module{mod},
-			Bundle:      runtime.BundleFS(files, "bundle").WithDevReload(),
+			Execution: runtime.PoolConfig{MaxIdle: 2,
+				MaxIdleTime: time.Second},
+			Modules: []runtime.Module{mod},
+			Bundle:  runtime.BundleFS(files, "bundle").WithDevReload(),
 		})
 		if err := r.Warmup(t.Context(), 2); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Second)
-		if err := r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true}, func(context.Context, *runtime.VM) error { return nil }); err != nil {
+		if err := r.Run(t.Context(), runtime.RunOptions{}, func(context.Context, *runtime.VM) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		if disposed.Load() != 2 || r.Stats().VMEvictions != 2 {

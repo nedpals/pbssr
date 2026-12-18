@@ -97,7 +97,7 @@ func TestPocketBaseResponseHeaderOwnership(t *testing.T) {
 						}
 					}
 					setFixtureHostHeaders(re.Response.Header())
-					return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
+					return site.ServePage(re, pbssr.FetchOptions{})
 				},
 			})
 
@@ -129,7 +129,7 @@ func TestPocketBaseResponseHeaderOwnership(t *testing.T) {
 							if res.StatusCode != tc.status || w.Body.String() != tc.body || h.Get("Content-Length") != tc.length {
 								t.Fatalf("status=%d body=%q length=%q", res.StatusCode, w.Body.String(), h.Get("Content-Length"))
 							}
-							if h.Get("Content-Security-Policy") != "default-src 'self'" || h.Get("Cache-Control") != "private, no-store" ||
+							if h.Get("Content-Security-Policy") != "default-src 'self'" || h.Get("Cache-Control") != "no-store" ||
 								h.Get("Connection") != "X-Host-Hop" || h.Get("X-Host-Hop") != "host" {
 								t.Errorf("host headers changed: %v", h)
 							}

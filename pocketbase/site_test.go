@@ -70,9 +70,9 @@ func TestSiteOwnsRoutingTemplateCacheAndInvalidation(t *testing.T) {
 		Fetch: fetch.Config{
 			AllowFetch: allowFixtureRoutes("GET /api/collections/posts/records", "GET /loop"),
 		},
-	}, Cache: &pbssr.CacheConfig{}, InvalidateCollections: []string{"posts"}, Handler: pbadapter.HandlerOptions{
+	}, Cache: &pbssr.CacheConfig{Allow: func(*http.Request) bool { return true }}, InvalidateCollections: []string{"posts"}, Handler: pbadapter.HandlerOptions{
 		Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
+			return pbssr.FetchOptions{}, nil
 		},
 	}})
 	mux := buildTestMux(t, app)
@@ -161,7 +161,7 @@ func TestSiteShutdownDelegatesAndIsConcurrentRepeated(t *testing.T) {
 	var site *pbadapter.Site
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
-			"index.html":              {Data: []byte("<html>SHELL</html>")},
+			"index.html":                  {Data: []byte("<html>SHELL</html>")},
 			"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__ = { fetch() { return new Response("<html>ok</html>", { headers: { "Content-Type": "text/html" } }); } };`)},
 		},
 		OnReady: func(current *pbadapter.Site) { site = current },
@@ -332,9 +332,9 @@ func TestSiteCanEmbedAnEntireFrontendBuild(t *testing.T) {
 	}
 	defer app.Cleanup()
 	files := fstest.MapFS{
-		"index.html":            {Data: []byte("<main>embedded frontend</main>")},
-		"assets/app.js":         {Data: []byte("console.log('embedded')")},
-		"compiled/app.cjs":      {Data: []byte(`globalThis.Embedded=(req,ctx)=>new Response(ctx.template,{headers:{'content-type':'text/html'}});`)},
+		"index.html":          {Data: []byte("<main>embedded frontend</main>")},
+		"assets/app.js":       {Data: []byte("console.log('embedded')")},
+		"compiled/app.cjs":    {Data: []byte(`globalThis.Embedded=(req,ctx)=>new Response(ctx.template,{headers:{'content-type':'text/html'}});`)},
 		pbssr.SSRManifestPath: {Data: []byte(`{"version":2,"kind":"ssr","entry":"compiled/app.cjs","template":"index.html","global":"Embedded","base":"/"}`)},
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files})
@@ -358,8 +358,8 @@ func TestSiteServesFrontendBuiltFallbackSeparatelyFromTemplate(t *testing.T) {
 	}
 	defer app.Cleanup()
 	files := fstest.MapFS{
-		"index.html":                 {Data: []byte(`<html><head><title>Frontend fallback</title></head><body><div id="root"></div></body></html>`)},
-		"server/template.html":       {Data: []byte(`<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>`)},
+		"index.html":                     {Data: []byte(`<html><head><title>Frontend fallback</title></head><body><div id="root"></div></body></html>`)},
+		"server/template.html":           {Data: []byte(`<html><head><!--pbssr-head--></head><body><div id="root"></div></body></html>`)},
 		"server/ssr/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
 	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{PublicFS: files, Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
@@ -448,9 +448,7 @@ globalThis.__PB_SSR__ = {
 		FallbackToShell: true,
 		Handler:         pbadapter.HandlerOptions{FallbackOn5xx: true},
 		Renderer: pbssr.Config{
-			Runtime: runtime.Config{
-				PoolSize: 1,
-			},
+			Runtime: runtime.Config{}, Execution: pbssr.Auto(),
 		},
 		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 			siteRef = site
@@ -468,10 +466,10 @@ globalThis.__PB_SSR__ = {
 			case "/preserve-headers":
 				re.Response.Header().Set("Cache-Control", "no-store")
 				re.Response.Header().Add("Vary", "Cookie")
-				return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
+				return site.ServePage(re, pbssr.FetchOptions{})
 			case "/embed-authed":
 				re.Auth = authRecord
-				return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
+				return site.ServeCachedPage(re, pbssr.FetchOptions{})
 			default:
 				return site.ServePage(re, pbssr.FetchOptions{})
 			}
@@ -509,8 +507,8 @@ globalThis.__PB_SSR__ = {
 		if w.Code != 200 || w.Body.String() != "<html><body>shell</body></html>" {
 			t.Fatalf("fallback %s: %d %s", p, w.Code, w.Body.String())
 		}
-		if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
-			t.Fatalf("fallback %s Cache-Control = %q, want private, no-store", p, cc)
+		if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("fallback %s Cache-Control = %q, want no-store", p, cc)
 		}
 	}
 	wJSON := httptest.NewRecorder()
@@ -525,19 +523,19 @@ globalThis.__PB_SSR__ = {
 	if w.Code != 200 {
 		t.Fatalf("/preserve-headers: %d", w.Code)
 	}
-	if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
-		t.Fatalf("Cache-Control clobbered: %q, want private, no-store", cc)
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control clobbered: %q, want no-store", cc)
 	}
 	if vary := strings.Join(w.Header().Values("Vary"), ", "); !strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Accept-Encoding") {
 		t.Fatalf("Vary = %q, want Cookie and Accept-Encoding", vary)
 	}
 
-	// 6. PocketBase auth overrides the host's requested public pooling and caching.
+	// 6. PocketBase auth selects the private Auto branch and bypasses caching.
 	before := siteRef.Renderer().Stats().TotalRenders
 	for i := 0; i < 2; i++ {
 		w = httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", "/embed-authed", nil))
-		if w.Code != 200 || !strings.HasSuffix(w.Body.String(), "|vm=1") || w.Header().Get("Cache-Control") != "private, no-store" {
+		if w.Code != 200 || !strings.HasSuffix(w.Body.String(), "|vm=1") || w.Header().Get("Cache-Control") != "public, max-age=60" {
 			t.Fatalf("/embed-authed #%d: %d %s %v", i, w.Code, w.Body.String(), w.Header())
 		}
 	}
@@ -569,10 +567,10 @@ globalThis.__PB_SSR__ = {
 
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: files,
-		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
+		Cache:    &pbssr.CacheConfig{Allow: func(*http.Request) bool { return true }, TTL: time.Minute},
 		Page: func(re *core.RequestEvent, site *pbadapter.Site) error {
 			siteRef = site
-			return site.ServePage(re, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
+			return site.ServePage(re, pbssr.FetchOptions{})
 		},
 	})
 
@@ -812,11 +810,11 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 	defer app.Cleanup()
 
 	files := fstest.MapFS{
-		"client/index.html":       {Data: []byte("<html><body>SPLIT_SHELL<!--ssr--></body></html>")},
-		"client/assets/app.js":    {Data: []byte("console.log('split-pb')")},
-		"server/secret.txt":       {Data: []byte("secret")},
+		"client/index.html":           {Data: []byte("<html><body>SPLIT_SHELL<!--ssr--></body></html>")},
+		"client/assets/app.js":        {Data: []byte("console.log('split-pb')")},
+		"server/secret.txt":           {Data: []byte("secret")},
 		"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__SPLIT_PB__={fetch(req,ctx){return new Response(ctx.template.replace('<!--ssr-->','SSR:'+new URL(req.url).pathname),{headers:{'content-type':'text/html'}})}};`)},
-		pbssr.SSRManifestPath:   {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
+		pbssr.SSRManifestPath:         {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__SPLIT_PB__","template":"client/index.html","clientDir":"client"}`)},
 	}
 
 	var readySite *pbadapter.Site
@@ -825,10 +823,9 @@ func TestSiteSplitClientDirWarmupAndOnReady(t *testing.T) {
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: files,
 		Cache:    &pbssr.CacheConfig{TTL: time.Minute},
-		Warmup:   2,
 		Renderer: pbssr.Config{
 			Runtime: runtime.Config{
-				PoolSize: 2,
+				Execution: runtime.PoolConfig{MaxIdle: 2, Warmup: 2},
 			},
 		},
 		OnReady: func(s *pbadapter.Site) {
@@ -901,7 +898,7 @@ func TestSiteCatchAllConflictLogsWarning(t *testing.T) {
 	var readyCalled atomic.Bool
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicFS: fstest.MapFS{
-			"index.html":              {Data: []byte("<html>shell</html>")},
+			"index.html":                  {Data: []byte("<html>shell</html>")},
 			"server/ssr/entry-server.cjs": {Data: []byte(`globalThis.__PB_SSR__={fetch(){return new Response('ssr')}};`)},
 		},
 		OnReady: func(*pbadapter.Site) {

@@ -76,7 +76,7 @@ func TestPocketBaseTrustedProxyPreservesRouteAuth(t *testing.T) {
 			t.Cleanup(func() { _ = site.Close() })
 			routes.GET("/selected", site.Handle(func(re *core.RequestEvent, render pbadapter.RenderPage) error {
 				return render(pbssr.FetchOptions{
-					Policy: pbssr.RenderPolicy{Visibility: pbssr.Public},
+
 					SubrequestHeaders: http.Header{
 						"Authorization": {re.Request.Header.Get("Authorization")},
 					},

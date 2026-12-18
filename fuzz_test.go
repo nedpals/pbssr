@@ -88,14 +88,14 @@ func FuzzCacheKeyAndPartition(f *testing.F) {
 		}
 
 		opts := FetchOptions{
-			Policy:         RenderPolicy{Visibility: Public},
+
 			Origin:         origin,
 			CachePartition: partition,
 		}
 		// Bit flags toggle privacy/bypass invariants that must force ok == false.
 		mustReject := method != http.MethodGet && method != http.MethodHead
 		if flags&2 != 0 {
-			opts.Policy.Visibility = Private
+			req.Header.Set("Cookie2", "session")
 			mustReject = true
 		}
 		if flags&4 != 0 {
@@ -107,17 +107,17 @@ func FuzzCacheKeyAndPartition(f *testing.F) {
 			mustReject = true
 		}
 		if flags&16 != 0 {
-			opts.Policy.Isolation = IsolationFresh
-			opts.Policy.Cache = CachePolicyBypass
+
+			req.Header.Set("Pragma", "no-cache")
 			mustReject = true
 		}
 		if flags&32 != 0 {
-			opts.Policy.Cache = CachePolicyBypass
+			req.Header.Set("Pragma", "no-cache")
 			mustReject = true
 		}
 		if flags&64 != 0 {
 			opts.Context = map[string]any{"user": "alice"}
-			opts.ContextIsPublic = false
+			opts.CachePartition = ""
 			mustReject = true
 		}
 		if flags&128 != 0 {

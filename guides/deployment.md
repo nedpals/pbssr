@@ -264,7 +264,7 @@ Repeat per target (`ssr`, `email`, `library`) once no running process or browser
 
 - Set `Origin` explicitly, or configure `TrustedProxy` with exact peer IPs and approved origins.
 - Configure `http.Server` read, write, header, and idle timeouts, and size `MaxConcurrent`, `AcquireTimeout`, HTTP/Fetch limits, and container memory together (byte limits are not a hard Go heap quota).
-- Keep private routes on `Auto` or `Private`; opt into `Visibility: Public` (with `CachePartition` for public context variants) and `IsolationAllowPooled` only after auditing the route and bundle.
+- Keep sensitive routes on fresh VMs and outside `Cache.Allow`. Test authenticated requests, public `CachePartition` variants and downstream `Cache-Control` headers before deployment.
 - Run `pbssr-check` on built output in CI, run `go test -race ./...` against built bundles, and verify hydration in a real browser.
 - Keep `dist/server/`, `/__emails` preview routes, and `Dev: true` out of production, and use synthetic data in dev logs and previews.
 - Preserve old hashed `client/assets/*` across rolling deploys and prune stale generations only after grace windows expire.

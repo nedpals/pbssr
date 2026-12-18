@@ -114,7 +114,7 @@ func TestItems1000RenderVariants(t *testing.T) {
 				t.Fatalf("warmup %s: %v", variant.name, err)
 			}
 
-			res, err := r.Fetch(items1000VariantRequest(variant), pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
+			res, err := r.Fetch(items1000VariantRequest(variant), pbssr.FetchOptions{})
 			if err != nil {
 				t.Fatalf("fetch %s: %v", variant.name, err)
 			}
@@ -156,7 +156,7 @@ func newItems1000StreamRenderer(payloadRaw []byte) *pbssr.Renderer {
 func serveItems1000Stream(tb testing.TB, r *pbssr.Renderer, capture bool) *items1000TTFBWriter {
 	tb.Helper()
 	w := newItems1000TTFBWriter(capture)
-	if err := r.ServeFetch(w, items1000VariantRequest(items1000RenderVariant{}), pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}); err != nil {
+	if err := r.ServeFetch(w, items1000VariantRequest(items1000RenderVariant{}), pbssr.FetchOptions{}); err != nil {
 		tb.Fatalf("ServeFetch stream: %v", err)
 	}
 	if w.status != http.StatusOK || w.bytes == 0 {
@@ -209,7 +209,7 @@ func runItems1000StreamVariant(b *testing.B, r *pbssr.Renderer) (int64, int, int
 	var lastWrites, lastFlushes int
 	for i := 0; i < b.N; i++ {
 		w := newItems1000TTFBWriter(false)
-		if err := r.ServeFetch(w, items1000VariantRequest(items1000RenderVariant{}), pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}); err != nil {
+		if err := r.ServeFetch(w, items1000VariantRequest(items1000RenderVariant{}), pbssr.FetchOptions{}); err != nil {
 			b.Fatalf("stream ServeFetch: %v", err)
 		}
 		if w.status != http.StatusOK || w.bytes == 0 || w.firstWrite.IsZero() {
@@ -237,7 +237,7 @@ func BenchmarkItems1000RenderVariants(b *testing.B) {
 			b.ResetTimer()
 			var bodyLen int
 			for i := 0; i < b.N; i++ {
-				res, err := r.Fetch(items1000VariantRequest(variant), pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
+				res, err := r.Fetch(items1000VariantRequest(variant), pbssr.FetchOptions{})
 				if err != nil {
 					b.Fatalf("fetch %s: %v", variant.name, err)
 				}
@@ -296,7 +296,7 @@ func TestProfileItems1000RenderVariants(t *testing.T) {
 			t.Fatalf("warmup %s: %v", variant.name, err)
 		}
 		cancel()
-		opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}}
+		opts := pbssr.FetchOptions{}
 		phases := make(map[string][]float64)
 		wallSamples := make([]float64, 0, iterations)
 		var bodyLen int

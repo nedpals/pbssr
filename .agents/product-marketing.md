@@ -1,7 +1,7 @@
 # Product Marketing Context
 
-**Document version:** v2
-**Last updated:** 2026-12-16
+**Document version:** v3
+**Last updated:** 2026-12-18
 
 ## Product Overview
 
@@ -42,7 +42,7 @@ SSR is the lead product identity and primary reader path. Email rendering (`pbss
 - In-process `fetch('/api/...')` dispatches to a Go `http.Handler` on concurrent goroutines when the host grants the route and supplies a handler. Outbound `fetch()` is denied by default; when granted, the built-in Go `http.RoundTripper` checks resolved addresses at dial time, and custom transports own their own connection checks.
 - Split Vite output (`dist/client/` public, `dist/server/` private with atomic generation manifests) plus `pbssr.NewSite` and `pocketbase.RegisterSite` for static hosting, shell fallback, in-memory `ResponseCache`, and `embed.FS` single-binary packaging.
 - Server-side Web Platform runtime: Web Streams (`ReadableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), React 19 `renderToReadableStream` streaming into Vite `index.html`, execution-scoped timers, Go-backed `Intl` with IANA timezones, and `crypto.subtle`.
-- Fresh single-use VMs and deny-by-default Fetch capabilities out of the box, with separate opt-ins for public caching and audited VM pooling.
+- SSR uses fresh VMs by default and requires explicit Fetch grants. `Execution` controls VM reuse. Explicit pooling includes authenticated renders, which always bypass `ResponseCache`.
 - One small npm package (`pbssr`) with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) and `pbssr-check` to test built bundles in real Goja.
 
 **Boundaries:** Goja is an embedded ECMAScript interpreter, not Node.js. Do not imply support for arbitrary Node APIs, native addons, React Server Components, untrusted JavaScript, or full metaframework server adapters. Optional `AsyncLocalStorage` propagation is available via `pbssr/asynccontext` and `pbssr/nodejs`; it implements `run`/`getStore` only and is not a security isolation boundary.
@@ -63,7 +63,7 @@ State plainly what pbssr runs, where it runs, and what the Go host must configur
 
 ## Vocabulary & Language
 
-**Words to use:** single binary, Goja, in-process `fetch`, PocketBase, Vite, zero Node process at runtime, Fetch handler, explicit Fetch grants, fresh VMs by default, optional pooling for audited public workloads.
+**Words to use:** single binary, Goja, in-process `fetch`, PocketBase, Vite, zero Node process at runtime, Fetch handler, explicit Fetch grants, fresh VMs by default, pooling for audited bundles, opt-in response caching for public pages.
 **Words to avoid:** next-gen, seamless, robust, revolutionary, magic, drop-in replacement for every framework, SSRF-safe (describe dial-time address filtering instead), strict sandbox (Goja is for trusted bundles).
 
 ## Brand Voice
@@ -97,10 +97,12 @@ No customer quotes or third-party outcomes are approved for public copy. When pe
 
 | Date | Learning | Evidence | Applies to | Status |
 |------|----------|----------|------------|--------|
+| 2026-12-18 | Keep public positioning SSR-first. Library-first composability constrains module seams and resource ownership. A standalone cache borrows its renderer. A Site owns its renderer and cache. | #263 to #265, `NewResponseCache` and `NewSite` | Architecture, README, guides, marketing copy | active |
 | 2026-12-16 | Lead public positioning with SSR; place direct runtime use and email rendering as supported advanced uses. Keep first-party project use distinct from customer endorsement. | Founder decisions, 2026-12-16. | README, guides, marketing copy | active |
 | 2026-12-06 | Keep the playful full name ("Peanut Butter Sandwich Spread Renderer aka PocketBase SSR") front and center in the README hero, then keep technical prose grounded and plain. | Founder naming direction. | README, docs | active |
 
 ## Changelog
 
+- v3 (2026-12-18) Clarified VM reuse, cache ownership and SSR positioning.
 - v2 (2026-12-16) — Repositioned SSR as the lead use, clarified advanced runtime and email use, corrected AsyncLocalStorage scope, removed unsupported customer quotes and competitor claims, and reconciled v1 positioning depth (core problem, differentiators, objections, brand voice table) based on founder decisions.
 - v1 (2026-12-06) — Initial product marketing context auto-drafted from codebase and founder naming direction.

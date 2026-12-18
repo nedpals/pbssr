@@ -155,6 +155,7 @@ func TestAsyncLateCompletion(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				files := fstest.MapFS{"bundle": {Data: []byte(lifecycleBundle)}}
 				r := newTestRuntime(t, lifecycleBundle, func(c *runtime.Config) {
+					c.Execution = runtime.Pooled()
 					c.Bundle = runtime.BundleFS(files, "bundle").WithDevReload()
 					c.MaxAsyncWorkers, c.MaxPendingAsync = 1, 1
 				})
@@ -162,7 +163,7 @@ func TestAsyncLateCompletion(t *testing.T) {
 				var staleCancel func()
 				started, release := make(chan struct{}), make(chan struct{})
 				var stale atomic.Bool
-				err := r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true, Timeout: time.Second}, func(ctx context.Context, v *runtime.VM) error {
+				err := r.Run(t.Context(), runtime.RunOptions{Timeout: time.Second}, func(ctx context.Context, v *runtime.VM) error {
 					first = v
 					var err error
 					staleCancel, err = v.DispatchAsync(func(ctx context.Context) func() {
@@ -193,7 +194,7 @@ func TestAsyncLateCompletion(t *testing.T) {
 				if name == "reload" {
 					files["bundle"].Data = []byte(lifecycleBundle + "// changed")
 				}
-				err = r.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true}, func(_ context.Context, v *runtime.VM) error {
+				err = r.Run(t.Context(), runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 					wantReuse := name != "timeout" && name != "reload"
 					if (first == v) != wantReuse {
 						t.Error("unexpected VM reuse")

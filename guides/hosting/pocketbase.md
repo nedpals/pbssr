@@ -17,7 +17,6 @@ import (
 	"github.com/nedpals/pbssr/fetch"
 	pbadapter "github.com/nedpals/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase"
-	"github.com/pocketbase/pocketbase/core"
 )
 
 func main() {
@@ -27,16 +26,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	cachePages, err := pbssr.AllowCacheRoutes("/posts")
+	if err != nil {
+		log.Fatal(err)
+	}
 	pbadapter.RegisterSite(app, pbadapter.SiteConfig{
 		PublicDir:             "./web/dist", // or PublicFS: embeddedDist
-		Cache:                 &pbssr.CacheConfig{TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
+		Cache:                 &pbssr.CacheConfig{Allow: cachePages, TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
 		InvalidateCollections: []string{"posts"},
-		Handler: pbadapter.HandlerOptions{
-			Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
-				// Opt public pages into caching; authenticated PocketBase requests (re.Auth != nil) stay private automatically.
-				return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
-			},
-		},
 		Renderer: pbssr.Config{
 			Fetch: fetch.Config{AllowFetch: allow},
 		},
@@ -56,7 +53,7 @@ How `RegisterSite` integrates with PocketBase:
 - **Dev and production behavior:** When `Dev` is derived from `app.IsDev()`, disk builds reload per request and caching is disabled. In production (or with `PublicFS`), the bundle is fixed at startup.
 - **Canonical origin:** When no origin is configured, the site uses the scheme and authority of PocketBase's Application URL (before falling back to `TrustedProxy` or `http://127.0.0.1`).
 - **In-process API access:** Subrequests route through PocketBase's full router via `NewRouterHandler`, so collection rules and auth middleware still run. You must still grant allowed routes in `Renderer.Fetch.AllowFetch`.
-- **Auth privacy and fresh VMs:** Page renders use fresh VMs by default (set `Warmup` only when opting audited public routes into `IsolationAllowPooled`). Authenticated PocketBase requests (`re.Auth != nil`) always render in a fresh VM and bypass the shared cache, even if `Options` sets `Policy.Visibility: pbssr.Public`.
+- **Authentication.** `re.Auth != nil` always bypasses shared caching. It selects the fresh `Private` branch under `pbssr.Auto()`. Explicit `pbssr.Pooled()` reuses VMs even for authenticated requests. Configure startup warmup on `pbssr.PoolConfig`.
 - **Cache invalidation:** `InvalidateCollections` purges the site's `ResponseCache` after successful record creates, updates, or deletes on the named collections.
 - **Burst queuing and logging:** Like `pbssr.NewSite`, `RegisterSite` defaults zero `AcquireTimeout` to `2s` (use `runtime.FailFast` for immediate `503` with `Retry-After: 1`). JavaScript console warnings and errors go to `app.Logger()`.
 - **Route registration order:** Register custom PocketBase API routes before calling `RegisterSite`. If an existing route already owns the root `GET` or methodless catch-all, PBSSR logs a warning and skips registering the root site. A conflicting catch-all at a configured `MountPath` returns a startup error.
@@ -78,16 +75,15 @@ import (
 
 func registerLogin(routes *router.RouterGroup[*core.RequestEvent], site *pbadapter.Site) {
 	routes.GET("/login", site.Handle(func(re *core.RequestEvent, render pbadapter.RenderPage) error {
-		return render(pbssr.FetchOptions{
-			Policy: pbssr.RenderPolicy{Visibility: pbssr.Private},
-		})
+		return render(pbssr.FetchOptions{})
 	}))
 }
 ```
 
 `site.Handle` rejects private artifact paths and recursive SSR subrequests before calling your handler. `render(opts)` uses the same `ServePage` pipeline as the catch-all, supplying `context.template` and forwarding `Content-Type` on body-bearing methods.
 
-- Use `SiteConfig.Page` for policy shared by catch-all pages, and `Handler.Options` to set `Policy.Visibility: pbssr.Public` on public catch-all routes.
+- Use `SiteConfig.Page` for catch-all page checks. Without `Cache.Allow`, catch-all routes bypass the cache.
+- For a route outside `Allow`, check access and publication status in the database first. Call `site.ServeCachedPage(re, opts)` for public records or `site.ServePage(re, opts)` for private records the caller may read.
 - To run policy across both explicit routes and the catch-all, attach PocketBase middleware to the site group inside `Routes`.
 - PocketBase preserves the HTTP status of any `router.ApiError` returned by an `Options` callback or middleware.
 - Page fallback (`Fallback`, `FallbackToShell`, `FallbackOn5xx`, `Stream`) and response header merge rules match [`net/http` hosting](net-http.md#page-fallback).
@@ -130,5 +126,5 @@ PocketBase reserves `/api` and `/_` (and PBSSR reserves `.vite` and `server`). W
 ## Next steps
 
 - [Configure `fetch()` and canonical origins](fetch-and-origins.md) for route grants and `TrustedProxy`.
-- [Caching, privacy, and VM isolation](caching-and-isolation.md) for `RenderPolicy` and `ResponseCache`.
+- [Caching, privacy, and VM isolation](caching-and-isolation.md) for `Execution` and `ResponseCache`.
 - [Deploy a PBSSR application](../deployment.md) for embedding `dist/` and building static binaries.

@@ -230,7 +230,7 @@ func TestAllowFetchAndCredentialsAndLimits(t *testing.T) {
 			Handler: handler, AllowFetch: allowFixtureRoutes("GET /ok"),
 			MaxFetchCount: 2,
 		}, runtime.Config{
-			PoolSize:      1,
+			Execution:     runtime.PoolConfig{MaxIdle: 1},
 			MaxConcurrent: 1,
 		})
 		// First run: 2 fetches succeed.
@@ -554,20 +554,20 @@ func TestAbortSignalTimeoutNormalCompletionClearsTimer(t *testing.T) {
 			}
 		};
 	`, fetch.Config{AllowFetch: allowFixtureRoutes("GET /fast"), Handler: handler}, runtime.Config{
-		PoolSize:      1,
+		Execution:     runtime.PoolConfig{MaxIdle: 1},
 		MaxConcurrent: 1,
 	})
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	out, err := runtime.CallWithOptions[string](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, "normal")
+	out, err := runtime.CallWithOptions[string](rt, ctx, runtime.CallOptions{}, "normal")
 	if err != nil {
 		t.Fatalf("normal fetch failed: %v", err)
 	}
 	if out != "fast:false" {
 		t.Fatalf("normal fetch = %q, want fast:false", out)
 	}
-	state, err := runtime.CallWithOptions[string](rt, ctx, runtime.CallOptions{AllowPooledVM: true}, "state")
+	state, err := runtime.CallWithOptions[string](rt, ctx, runtime.CallOptions{}, "state")
 	if err != nil || state != "false" {
 		t.Fatalf("state = %q, %v, want false", state, err)
 	}

@@ -45,7 +45,7 @@ func TestExtensionsWithRuntimeTest(t *testing.T) {
 		})
 
 		cfg, obs := runtimetest.WithObserver(runtime.Config{
-			PoolSize: 1,
+			Execution: runtime.PoolConfig{MaxIdle: 1},
 			Bundle: runtimetest.BundleSource("ext-harness.cjs", `
 				const nativeKV = globalThis.require("app:kv");
 				globalThis.__PB_SSR__ = {
@@ -95,7 +95,7 @@ func TestExtensionsWithRuntimeTest(t *testing.T) {
 			NativeHas bool    `json:"nativeHas"`
 		}
 		reqCtx := syncmod.WithRunTag(ctx, "req-42")
-		got, err := runtimetest.CallPooled[combinedResult](rt, reqCtx, "combined", "greeting")
+		got, err := runtime.Call[combinedResult](rt, reqCtx, "combined", "greeting")
 		if err != nil {
 			t.Fatalf("combined failed: %v", err)
 		}
@@ -105,7 +105,7 @@ func TestExtensionsWithRuntimeTest(t *testing.T) {
 		}
 
 		// Binary result via CallBytes (Uint8Array copied to Go-owned []byte).
-		raw, err := runtimetest.CallBytesPooled(rt, ctx, "readBytes", "greeting")
+		raw, err := rt.CallBytes(ctx, "readBytes", "greeting")
 		if err != nil {
 			t.Fatalf("readBytes failed: %v", err)
 		}
@@ -114,7 +114,7 @@ func TestExtensionsWithRuntimeTest(t *testing.T) {
 		}
 
 		// Structured *runtime.JSError on rejected Promise from async Go store.
-		_, err = runtimetest.CallPooled[string](rt, ctx, "readMissing", "absent")
+		_, err = runtime.Call[string](rt, ctx, "readMissing", "absent")
 		if err == nil {
 			t.Fatal("expected missing key error")
 		}

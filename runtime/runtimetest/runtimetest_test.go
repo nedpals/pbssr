@@ -94,8 +94,8 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 		fake := newFakeTB(t)
 
 		cfg, obs := runtimetest.WithObserver(runtime.Config{
-			PoolSize: 2,
-			Bundle:   runtimetest.BundleSource("cleanup.cjs", `globalThis.__PB_SSR__ = { ping() { return "pong"; } };`),
+			Execution: runtime.PoolConfig{MaxIdle: 2},
+			Bundle:    runtimetest.BundleSource("cleanup.cjs", `globalThis.__PB_SSR__ = { ping() { return "pong"; } };`),
 			Modules: []runtime.Module{
 				runtime.ModuleFunc(func(v *runtime.VM) error {
 					v.OnDispose(func() {
@@ -155,8 +155,8 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 		t.Run("inner", func(t *testing.T) {
 			var cfg runtime.Config
 			cfg, obs = runtimetest.WithObserver(runtime.Config{
-				PoolSize: 1,
-				Bundle:   runtimetest.BundleSource("sub.cjs", `globalThis.__PB_SSR__ = { ok() { return true; } };`),
+				Execution: runtime.PoolConfig{MaxIdle: 1},
+				Bundle:    runtimetest.BundleSource("sub.cjs", `globalThis.__PB_SSR__ = { ok() { return true; } };`),
 				Modules: []runtime.Module{
 					runtime.ModuleFunc(func(v *runtime.VM) error {
 						v.OnDispose(func() { disposed.Add(1) })
@@ -165,7 +165,7 @@ func TestCleanupRunsDeterministicallyOnFailureAndSubtestCompletion(t *testing.T)
 				},
 			})
 			rt = runtimetest.New(t, cfg)
-			got, err := runtimetest.CallPooled[bool](rt, runtimetest.Context(t), "ok")
+			got, err := runtime.Call[bool](rt, runtimetest.Context(t), "ok")
 			if err != nil || !got {
 				t.Fatalf("ok() = %v, %v", got, err)
 			}
@@ -192,7 +192,7 @@ func TestNoEscapedGojaValuesAfterVMDisposal(t *testing.T) {
 
 	var disposed atomic.Int32
 	cfg := runtime.Config{
-		PoolSize: 1,
+		Execution: runtime.Fresh(),
 		Bundle: runtimetest.BundleSource("detached.cjs", `
 			const buf = new Uint8Array([10, 20, 30, 40, 50]);
 			globalThis.__PB_SSR__ = {
@@ -220,15 +220,15 @@ func TestNoEscapedGojaValuesAfterVMDisposal(t *testing.T) {
 	rt := runtimetest.New(t, cfg)
 	ctx := runtimetest.Context(t)
 
-	gotPayload, err := runtimetest.CallFresh[payload](rt, ctx, "data")
+	gotPayload, err := runtime.Call[payload](rt, ctx, "data")
 	if err != nil {
-		t.Fatalf("CallFresh(data): %v", err)
+		t.Fatalf("Call(data): %v", err)
 	}
-	gotBytes, err := runtimetest.CallBytesFresh(rt, ctx, "bytes")
+	gotBytes, err := rt.CallBytes(ctx, "bytes")
 	if err != nil {
-		t.Fatalf("CallBytesFresh(bytes): %v", err)
+		t.Fatalf("CallBytes(bytes): %v", err)
 	}
-	_, failErr := runtimetest.CallFresh[string](rt, ctx, "fail")
+	_, failErr := runtime.Call[string](rt, ctx, "fail")
 	if failErr == nil {
 		t.Fatal("expected error from fail()")
 	}
@@ -367,7 +367,7 @@ func TestEvalSnippetsAsyncPromisesErrorsAndBytes(t *testing.T) {
 		rt := runtimetest.New(t, runtime.Config{
 			Bundle: runtimetest.SnippetBundle("math.cjs", `return await Promise.resolve(arguments[0] * 3);`),
 		})
-		res, err := runtimetest.CallPooled[int](rt, runtimetest.Context(t), runtimetest.SnippetEntry, 7)
+		res, err := runtime.Call[int](rt, runtimetest.Context(t), runtimetest.SnippetEntry, 7)
 		if err != nil || res != 21 {
 			t.Fatalf("SnippetBundle call = %d, %v", res, err)
 		}
@@ -402,7 +402,7 @@ func TestEvalSnippetsAsyncPromisesErrorsAndBytes(t *testing.T) {
 
 		// Verify stray globals are cleaned between pooled runs (DisableGlobalCleanup=false by default).
 		rt := runtimetest.New(t, runtime.Config{
-			PoolSize: 1,
+			Execution: runtime.PoolConfig{MaxIdle: 1},
 			Bundle: runtimetest.BundleSource("globals.cjs", `
 				globalThis.__PB_SSR__ = {
 					check() {
@@ -414,11 +414,11 @@ func TestEvalSnippetsAsyncPromisesErrorsAndBytes(t *testing.T) {
 			`),
 		})
 		ctx := runtimetest.Context(t)
-		first, err := runtimetest.CallPooled[bool](rt, ctx, "check")
+		first, err := runtime.Call[bool](rt, ctx, "check")
 		if err != nil || first {
 			t.Fatalf("first check = %v, %v", first, err)
 		}
-		second, err := runtimetest.CallPooled[bool](rt, ctx, "check")
+		second, err := runtime.Call[bool](rt, ctx, "check")
 		if err != nil || second {
 			t.Fatalf("second check = %v, %v (stray global leaked)", second, err)
 		}
@@ -438,7 +438,7 @@ func TestBundleMapFSWithSourceMap(t *testing.T) {
 	rt := runtimetest.New(t, runtime.Config{Bundle: bundle})
 	runtimetest.Validate(t, rt)
 
-	_, err := runtimetest.CallFresh[string](rt, runtimetest.Context(t), "boom")
+	_, err := runtime.Call[string](rt, runtimetest.Context(t), "boom")
 	if err == nil {
 		t.Fatal("expected error from boom()")
 	}
@@ -522,7 +522,7 @@ func TestParallelSafetyNoSharedGlobalState(t *testing.T) {
 			expected := fmt.Sprintf("tenant-%d", i)
 
 			cfg, obs := runtimetest.WithObserver(runtime.Config{
-				PoolSize: 2,
+				Execution: runtime.Fresh(),
 				Bundle: runtimetest.BundleSource(fmt.Sprintf("worker-%d.cjs", i), `
 					globalThis.__PB_SSR__ = {
 						async echo(v) { return await Promise.resolve(v); },
@@ -532,13 +532,13 @@ func TestParallelSafetyNoSharedGlobalState(t *testing.T) {
 			rt := runtimetest.New(t, cfg)
 			ctx := runtimetest.Context(t)
 
-			gotPooled, err := runtimetest.CallPooled[string](rt, ctx, "echo", expected)
+			gotPooled, err := runtime.Call[string](rt, ctx, "echo", expected)
 			if err != nil || gotPooled != expected {
-				t.Fatalf("CallPooled = %q, %v (want %q)", gotPooled, err, expected)
+				t.Fatalf("Call = %q, %v (want %q)", gotPooled, err, expected)
 			}
-			gotFresh, err := runtimetest.CallFresh[string](rt, ctx, "echo", expected)
+			gotFresh, err := runtime.Call[string](rt, ctx, "echo", expected)
 			if err != nil || gotFresh != expected {
-				t.Fatalf("CallFresh = %q, %v (want %q)", gotFresh, err, expected)
+				t.Fatalf("Call = %q, %v (want %q)", gotFresh, err, expected)
 			}
 			gotEval, err := runtimetest.Eval[string](t, ctx, runtime.Config{}, `return await Promise.resolve(arguments[0]);`, expected)
 			if err != nil || gotEval != expected {
@@ -596,8 +596,8 @@ func TestGateRunConcurrentObserverAndStatsDelta(t *testing.T) {
 		t.Parallel()
 		var existingCount atomic.Int32
 		base := runtime.Config{
-			PoolSize: 1,
-			Bundle:   runtimetest.BundleSource("obs.cjs", `globalThis.__PB_SSR__ = { ping() { return 1; } };`),
+			Execution: runtime.PoolConfig{MaxIdle: 1},
+			Bundle:    runtimetest.BundleSource("obs.cjs", `globalThis.__PB_SSR__ = { ping() { return 1; } };`),
 			Observer: func(context.Context, runtime.DecisionEvent) {
 				existingCount.Add(1)
 			},
@@ -609,16 +609,16 @@ func TestGateRunConcurrentObserverAndStatsDelta(t *testing.T) {
 		runtimetest.Warmup(t, rt, 1)
 		before := rt.Stats()
 
-		if err := runtimetest.InvokePooled(rt, ctx, "ping"); err != nil {
-			t.Fatalf("InvokePooled: %v", err)
+		if err := rt.Invoke(ctx, "ping"); err != nil {
+			t.Fatalf("Invoke: %v", err)
 		}
-		if err := runtimetest.InvokeFresh(rt, ctx, "ping"); err != nil {
-			t.Fatalf("InvokeFresh: %v", err)
+		if err := rt.Invoke(ctx, "ping"); err != nil {
+			t.Fatalf("Invoke: %v", err)
 		}
 
 		delta := runtimetest.StatsDelta(before, rt.Stats())
-		if delta.TotalRenders != 2 || delta.VMCreations != 1 || delta.IdleVMs != 1 {
-			t.Fatalf("StatsDelta = %+v, want TotalRenders=2 VMCreations=1 IdleVMs=1", delta)
+		if delta.TotalRenders != 2 || delta.VMCreations != 0 || delta.IdleVMs != 1 {
+			t.Fatalf("StatsDelta = %+v, want TotalRenders=2 VMCreations=0 IdleVMs=1", delta)
 		}
 		if existingCount.Load() == 0 || len(obs.Events()) == 0 {
 			t.Fatalf("observers not invoked: existing=%d obs=%d", existingCount.Load(), len(obs.Events()))
@@ -635,7 +635,7 @@ func TestInvokeAndCallBytesHelpers(t *testing.T) {
 
 	var logCalls atomic.Int32
 	rt := runtimetest.New(t, runtime.Config{
-		PoolSize: 1,
+		Execution: runtime.PoolConfig{MaxIdle: 1},
 		Bundle: runtimetest.BundleSource("helpers.cjs", `
 			globalThis.__PB_SSR__ = {
 				sideEffect(v) { record(v); },
@@ -653,35 +653,35 @@ func TestInvokeAndCallBytesHelpers(t *testing.T) {
 	})
 	ctx := runtimetest.Context(t)
 
-	if err := runtimetest.InvokePooled(rt, ctx, "sideEffect", "a"); err != nil {
-		t.Fatalf("InvokePooled: %v", err)
+	if err := rt.Invoke(ctx, "sideEffect", "a"); err != nil {
+		t.Fatalf("Invoke: %v", err)
 	}
-	if err := runtimetest.InvokeFresh(rt, ctx, "sideEffect", "b"); err != nil {
-		t.Fatalf("InvokeFresh: %v", err)
+	if err := rt.Invoke(ctx, "sideEffect", "b"); err != nil {
+		t.Fatalf("Invoke: %v", err)
 	}
-	if err := runtimetest.RunPooled(rt, ctx, func(_ context.Context, v *runtime.VM) error {
+	if err := rt.Run(ctx, runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 		_, err := v.CallEntry(v.Entry(), "sideEffect", v.Goja().ToValue("c"))
 		return err
 	}); err != nil {
-		t.Fatalf("RunPooled: %v", err)
+		t.Fatalf("Run: %v", err)
 	}
-	if err := runtimetest.RunFresh(rt, ctx, func(_ context.Context, v *runtime.VM) error {
+	if err := rt.Run(ctx, runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 		_, err := v.CallEntry(v.Entry(), "sideEffect", v.Goja().ToValue("d"))
 		return err
 	}); err != nil {
-		t.Fatalf("RunFresh: %v", err)
+		t.Fatalf("Run: %v", err)
 	}
 	if logCalls.Load() != 4 {
 		t.Fatalf("logCalls = %d, want 4", logCalls.Load())
 	}
 
-	b1, err := runtimetest.CallBytesPooled(rt, ctx, "rawBytes", "pooled")
+	b1, err := rt.CallBytes(ctx, "rawBytes", "pooled")
 	if err != nil || string(b1) != "pooled" {
-		t.Fatalf("CallBytesPooled = %q, %v", b1, err)
+		t.Fatalf("CallBytes = %q, %v", b1, err)
 	}
-	b2, err := runtimetest.CallBytesFresh(rt, ctx, "rawBytes", "fresh")
+	b2, err := rt.CallBytes(ctx, "rawBytes", "fresh")
 	if err != nil || string(b2) != "fresh" {
-		t.Fatalf("CallBytesFresh = %q, %v", b2, err)
+		t.Fatalf("CallBytes = %q, %v", b2, err)
 	}
 
 	// Ensure json.RawMessage returned by EvalRaw is standard JSON.

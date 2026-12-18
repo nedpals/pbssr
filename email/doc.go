@@ -7,14 +7,15 @@
 // A [Renderer] owns its underlying [runtime.Runtime] and must be closed with
 // Close or Shutdown when no longer needed. Renderer and [Template.Render] are
 // safe for concurrent use from multiple goroutines. [Renderer.Runtime] returns a
-// borrowed reference without transferring ownership. Every Render, Templates,
+// borrowed reference without transferring ownership. By default, every Render, Templates,
 // Validate, and ValidateTemplates call runs in a fresh single-use Goja VM
 // without Fetch bindings or Node runtime modules.
 //
 // # Zero-Value Behavior
 //
 // Zero-value [Config] selects email-tuned runtime defaults (GlobalName "__PB_EMAIL__",
-// MaxConcurrent=2, PoolSize=2, MaxIdleTime=1m, MaxRendersPerVM=200, RenderTimeout=3s).
+// MaxConcurrent=2, RenderTimeout=3s).
+// Set Runtime.Execution to runtime.Pooled() only for stateless templates.
 // [Config.Dir] and [Config.FS] discover server/email/pbssr-manifest.json (falling
 // back to server/email/entry-email.cjs); setting [Config.Runtime].Bundle overrides
 // Dir, FS, and Dev and uses its own bundle name, GlobalName, and reload policy.

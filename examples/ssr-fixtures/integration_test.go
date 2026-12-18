@@ -933,7 +933,7 @@ func TestReact19ResponseCacheSingleflight(t *testing.T) {
 			defer wg.Done()
 			<-start
 			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/?topic=singleflight", nil)
-			resp, err := cache.Fetch(req, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
+			resp, err := cache.Fetch(req, pbssr.FetchOptions{})
 			if err != nil {
 				errs <- fmt.Errorf("caller %d fetch: %w", id, err)
 				return
@@ -967,11 +967,10 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 	const poolSize = 4
 	r := pbssr.New(pbssr.Config{
 		Runtime: pbssrruntime.Config{
-			Bundle:          pbssrruntime.BundleFile("dist/react-string.cjs").WithDevReload(),
-			PoolSize:        poolSize,
-			MaxConcurrent:   poolSize,
-			AcquireTimeout:  5 * time.Second,
-			MaxRendersPerVM: 50,
+			Bundle:         pbssrruntime.BundleFile("dist/react-string.cjs").WithDevReload(),
+			Execution:      pbssrruntime.PoolConfig{MaxIdle: poolSize, MaxRunsPerVM: 50},
+			MaxConcurrent:  poolSize,
+			AcquireTimeout: 5 * time.Second,
 		},
 		Fetch: fetch.Config{
 			AllowFetch: allowFixtureRoutes("GET /api/articles"),
@@ -1001,7 +1000,7 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 		go func(id int) {
 			defer warmWg.Done()
 			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1/?topic=warm-%d", id), nil)
-			resp, err := r.Fetch(req, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}, Handler: warmHandler})
+			resp, err := r.Fetch(req, pbssr.FetchOptions{Handler: warmHandler})
 			if err != nil {
 				t.Errorf("warm %d failed: %v", id, err)
 				return
@@ -1037,7 +1036,7 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 			defer wg.Done()
 			for i := range perWorker {
 				req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1/?topic=load-%d-%d", workerID, i), nil)
-				resp, err := r.Fetch(req, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
+				resp, err := r.Fetch(req, pbssr.FetchOptions{})
 				if err != nil {
 					errs <- fmt.Errorf("worker %d iter %d: %w", workerID, i, err)
 					return
@@ -1058,7 +1057,7 @@ func TestReact19MemoryPerVMAndSustainedLoad(t *testing.T) {
 
 	stats := r.Stats()
 	if stats.VMRecycles == 0 {
-		t.Fatalf("expected VMRecycles > 0 after %d renders with MaxRendersPerVM=50, got %+v", totalRenders, stats)
+		t.Fatalf("expected VMRecycles > 0 after %d renders with MaxRunsPerVM=50, got %+v", totalRenders, stats)
 	}
 
 	runtime.GC()
@@ -1133,7 +1132,7 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 	defer cache.Close()
 
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/?topic=bench-cache", nil)
-	resp, err := cache.Fetch(req, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
+	resp, err := cache.Fetch(req, pbssr.FetchOptions{})
 	if err != nil {
 		b.Fatalf("warmup failed: %v", err)
 	}
@@ -1142,7 +1141,7 @@ func BenchmarkReact19CachedHit(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		res, err := cache.Fetch(req, pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}})
+		res, err := cache.Fetch(req, pbssr.FetchOptions{})
 		if err != nil {
 			b.Fatalf("Fetch failed: %v", err)
 		}
@@ -1156,8 +1155,8 @@ func TestVueSSRInPooledVM(t *testing.T) {
 	var count atomic.Int64
 	renderer := pbssr.New(pbssr.Config{
 		Runtime: pbssrruntime.Config{
-			Bundle:   pbssrruntime.BundleFile("dist/vue-app.cjs").WithDevReload(),
-			PoolSize: 1,
+			Bundle:    pbssrruntime.BundleFile("dist/vue-app.cjs").WithDevReload(),
+			Execution: pbssrruntime.PoolConfig{MaxIdle: 1},
 		},
 		Fetch: fetch.Config{
 			AllowFetch: allowFixtureRoutes("GET /api/message"),
@@ -1169,7 +1168,7 @@ func TestVueSSRInPooledVM(t *testing.T) {
 	})
 	defer renderer.Close()
 	for i := 1; i <= 2; i++ {
-		response, err := renderer.Fetch(httptest.NewRequest("GET", fmt.Sprintf("/vue/%d", i), nil), pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public, Isolation: pbssr.IsolationAllowPooled}})
+		response, err := renderer.Fetch(httptest.NewRequest("GET", fmt.Sprintf("/vue/%d", i), nil), pbssr.FetchOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

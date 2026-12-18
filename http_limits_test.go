@@ -206,7 +206,7 @@ func TestSSRHTTPHeaderLimitBeforeCacheAndSiteFallback(t *testing.T) {
 			},
 			MaxRequestHeaderBytes: 20,
 		},
-		Cache: &CacheConfig{KeyFunc: func(*http.Request, FetchOptions) (string, bool) {
+		Cache: &CacheConfig{Allow: func(*http.Request) bool { return true }, KeyFunc: func(*http.Request, FetchOptions) (string, bool) {
 			keyCalls++
 			return "fixture", true
 		}},
@@ -218,7 +218,7 @@ func TestSSRHTTPHeaderLimitBeforeCacheAndSiteFallback(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = site.Close() })
 	w := httptest.NewRecorder()
-	if err := site.ServePage(w, httptest.NewRequest("GET", "/", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public}}); err != nil {
+	if err := site.ServePage(w, httptest.NewRequest("GET", "/", nil), FetchOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if w.Body.String() != "render" || keyCalls != 1 {
@@ -231,8 +231,8 @@ func TestSSRHTTPHeaderLimitBeforeCacheAndSiteFallback(t *testing.T) {
 		headers http.Header
 		opts    FetchOptions
 	}{
-		{name: "public cache hit", method: "GET", headers: http.Header{"X": {"12345678", "123"}}, opts: FetchOptions{Policy: RenderPolicy{Visibility: Public}}},
-		{name: "credentials", method: "GET", headers: http.Header{"Cookie": {"12345678901"}}, opts: FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}},
+		{name: "public cache hit", method: "GET", headers: http.Header{"X": {"12345678", "123"}}, opts: FetchOptions{}},
+		{name: "credentials", method: "GET", headers: http.Header{"Cookie": {"12345678901"}}, opts: FetchOptions{}},
 		{name: "JS-selected", method: "GET", opts: FetchOptions{RequestHeaders: http.Header{"X": {"1234567890123456"}}}},
 		{name: "backend-selected", method: "GET", opts: FetchOptions{SubrequestHeaders: http.Header{"X": {"1234567890123456"}}}},
 		{name: "site content type", method: "POST", headers: http.Header{"Content-Type": {"a/b"}}, opts: FetchOptions{RequestHeaders: http.Header{"X": {""}}}},

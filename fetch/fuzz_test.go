@@ -65,16 +65,16 @@ func FuzzExtractHeadersAndBody(f *testing.F) {
 	f.Add("", []byte{})
 
 	rt := runtime.New(runtime.Config{
-		PoolSize: 1,
-		Modules:  []runtime.Module{New(Config{DisableOutboundFetch: true})},
-		Bundle:   runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {}`)).WithDevReload(),
+		Execution: runtime.PoolConfig{MaxIdle: 1},
+		Modules:   []runtime.Module{New(Config{DisableOutboundFetch: true})},
+		Bundle:    runtime.BundleBytes("", []byte(`globalThis.__PB_SSR__ = {}`)).WithDevReload(),
 	})
 	f.Cleanup(func() { _ = rt.Close() })
 	f.Fuzz(func(t *testing.T, message string, blob []byte) {
 		if len(message) > 512 || len(blob) > 2048 || !utf8.ValidString(message) {
 			t.Skip()
 		}
-		err := rt.Run(t.Context(), runtime.RunOptions{AllowPooledVM: true}, func(_ context.Context, v *runtime.VM) error {
+		err := rt.Run(t.Context(), runtime.RunOptions{}, func(_ context.Context, v *runtime.VM) error {
 			checkHeadersAndBody(t, v.Goja(), message, blob)
 			return nil
 		})

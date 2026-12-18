@@ -38,8 +38,8 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 		mu.Unlock()
 	}
 
-	rt := runtime.New(runtime.Config{
-		PoolSize: 1,
+	cfg := runtime.Config{
+		Execution: runtime.PoolConfig{MaxIdle: 1},
 		Bundle: runtime.BundleBytes("sync.cjs", []byte(`
 			globalThis.__PB_SSR__ = {
 				tag(input) {
@@ -62,19 +62,17 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 				OnEvent: record,
 			}),
 		},
-	})
-
+	}
+	rt := runtime.New(cfg)
 	type tagResult struct {
 		Tagged       string  `json:"tagged"`
 		RunCount     int     `json:"runCount"`
 		PriorScratch *string `json:"priorScratch"`
 	}
 
-	pooled := runtime.CallOptions{AllowPooledVM: true}
-
 	// First pooled run.
 	ctx1 := syncmod.WithRunTag(t.Context(), "req-1")
-	r1, err := runtime.CallWithOptions[tagResult](rt, ctx1, pooled, "tag", "alpha")
+	r1, err := runtime.Call[tagResult](rt, ctx1, "tag", "alpha")
 	if err != nil {
 		t.Fatalf("first call failed: %v", err)
 	}
@@ -84,7 +82,7 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 
 	// Second pooled run reuses the VM: runCount increments, scratch was cleared by OnReset.
 	ctx2 := syncmod.WithRunTag(t.Context(), "req-2")
-	r2, err := runtime.CallWithOptions[tagResult](rt, ctx2, pooled, "tag", "beta")
+	r2, err := runtime.Call[tagResult](rt, ctx2, "tag", "beta")
 	if err != nil {
 		t.Fatalf("second call failed: %v", err)
 	}
@@ -93,12 +91,15 @@ func TestSyncExtensionLifecycleAndVMState(t *testing.T) {
 	}
 
 	// Invoke runs side effects without JSON serialization and still resets cleanly.
-	if err := rt.InvokeWithOptions(ctx2, pooled, "touch", "k", "v"); err != nil {
+	if err := rt.Invoke(ctx2, "touch", "k", "v"); err != nil {
 		t.Fatalf("Invoke failed: %v", err)
 	}
 
-	// A fresh run (zero-value options) creates a separate VM (runCount=1) and disposes it immediately on exit.
-	rFresh, err := runtime.CallWithOptions[tagResult](rt, t.Context(), runtime.CallOptions{}, "tag", "gamma")
+	// The same module can run with a separate single-use VM on each call.
+	cfg.Execution = runtime.Fresh()
+	fresh := runtime.New(cfg)
+	defer fresh.Close()
+	rFresh, err := runtime.Call[tagResult](fresh, t.Context(), "tag", "gamma")
 	if err != nil {
 		t.Fatalf("fresh call failed: %v", err)
 	}
@@ -296,7 +297,7 @@ func TestAsyncExtensionSettlementRejectionCancellationAndBounds(t *testing.T) {
 		})
 
 		rt := runtime.New(runtime.Config{
-			PoolSize:        1,
+			Execution:       runtime.PoolConfig{MaxIdle: 1},
 			MaxAsyncWorkers: 2,
 			Bundle: runtime.BundleBytes("async-stale.cjs", []byte(`
 				globalThis.__PB_SSR__ = {

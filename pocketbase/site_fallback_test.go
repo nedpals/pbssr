@@ -38,9 +38,9 @@ func TestPocketBaseSiteFallbackPolicy(t *testing.T) {
 			}
 			t.Cleanup(app.Cleanup)
 			files := fstest.MapFS{
-				"index.html":                 {Data: []byte("shell marker")},
+				"index.html":                     {Data: []byte("shell marker")},
 				"server/ssr/pbssr-manifest.json": {Data: []byte(`{"version":2,"kind":"ssr","entry":"server/ssr/entry-server.cjs","global":"__PB_SSR__","template":"server/template.html"}`)},
-				"server/template.html":       {Data: []byte("template marker")},
+				"server/template.html":           {Data: []byte("template marker")},
 				"server/ssr/entry-server.cjs":    {Data: []byte(siteFallbackBundle)},
 			}
 			if mode == "unavailable shell" {
@@ -52,7 +52,7 @@ func TestPocketBaseSiteFallbackPolicy(t *testing.T) {
 				Handler: pbadapter.HandlerOptions{
 					FallbackOn5xx: mode != "default",
 					Options: func(re *core.RequestEvent) (pbssr.FetchOptions, error) {
-						opts := pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Private}}
+						opts := pbssr.FetchOptions{}
 						switch re.Request.URL.Path {
 						case "/auth-required":
 							re.Response.Header().Set("WWW-Authenticate", "Bearer")
@@ -92,8 +92,12 @@ func TestPocketBaseSiteFallbackPolicy(t *testing.T) {
 				mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 				result := w.Result()
 				defer result.Body.Close()
+				wantControl := "private, no-store"
+				if body == "shell marker" {
+					wantControl = "no-store"
+				}
 				if w.Code != code || !strings.Contains(w.Body.String(), body) || strings.Contains(w.Body.String(), "internal detail") ||
-					result.Header.Get(header) != value || result.Header.Get("Cache-Control") != "private, no-store" {
+					result.Header.Get(header) != value || result.Header.Get("Cache-Control") != wantControl {
 					t.Errorf("%s = %d %q %v", path, w.Code, w.Body.String(), result.Header)
 				}
 			}
@@ -139,7 +143,7 @@ func TestPocketBaseHandlerOptionErrorPreservesAuthorizationStatus(t *testing.T) 
 	denied := router.NewForbiddenError("", nil)
 	handler := pbadapter.Handler(renderer, pbadapter.HandlerOptions{
 		Options: func(*core.RequestEvent) (pbssr.FetchOptions, error) {
-			return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, denied
+			return pbssr.FetchOptions{}, denied
 		},
 		Fallback: func(*core.RequestEvent, error) error {
 			t.Error("fallback ran after authorization failed")

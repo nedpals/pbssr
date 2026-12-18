@@ -21,7 +21,7 @@ func TestStreamingPositiveDelayTimersAndCancellationCleanup(t *testing.T) {
 
 	r := New(Config{
 		Runtime: runtime.Config{
-			PoolSize:      1,
+			Execution:     runtime.PoolConfig{MaxIdle: 1},
 			MaxConcurrent: 1,
 			Modules: []runtime.Module{runtime.ModuleFunc(func(v *runtime.VM) error {
 				vm := v.Goja()
@@ -83,7 +83,7 @@ globalThis.__PB_SSR__ = {
 	})
 	defer r.Close()
 
-	status, body, err := fetchText(r, "/stream", FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+	status, body, err := fetchText(r, "/stream", FetchOptions{})
 	if err != nil || status != http.StatusOK || body != "chunk1-chunk2-chunk3" {
 		t.Fatalf("stream = %d %q, %v", status, body, err)
 	}
@@ -91,7 +91,7 @@ globalThis.__PB_SSR__ = {
 	// A failing streaming writer cancels the ReadableStream and ends the run;
 	// pending producer timers must be discarded rather than firing later.
 	rw := &failingStreamWriter{header: make(http.Header)}
-	err = r.ServeFetch(rw, httptest.NewRequest(http.MethodGet, "/cancel", nil), FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}})
+	err = r.ServeFetch(rw, httptest.NewRequest(http.MethodGet, "/cancel", nil), FetchOptions{})
 	if err == nil || !errors.Is(err, errStreamWriterClosed) {
 		t.Fatalf("ServeFetch err = %v, want writer error", err)
 	}

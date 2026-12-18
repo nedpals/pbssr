@@ -10,15 +10,15 @@ import (
 )
 
 func TestRuntimeConfigLimitSemantics(t *testing.T) {
-	defaults := (runtime.Config{}).Normalized()
+	defaults := (runtime.Config{Execution: runtime.Pooled()}).Normalized()
 	if defaults.RenderTimeout != 3*time.Second ||
-		defaults.MaxRendersPerVM != 500 ||
-		defaults.MaxIdleTime != 5*time.Minute ||
+		defaults.Execution.(runtime.PoolConfig).MaxRunsPerVM != 500 ||
+		defaults.Execution.(runtime.PoolConfig).MaxIdleTime != 5*time.Minute ||
 		defaults.MaxPendingAsync != 32 ||
 		defaults.MaxAsyncWorkers != 256 ||
 		defaults.MaxPendingTimers != 4096 ||
 		defaults.MaxTimerTicks != 4096 ||
-		defaults.PoolSize != defaults.MaxConcurrent {
+		defaults.Execution.(runtime.PoolConfig).MaxIdle != defaults.MaxConcurrent {
 		t.Fatalf("unexpected defaults: %+v", defaults)
 	}
 	if err := (runtime.Config{}).ValidateConfig(); err != nil {
@@ -28,30 +28,30 @@ func TestRuntimeConfigLimitSemantics(t *testing.T) {
 	// Negative values on bounded fields are preserved by Normalized and rejected
 	// by ValidateConfig rather than silently replaced with a default.
 	preserved := runtime.Config{
-		PoolSize:         -2,
+		Execution:        runtime.PoolConfig{MaxIdle: -2},
 		MaxPendingAsync:  -3,
 		MaxAsyncWorkers:  -4,
 		MaxPendingTimers: -5,
 		MaxTimerTicks:    -6,
 	}.Normalized()
-	if preserved.PoolSize != -2 || preserved.MaxPendingAsync != -3 || preserved.MaxAsyncWorkers != -4 ||
+	if preserved.Execution.(runtime.PoolConfig).MaxIdle != -2 || preserved.MaxPendingAsync != -3 || preserved.MaxAsyncWorkers != -4 ||
 		preserved.MaxPendingTimers != -5 || preserved.MaxTimerTicks != -6 {
 		t.Fatalf("Normalized replaced negative bounds: %+v", preserved)
 	}
 
 	// Documented sentinels are accepted on their intended fields.
 	validSentinel := runtime.Config{
-		RenderTimeout:   runtime.NoTimeout,
-		MaxConcurrent:   runtime.Unlimited,
-		AcquireTimeout:  runtime.FailFast,
-		MaxRendersPerVM: runtime.Unlimited,
-		MaxIdleTime:     runtime.NoTimeout,
+		RenderTimeout:  runtime.NoTimeout,
+		MaxConcurrent:  runtime.Unlimited,
+		AcquireTimeout: runtime.FailFast,
+		Execution: runtime.PoolConfig{MaxRunsPerVM: runtime.Unlimited,
+			MaxIdleTime: runtime.NoTimeout},
 	}
 	if err := validSentinel.ValidateConfig(); err != nil {
 		t.Fatalf("documented sentinels must validate: %v", err)
 	}
 	if got := validSentinel.Normalized(); got.RenderTimeout != runtime.NoTimeout || got.MaxConcurrent != runtime.Unlimited ||
-		got.AcquireTimeout != runtime.FailFast || got.MaxRendersPerVM != runtime.Unlimited || got.MaxIdleTime != runtime.NoTimeout {
+		got.AcquireTimeout != runtime.FailFast || got.Execution.(runtime.PoolConfig).MaxRunsPerVM != runtime.Unlimited || got.Execution.(runtime.PoolConfig).MaxIdleTime != runtime.NoTimeout {
 		t.Fatalf("sentinels were not preserved: %+v", got)
 	}
 
@@ -62,9 +62,9 @@ func TestRuntimeConfigLimitSemantics(t *testing.T) {
 		{"RenderTimeout below NoTimeout", runtime.Config{RenderTimeout: -2}},
 		{"MaxConcurrent below Unlimited", runtime.Config{MaxConcurrent: -2}},
 		{"AcquireTimeout below FailFast", runtime.Config{AcquireTimeout: -2}},
-		{"negative PoolSize", runtime.Config{PoolSize: -1}},
-		{"MaxRendersPerVM below Unlimited", runtime.Config{MaxRendersPerVM: -2}},
-		{"MaxIdleTime below NoTimeout", runtime.Config{MaxIdleTime: -2}},
+		{"nil pool", runtime.Config{Execution: (*runtime.PoolConfig)(nil)}}, {"negative warmup", runtime.Config{Execution: runtime.PoolConfig{Warmup: -1}}}, {"negative MaxIdle", runtime.Config{Execution: runtime.PoolConfig{MaxIdle: -1}}},
+		{"MaxRunsPerVM below Unlimited", runtime.Config{Execution: runtime.PoolConfig{MaxRunsPerVM: -2}}},
+		{"MaxIdleTime below NoTimeout", runtime.Config{Execution: runtime.PoolConfig{MaxIdleTime: -2}}},
 		{"negative MaxPendingAsync", runtime.Config{MaxPendingAsync: -1}},
 		{"negative MaxAsyncWorkers", runtime.Config{MaxAsyncWorkers: -1}},
 		{"negative MaxPendingTimers", runtime.Config{MaxPendingTimers: -1}},

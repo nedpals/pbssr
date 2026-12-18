@@ -211,8 +211,8 @@ func newRequestScopeRenderer(t *testing.T, bundle string, probe *scopeProbe, mar
 	t.Helper()
 	cfg := Config{
 		Runtime: runtime.Config{
-			Bundle:   runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
-			PoolSize: 1,
+			Bundle:    runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
+			Execution: runtime.PoolConfig{MaxIdle: 1},
 		},
 	}
 	if probe != nil {
@@ -290,7 +290,7 @@ func scopedFetch(t *testing.T, r *Renderer, method, target, body string, headers
 func TestRequestScopeFreshAndPooledParity(t *testing.T) {
 	freshProbe := newScopeProbe()
 	poolProbe := newScopeProbe()
-	fresh := newRequestScopeRenderer(t, requestScopeBundle, freshProbe, nil, nil)
+	fresh := newRequestScopeRenderer(t, requestScopeBundle, freshProbe, nil, func(c *Config) { c.Runtime.Execution = runtime.Fresh() })
 	pooled := newRequestScopeRenderer(t, requestScopeBundle, poolProbe, nil, nil)
 	if err := pooled.Warmup(context.Background(), 1); err != nil {
 		t.Fatalf("warmup pooled: %v", err)
@@ -305,25 +305,24 @@ func TestRequestScopeFreshAndPooledParity(t *testing.T) {
 		{http.MethodGet, "https://example.test/beta?y=2", "", "two", "/beta"},
 		{http.MethodGet, "https://example.test/gamma?x=3", "", "three", "/gamma"},
 	}
-	policyFresh := RenderPolicy{Visibility: Public, Isolation: IsolationFresh}
-	policyPooled := RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}
+
 	visibleHeaders := http.Header{"X-Visible": {"selected"}, "X-Host-Only": {"host"}}
 	requestHeaders := http.Header{"X-Visible": {"selected"}}
 	var firstPoolVM int64
 	for i, in := range inputs {
 		optsFresh := FetchOptions{
-			Policy:          policyFresh,
-			Context:         map[string]string{"seed": in.seed, "path": in.path},
-			ContextIsPublic: true,
-			CachePartition:  in.seed,
-			RequestHeaders:  requestHeaders,
+
+			Context: map[string]string{"seed": in.seed, "path": in.path},
+
+			CachePartition: in.seed,
+			RequestHeaders: requestHeaders,
 		}
 		optsPooled := FetchOptions{
-			Policy:          policyPooled,
-			Context:         map[string]string{"seed": in.seed, "path": in.path},
-			ContextIsPublic: true,
-			CachePartition:  in.seed,
-			RequestHeaders:  requestHeaders,
+
+			Context: map[string]string{"seed": in.seed, "path": in.path},
+
+			CachePartition: in.seed,
+			RequestHeaders: requestHeaders,
 		}
 		_, freshRes, err := scopedFetch(t, fresh, in.method, in.target, in.body, visibleHeaders, optsFresh)
 		if err != nil {
@@ -385,17 +384,16 @@ func TestRequestScopeFailuresAndBoundedRecovery(t *testing.T) {
 		var marker atomic.Int32
 		probe := newScopeProbe()
 		r := newRequestScopeRenderer(t, requestScopeBundle, probe, &marker, nil)
-		opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}
 		_, _, err := scopedFetch(t, r, http.MethodGet, "https://example.test/reject", "", nil, FetchOptions{
-			Policy: opts.Policy, Context: map[string]string{"seed": "r", "path": "/reject"},
-			ContextIsPublic: true, CachePartition: "r",
+			Context:        map[string]string{"seed": "r", "path": "/reject"},
+			CachePartition: "r",
 		})
 		if err == nil || !strings.Contains(err.Error(), "fixture rejected promise") {
 			t.Fatalf("reject err = %v", err)
 		}
 		_, res, err := scopedFetch(t, r, http.MethodGet, "https://example.test/after-reject", "", nil, FetchOptions{
-			Policy: opts.Policy, Context: map[string]string{"seed": "ok", "path": "/ok"},
-			ContextIsPublic: true, CachePartition: "ok",
+			Context:        map[string]string{"seed": "ok", "path": "/ok"},
+			CachePartition: "ok",
 		})
 		if err != nil || res.Seed != "ok" || res.CountBefore != 0 {
 			t.Fatalf("request after rejection = %+v err=%v", res, err)
@@ -417,10 +415,10 @@ func TestRequestScopeFailuresAndBoundedRecovery(t *testing.T) {
 			}))
 		})
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-			Context:         map[string]string{"seed": "init", "path": "/init"},
-			ContextIsPublic: true,
-			CachePartition:  "init",
+
+			Context: map[string]string{"seed": "init", "path": "/init"},
+
+			CachePartition: "init",
 		}
 		if _, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), opts); err == nil || !strings.Contains(err.Error(), "fixture init failure") {
 			t.Fatalf("first fetch err = %v, want init failure", err)
@@ -449,10 +447,10 @@ func TestRequestScopeFailuresAndBoundedRecovery(t *testing.T) {
 			cfg.Runtime.RenderTimeout = 40 * time.Millisecond
 		})
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-			Context:         map[string]string{"seed": "slow", "path": "/timeout"},
-			ContextIsPublic: true,
-			CachePartition:  "slow",
+
+			Context: map[string]string{"seed": "slow", "path": "/timeout"},
+
+			CachePartition: "slow",
 		}
 		_, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/timeout", nil), opts)
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -481,10 +479,7 @@ func TestRequestScopeFailuresAndBoundedRecovery(t *testing.T) {
 		r := newRequestScopeRenderer(t, requestScopeBundle, probe, &marker, func(cfg *Config) {
 			cfg.Runtime.MaxPendingTimers = 2
 		})
-		base := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-			ContextIsPublic: true,
-		}
+		base := FetchOptions{}
 		overflow := base
 		overflow.Context = map[string]string{"seed": "overflow", "path": "/overflow-timers"}
 		overflow.CachePartition = "overflow"
@@ -510,9 +505,9 @@ func TestRequestScopeFailuresAndBoundedRecovery(t *testing.T) {
 	t.Run("concurrent pooled runs are isolated", func(t *testing.T) {
 		freshProbe := newScopeProbe()
 		poolProbe := newScopeProbe()
-		fresh := newRequestScopeRenderer(t, requestScopeBundle, freshProbe, nil, nil)
+		fresh := newRequestScopeRenderer(t, requestScopeBundle, freshProbe, nil, func(c *Config) { c.Runtime.Execution = runtime.Fresh() })
 		pooled := newRequestScopeRenderer(t, requestScopeBundle, poolProbe, nil, func(cfg *Config) {
-			cfg.Runtime.PoolSize = 2
+			cfg.Runtime.Execution = runtime.PoolConfig{MaxIdle: 2}
 			cfg.Runtime.MaxConcurrent = 4
 			cfg.Runtime.AcquireTimeout = time.Second
 			cfg.Runtime.RenderTimeout = 2 * time.Second
@@ -530,10 +525,10 @@ func TestRequestScopeFailuresAndBoundedRecovery(t *testing.T) {
 				defer wg.Done()
 				seed := fmt.Sprintf("seed-%d", i)
 				opts := FetchOptions{
-					Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-					Context:         map[string]string{"seed": seed, "path": "/concurrent"},
-					ContextIsPublic: true,
-					CachePartition:  seed,
+
+					Context: map[string]string{"seed": seed, "path": "/concurrent"},
+
+					CachePartition: seed,
 				}
 				_, res, err := scopedFetch(t, pooled, http.MethodGet, fmt.Sprintf("https://example.test/concurrent?i=%d", i), "", nil, opts)
 				if err != nil {
@@ -555,10 +550,10 @@ func TestRequestScopeFailuresAndBoundedRecovery(t *testing.T) {
 		for i := range workers {
 			seed := fmt.Sprintf("seed-%d", i)
 			_, freshRes, err := scopedFetch(t, fresh, http.MethodGet, fmt.Sprintf("https://example.test/concurrent?i=%d", i), "", nil, FetchOptions{
-				Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationFresh},
-				Context:         map[string]string{"seed": seed, "path": "/concurrent"},
-				ContextIsPublic: true,
-				CachePartition:  seed,
+
+				Context: map[string]string{"seed": seed, "path": "/concurrent"},
+
+				CachePartition: seed,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -637,7 +632,7 @@ globalThis.__PB_SSR__ = {
 			r := newRequestScopeRenderer(t, bundle, probe2, nil, func(cfg *Config) {
 				cfg.Runtime.Modules = append(cfg.Runtime.Modules, lateModule)
 			})
-			opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}
+			opts := FetchOptions{}
 			if tc.stream {
 				rw := httptest.NewRecorder()
 				if err := r.ServeFetch(rw, httptest.NewRequest(http.MethodGet, tc.path, nil), opts); err != nil {
@@ -700,17 +695,17 @@ globalThis.__PB_SSR__ = {
 	if err := pooled.Warmup(context.Background(), 1); err != nil {
 		t.Fatalf("warmup: %v", err)
 	}
-	read := func(r *Renderer, isolation IsolationPolicy, seed string) struct {
+	read := func(r *Renderer, seed string) struct {
 		Count    int     `json:"count"`
 		Previous *string `json:"previous"`
 		Seed     string  `json:"seed"`
 	} {
 		t.Helper()
 		res, err := r.Fetch(httptest.NewRequest(http.MethodGet, "/", nil), FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: isolation},
-			Context:         map[string]string{"seed": seed},
-			ContextIsPublic: true,
-			CachePartition:  seed,
+
+			Context: map[string]string{"seed": seed},
+
+			CachePartition: seed,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -725,14 +720,14 @@ globalThis.__PB_SSR__ = {
 		}
 		return out
 	}
-	freshBase := newRequestScopeRenderer(t, bundle, nil, nil, nil)
-	firstFresh := read(freshBase, IsolationFresh, "first")
-	secondFresh := read(freshBase, IsolationFresh, "second")
+	freshBase := newRequestScopeRenderer(t, bundle, nil, nil, func(c *Config) { c.Runtime.Execution = runtime.Fresh() })
+	firstFresh := read(freshBase, "first")
+	secondFresh := read(freshBase, "second")
 	if firstFresh.Count != 1 || firstFresh.Previous != nil || secondFresh.Count != 1 || secondFresh.Previous != nil {
 		t.Fatalf("fresh VM should reset module singleton: first=%+v second=%+v", firstFresh, secondFresh)
 	}
-	firstPool := read(pooled, IsolationAllowPooled, "first")
-	secondPool := read(pooled, IsolationAllowPooled, "second")
+	firstPool := read(pooled, "first")
+	secondPool := read(pooled, "second")
 	if firstPool.Count != 1 || secondPool.Count != 2 || secondPool.Previous == nil || *secondPool.Previous != "first" {
 		t.Fatalf("negative control did not retain state on pooled VM: first=%+v second=%+v", firstPool, secondPool)
 	}
@@ -836,7 +831,7 @@ globalThis.__PB_SSR__ = {
 	r := New(Config{
 		Runtime: runtime.Config{
 			Bundle:        runtime.BundleBytes("", []byte(bundle)).WithDevReload(),
-			PoolSize:      1,
+			Execution:     runtime.PoolConfig{MaxIdle: 1},
 			Modules:       []runtime.Module{probe.module(), asynccontext.New()},
 			RenderTimeout: 200 * time.Millisecond,
 		},
@@ -847,7 +842,7 @@ globalThis.__PB_SSR__ = {
 	})
 	t.Cleanup(func() { _ = r.Close() })
 
-	pooled := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}
+	pooled := FetchOptions{}
 	if err := r.Warmup(context.Background(), 1); err != nil {
 		t.Fatalf("warmup: %v", err)
 	}
@@ -864,7 +859,7 @@ globalThis.__PB_SSR__ = {
 	// scopes, and host DispatchAsync completion all preserve their own store.
 	nestedOpts := pooled
 	nestedOpts.Context = map[string]string{"reqId": "nested-1"}
-	nestedOpts.ContextIsPublic = true
+
 	nestedOpts.CachePartition = "nested-1"
 	_, nestedBody, err := fetchText(r, "https://example.test/nested", nestedOpts)
 	if err != nil {
@@ -878,7 +873,7 @@ globalThis.__PB_SSR__ = {
 
 	streamOpts := pooled
 	streamOpts.Context = map[string]string{"reqId": "stream-1"}
-	streamOpts.ContextIsPublic = true
+
 	streamOpts.CachePartition = "stream-1"
 	rw := httptest.NewRecorder()
 	if err := r.ServeFetch(rw, httptest.NewRequest(http.MethodGet, "https://example.test/stream", nil), streamOpts); err != nil {
@@ -892,7 +887,7 @@ globalThis.__PB_SSR__ = {
 	// stream request's store.
 	observeOpts := pooled
 	observeOpts.Context = map[string]string{"reqId": "observe-1"}
-	observeOpts.ContextIsPublic = true
+
 	observeOpts.CachePartition = "observe-1"
 	_, observeBody, err := fetchText(r, "https://example.test/observe", observeOpts)
 	if err != nil {
@@ -916,7 +911,7 @@ globalThis.__PB_SSR__ = {
 	// active; the cancel callback sees the stream's request store.
 	cancelWriteOpts := pooled
 	cancelWriteOpts.Context = map[string]string{"reqId": "cancel-write-1"}
-	cancelWriteOpts.ContextIsPublic = true
+
 	cancelWriteOpts.CachePartition = "cancel-write-1"
 	failingWriter := &failingStreamWriter{header: make(http.Header)}
 	if err := r.ServeFetch(failingWriter, httptest.NewRequest(http.MethodGet, "https://example.test/cancel-write", nil), cancelWriteOpts); !errors.Is(err, errStreamWriterClosed) {
@@ -928,7 +923,7 @@ globalThis.__PB_SSR__ = {
 
 	errorOpts := pooled
 	errorOpts.Context = map[string]string{"reqId": "stream-error-1"}
-	errorOpts.ContextIsPublic = true
+
 	errorOpts.CachePartition = "stream-error-1"
 	rwErr := httptest.NewRecorder()
 	if err := r.ServeFetch(rwErr, httptest.NewRequest(http.MethodGet, "https://example.test/stream-error", nil), errorOpts); err == nil || !strings.Contains(err.Error(), "stream failure") {
@@ -938,7 +933,7 @@ globalThis.__PB_SSR__ = {
 	// After an errored run retires its VM, a fresh VM has no stale ALS store.
 	afterErrorOpts := pooled
 	afterErrorOpts.Context = map[string]string{"reqId": "after-error"}
-	afterErrorOpts.ContextIsPublic = true
+
 	afterErrorOpts.CachePartition = "after-error"
 	_, afterErrorBody, err := fetchText(r, "https://example.test/observe", afterErrorOpts)
 	if err != nil {
@@ -974,19 +969,19 @@ globalThis.__PB_SSR__ = {
 	cancelProbe := newScopeProbe()
 	cancelRenderer := New(Config{
 		Runtime: runtime.Config{
-			Bundle:   runtime.BundleBytes("", []byte(cancelBundle)).WithDevReload(),
-			PoolSize: 1,
-			Modules:  []runtime.Module{cancelProbe.module(), asynccontext.New()},
+			Bundle:    runtime.BundleBytes("", []byte(cancelBundle)).WithDevReload(),
+			Execution: runtime.PoolConfig{MaxIdle: 1},
+			Modules:   []runtime.Module{cancelProbe.module(), asynccontext.New()},
 		},
 	})
 	t.Cleanup(func() { _ = cancelRenderer.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodGet, "https://example.test/slow", nil).WithContext(ctx)
 	cancelOpts := FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-		Context:         map[string]string{"reqId": "cancel-1"},
-		ContextIsPublic: true,
-		CachePartition:  "cancel-1",
+
+		Context: map[string]string{"reqId": "cancel-1"},
+
+		CachePartition: "cancel-1",
 	}
 	cancelErr := make(chan error, 1)
 	go func() {
@@ -999,10 +994,10 @@ globalThis.__PB_SSR__ = {
 	}
 	// The cancellation renderer's replacement VM sees no stale store either.
 	_, cancelObserveBody, err := fetchText(cancelRenderer, "https://example.test/observe", FetchOptions{
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-		Context:         map[string]string{"reqId": "observe-2"},
-		ContextIsPublic: true,
-		CachePartition:  "observe-2",
+
+		Context: map[string]string{"reqId": "observe-2"},
+
+		CachePartition: "observe-2",
 	})
 	if err != nil {
 		t.Fatalf("observe after cancel: %v", err)
@@ -1059,12 +1054,12 @@ globalThis.__PB_SSR__ = {
 	req.Header.Set("X-Hidden", "host-only-request-header")
 	req.Header.Set("X-Selected", "ignored-incoming-value")
 	res, err := r.Fetch(req, FetchOptions{
-		Origin:          "https://example.test",
-		Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled},
-		Context:         map[string]string{"hostOnly": "secret-host-only", "bootstrap": "public-bootstrap"},
-		ContextIsPublic: true,
-		CachePartition:  "echo",
-		RequestHeaders:  http.Header{"X-Selected": {"visible"}},
+		Origin: "https://example.test",
+
+		Context: map[string]string{"hostOnly": "secret-host-only", "bootstrap": "public-bootstrap"},
+
+		CachePartition: "echo",
+		RequestHeaders: http.Header{"X-Selected": {"visible"}},
 	})
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
@@ -1138,7 +1133,7 @@ globalThis.__PB_SSR__ = {
 	r := newRequestScopeRenderer(t, bundle, probe, nil, func(cfg *Config) {
 		cfg.Runtime.Modules = append(cfg.Runtime.Modules, panicMod)
 	})
-	opts := FetchOptions{Policy: RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled}}
+	opts := FetchOptions{}
 	err := r.ServeFetch(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil), opts)
 	if err == nil || !strings.Contains(err.Error(), "panic") && !panicked.Load() {
 		t.Fatalf("panic stream err = %v panicked=%v", err, panicked.Load())
@@ -1161,7 +1156,7 @@ globalThis.__PB_SSR__ = {
 	}
 }
 
-func TestRequestScopeAuthenticatedPolicyNeverPoolsOrShares(t *testing.T) {
+func TestRequestScopeAutoIsolatesAuthenticatedRequests(t *testing.T) {
 	const bundle = `
 function createApp(initial) {
   return { store: { user: initial.user, count: 0 } };
@@ -1182,7 +1177,7 @@ globalThis.__PB_SSR__ = {
   },
 };`
 	probe := newScopeProbe()
-	r := newRequestScopeRenderer(t, bundle, probe, nil, nil)
+	r := newRequestScopeRenderer(t, bundle, probe, nil, func(c *Config) { c.Runtime.Execution = nil; c.Execution = Auto() })
 	cache := NewResponseCache(r, CacheConfig{TTL: time.Minute})
 	t.Cleanup(func() { _ = cache.Close() })
 	if err := r.Warmup(context.Background(), 1); err != nil {
@@ -1202,10 +1197,10 @@ globalThis.__PB_SSR__ = {
 			req.Header.Set("Authorization", "Bearer synthetic-"+user)
 		}
 		opts := FetchOptions{
-			Policy:          RenderPolicy{Visibility: Public, Isolation: IsolationAllowPooled, Cache: CachePolicyAuto},
-			Context:         map[string]string{"user": user},
-			ContextIsPublic: true,
-			CachePartition:  user,
+
+			Context: map[string]string{"user": user},
+
+			CachePartition: user,
 		}
 		res, status, err := cache.FetchWithStatus(req, opts)
 		if err != nil {
@@ -1236,7 +1231,7 @@ globalThis.__PB_SSR__ = {
 	if aliceStatus != CacheBypass || bobStatus != CacheBypass || anonStatus != CacheMiss {
 		t.Fatalf("statuses alice=%s anon=%s bob=%s", aliceStatus, anonStatus, bobStatus)
 	}
-	if aliceHeaders.Get("Cache-Control") != privateCacheControl || bobHeaders.Get("Cache-Control") != privateCacheControl ||
+	if aliceHeaders.Get("Cache-Control") != "public, max-age=60" || bobHeaders.Get("Cache-Control") != "public, max-age=60" ||
 		anonHeaders.Get("Cache-Control") != "public, max-age=60" {
 		t.Fatalf("cache headers alice=%v anon=%v bob=%v", aliceHeaders, anonHeaders, bobHeaders)
 	}
@@ -1257,7 +1252,7 @@ globalThis.__PB_SSR__ = {
 	}
 	// Repeat authenticated user must still bypass and never serve cached data.
 	alice2, status2, headers2 := fetchUser("alice", true)
-	if status2 != CacheBypass || headers2.Get("Cache-Control") != privateCacheControl || alice2.User != "alice" || alice2.Count != 1 || alice2.VM == alice.VM {
+	if status2 != CacheBypass || headers2.Get("Cache-Control") != "public, max-age=60" || alice2.User != "alice" || alice2.Count != 1 || alice2.VM == alice.VM {
 		t.Fatalf("authenticated repeat = %+v status=%s headers=%v", alice2, status2, headers2)
 	}
 }

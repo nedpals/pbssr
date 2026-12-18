@@ -394,9 +394,9 @@ func TestSiteCacheRemainsValidAcrossEmailTargetRebuilds(t *testing.T) {
 	root := setupSiteGenerations(t)
 	site, err := NewSite(SiteConfig{
 		PublicDir: root,
-		Cache:     &CacheConfig{TTL: time.Hour},
+		Cache:     &CacheConfig{Allow: func(*http.Request) bool { return true }, TTL: time.Hour},
 		Options: func(*http.Request) (FetchOptions, error) {
-			return FetchOptions{Policy: RenderPolicy{Visibility: Public}, CachePartition: "cache-gen-test"}, nil
+			return FetchOptions{CachePartition: "cache-gen-test"}, nil
 		},
 	})
 	if err != nil {

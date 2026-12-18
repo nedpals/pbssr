@@ -90,12 +90,20 @@ type HandlerOptions struct {
 	Observer pbssr.DecisionObserver
 }
 
-// eventFetchOptions carries PocketBase authentication and the host's response
+func eventRequest(re *core.RequestEvent) *http.Request {
+	if re == nil {
+		return nil
+	}
+	if re.Auth != nil {
+		return httpcontract.Authenticated.With(re.Request)
+	}
+	return re.Request
+}
+
+// eventFetchOptions carries the host's response
 // headers into buffered rendering. Authentication grants no forwarding rights.
 func eventFetchOptions(re *core.RequestEvent, opts pbssr.FetchOptions) pbssr.FetchOptions {
-	if re != nil && re.Auth != nil {
-		opts.Policy.Visibility = pbssr.Private
-	}
+
 	if re == nil {
 		return opts
 	}
@@ -222,9 +230,7 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			fetchOpts, err = opts.Options(re)
 			if err != nil {
 				if !re.Written() {
-					fetchOpts.Policy.Visibility = pbssr.Private
-					input := eventFetchOptions(re, fetchOpts)
-					pbssr.EvaluateRequestPrivacy(re.Request, input).ApplyResponseHeaders(re.Response.Header())
+					httpcontract.PrivateResponse(re.Response.Header())
 				}
 				if opts.OnError != nil {
 					opts.OnError(re, err)
@@ -242,8 +248,11 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 
 		fetchOpts = eventFetchOptions(re, fetchOpts)
 		if opts.Stream {
+			if opts.Cache != nil {
+				runtime.EmitDecision(requestEventContext(re), opts.Cache.Observer(), pbssr.DecisionEvent{Event: pbssr.EventCacheDecision, Outcome: "bypass", Reason: "stream", Method: reqMethod(re.Request)})
+			}
 			tw := &trackingResponseWriter{w: re.Response}
-			if err := renderer.ServeFetch(tw, re.Request, fetchOpts); err != nil {
+			if err := renderer.ServeFetch(tw, eventRequest(re), fetchOpts); err != nil {
 				if tw.wroteHeader && re.App != nil {
 					re.App.Logger().Error("pbssr stream failed after headers sent", renderErrorAttrs(re.App, re.Request, err)...)
 				}
@@ -252,17 +261,16 @@ func Handler(renderer *pbssr.Renderer, opts HandlerOptions) func(*core.RequestEv
 			return nil
 		}
 
-		decision := pbssr.EvaluateRequestPrivacy(re.Request, fetchOpts)
 		var (
 			res *http.Response
 			err error
 		)
 		if opts.Cache != nil {
-			res, err = opts.Cache.Fetch(re.Request, fetchOpts)
+			res, err = opts.Cache.Fetch(eventRequest(re), fetchOpts)
 		} else {
-			res, err = renderer.Fetch(re.Request, fetchOpts)
+			res, err = renderer.Fetch(eventRequest(re), fetchOpts)
 		}
-		decision.ApplyResponseHeaders(re.Response.Header())
+
 		if err != nil {
 			return fail(err, false, "render_error", 0)
 		}
@@ -345,8 +353,8 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 			StatusCode: disp.StatusCode,
 			Method:     reqMethod(re.Request),
 		})
-		if disp.PrivateHeaders {
-			pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
+		if disp.StatusCode >= 400 {
+			httpcontract.PrivateResponse(re.Response.Header())
 		}
 		if errors.Is(err, pbssr.ErrInvalidProxyOrigin) {
 			return router.NewBadRequestError("", nil)
@@ -380,8 +388,8 @@ func handleRenderErrorObserved(re *core.RequestEvent, err error, fallback func(*
 		StatusCode: disp.StatusCode,
 		Method:     reqMethod(re.Request),
 	})
-	if disp.PrivateHeaders {
-		pbssr.RequestPrivacyDecision{Visibility: pbssr.Private}.ApplyResponseHeaders(re.Response.Header())
+	if disp.StatusCode >= 400 {
+		httpcontract.PrivateResponse(re.Response.Header())
 	}
 	if disp.RetryAfter && re.Response != nil && re.Response.Header().Get("Retry-After") == "" {
 		re.Response.Header().Set("Retry-After", "1")

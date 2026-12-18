@@ -11,7 +11,10 @@ allow, err := fetch.AllowRoutes("GET /api/posts")
 if err != nil {
 	log.Fatal(err)
 }
-
+cachePages, err := pbssr.AllowCacheRoutes("/posts")
+if err != nil {
+	log.Fatal(err)
+}
 site, err := pbssr.NewSite(pbssr.SiteConfig{
 	PublicDir:    "./web/dist", // or PublicFS: embeddedDist
 	Dev:          devMode,
@@ -19,11 +22,7 @@ site, err := pbssr.NewSite(pbssr.SiteConfig{
 	Handler:      apiMux,
 	Renderer:     pbssr.Config{Fetch: fetch.Config{AllowFetch: allow}},
 	Stream:       false, // set true to stream ReadableStream chunks (bypasses Cache)
-	Cache:        &pbssr.CacheConfig{TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
-	Options: func(r *http.Request) (pbssr.FetchOptions, error) {
-		// Opt public routes into caching; omit or return pbssr.Private for private routes.
-		return pbssr.FetchOptions{Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}}, nil
-	},
+	Cache:        &pbssr.CacheConfig{Allow: cachePages, TTL: 30 * time.Second, StaleWhileRevalidate: 2 * time.Minute},
 	AllowMethods: []string{"GET", "HEAD"}, // add "POST" for native HTML form actions
 })
 if err != nil {
@@ -37,7 +36,7 @@ mux.Handle("/", site)
 Key behaviors of `Site`:
 
 - **In-process API target:** `SiteConfig.Handler` provides the default target for in-process `fetch()` calls when `Renderer.Fetch.Handler` is unset. Route grants in `AllowFetch` are still required.
-- **Fresh VMs and private by default:** Page renders default to `Visibility: pbssr.Auto` (private, cache bypassed, fresh VM). Configuring `SiteConfig.Cache` allocates a cache, and routes only use it when `Options` (or `site.Handle`) returns `Policy: pbssr.RenderPolicy{Visibility: pbssr.Public}`. Set `SiteConfig.Warmup` only when pre-warming pooled VMs for audited public routes that also set `IsolationAllowPooled`.
+- **Page caching.** Only GET and HEAD requests to `/posts` can use this cache. Omitting `Cache.Allow` leaves catch-all pages uncached. Renders use fresh VMs unless you configure `Renderer.Execution` or `Renderer.Runtime.Execution`.
 - **Burst queuing:** When `Renderer.Runtime.AcquireTimeout` is zero, `NewSite` defaults it to `2s` (bounded by the request context and `RenderTimeout`) so brief bursts wait for a render slot instead of failing immediately. Set `AcquireTimeout: runtime.FailFast` (`-1`) to return HTTP `503` with `Retry-After: 1` immediately when all slots are busy.
 - **Streaming:** Setting `Stream: true` flushes `ReadableStream` chunks incrementally through `Renderer.ServeFetch` and bypasses `ResponseCache`. Stream errors before headers commit can run the configured fallback; post-commit errors are reported through `OnError`.
 - **Development logging:** When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Runtime.Logger` (or `slog.Default()`).
@@ -96,16 +95,16 @@ PBSSR resolves `/console/assets/app.js` as `assets/app.js` inside the console bu
 
 ## Handle specific page routes in Go (`site.Handle`)
 
-Register `site` as the catch-all and use `site.Handle` on routes that need Go-side headers, auth checks, or per-route render policies before rendering. The callback can write its own response (such as a redirect) or call `render(opts)`:
+Use `site.Handle` to check access or set headers before rendering. On the login page, the host's `no-store` header also bypasses the Site cache.
 
 ```go
 mux.Handle("GET /login", site.Handle(func(w http.ResponseWriter, r *http.Request, render pbssr.RenderPage) {
 	w.Header().Set("Cache-Control", "no-store")
-	_ = render(pbssr.FetchOptions{
-		Policy: pbssr.RenderPolicy{Cache: pbssr.CachePolicyBypass},
-	})
+	_ = render(pbssr.FetchOptions{})
 }))
 ```
+
+If a database lookup determines whether a page is public, exclude its path from `Cache.Allow`. After checking access, call `site.ServeCachedPage(w, r, opts)` for public records and `site.ServePage(w, r, opts)` for private records.
 
 Use the full public path prefix (for example `"GET /console/login"`) when registering explicit routes on a plain `http.ServeMux`.
 
@@ -126,7 +125,7 @@ import (
 	"github.com/nedpals/pbssr/runtime"
 )
 
-func mountPages(mux *http.ServeMux, distFS fs.FS, api http.Handler, template string, cache *pbssr.ResponseCache) (*pbssr.Renderer, error) {
+func mountPages(mux *http.ServeMux, distFS fs.FS, api http.Handler, template string) (*pbssr.Renderer, error) {
 	allow, err := fetch.AllowRoutes("GET /api/summary")
 	if err != nil {
 		return nil, err
@@ -139,12 +138,10 @@ func mountPages(mux *http.ServeMux, distFS fs.FS, api http.Handler, template str
 	})
 	mux.Handle("/pages/", pbssr.Handler(renderer, pbssr.HandlerOptions{
 		Origin:        "https://example.com",
-		Cache:         cache,
 		Stream:        false, // set true to stream ReadableStream chunks incrementally (bypasses Cache)
 		FallbackOn5xx: true,  // route buffered 5xx SSR responses through OnError and Fallback
 		Options: func(*http.Request) (pbssr.FetchOptions, error) {
 			return pbssr.FetchOptions{
-				Policy:  pbssr.RenderPolicy{Visibility: pbssr.Private},
 				Context: map[string]any{"template": template},
 			}, nil
 		},
@@ -188,7 +185,7 @@ Set host headers on `http.ResponseWriter` (or `re.Response.Header()` in PocketBa
 | Header | Result |
 | --- | --- |
 | Browser security and access-control headers | Host values take precedence when present, including CSP, HSTS, frame restrictions, referrer policy, permissions policy, and cross-origin policies. |
-| `Cache-Control` | Private renders use `private, no-store`. When host and frontend policies differ on public responses, PBSSR keeps the tighter freshness bound for simple policies and falls back to a non-storable policy when they conflict. |
+| `Cache-Control` | PBSSR defaults to `private, no-store` when unset. A host or JavaScript value passes through unchanged. With conflicting values, PBSSR keeps the tighter simple freshness bound or falls back to a non-storable policy. |
 | `Vary` | Field names merge case-insensitively; `*` takes precedence over individual field names. |
 | `Set-Cookie` | Distinct values are preserved on separate lines, host values first. |
 | Connection and trailer fields | The Go host owns hop-by-hop headers, fields listed in `Connection`, and trailers; frontend values for these are discarded. |
@@ -197,10 +194,10 @@ Set host headers on `http.ResponseWriter` (or `re.Response.Header()` in PocketBa
 
 PBSSR discards frontend headers with invalid names or values. When writing a custom buffered adapter, pass the result of `Renderer.Fetch` to `pbssr.WritePageResponse(w, req, res)` and close `res.Body` in the caller. Middleware that writes before calling a renderer can implement `Written() bool` on its response writer so PBSSR detects prior commitment.
 
-The outgoing `Cache-Control` header governs HTTP caching. To bypass PBSSR's in-memory response cache for a request, set `Policy.Cache: pbssr.CachePolicyBypass` as described in [caching and isolation](caching-and-isolation.md).
+To add caching to a single route, mount `cached.Handler(opts)` from [`NewResponseCache`](caching-and-isolation.md). Call the renderer directly for uncached routes.
 
 ## Next steps
 
 - [Configure `fetch()` and canonical origins](fetch-and-origins.md) for route grants, outbound calls, and `TrustedProxy`.
-- [Caching, privacy, and VM isolation](caching-and-isolation.md) to configure `ResponseCache` and `RenderPolicy`.
+- [Caching, privacy, and VM isolation](caching-and-isolation.md) to configure `ResponseCache` and `Execution`.
 - [Limits, deadlines, and HTTP errors](../runtime/limits-and-errors.md) for the complete error-to-status table and server timeouts.
