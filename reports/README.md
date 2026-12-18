@@ -5,6 +5,11 @@ measurements, and maintenance procedures. They are for maintainers and
 contributors changing PBSSR itself. Application developers and extension authors
 should start with the [consumer guides](../guides/).
 
+Issue numbers, pull-request numbers, and consumer-application paths in these
+reports are historical provenance from the original private development
+monorepo. They are not publicly accessible from this repository, and consumer
+checks do not run in the PBSSR checkout.
+
 Reports describe the state and evidence at the date or revision named in each
 file. Read status labels carefully: **current** describes implementation
 behavior at the stated revision; **proposed** is a design that has not been

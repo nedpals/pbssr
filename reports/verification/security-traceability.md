@@ -1,8 +1,13 @@
 # PBSSR security traceability matrix
 
+> **Historical provenance:** Issue, pull-request, and consumer-app references
+> in this report come from the original private development monorepo. They are
+> not publicly accessible from this repository, and consumer checks do not run
+> in the PBSSR checkout.
+
 The [security model](security-model.md) describes #263 through #265 at
-`2578eec8`. This matrix maps the checks to [#148](https://github.com/nedpals/playground/issues/148)
-and the release evidence in [#140](https://github.com/nedpals/playground/issues/140).
+`2578eec8`. This matrix maps the checks to #148
+and the release evidence in #140.
 The December 18 run covers the execution and cache changes. The December 15
 baseline and December 16 PR report retain their original scope. See
 [open maintainer questions](#open-maintainer-questions) for pending decisions.
@@ -63,8 +68,8 @@ This run covered the default email behavior in I7. Consumer builds, delivery
 examples and race checks retain their dated evidence below.
 ### 2026-12-16 PR #259 verification run (PR-reported)
 
-Run date: 2026-12-16. Reported in [PR #259](https://github.com/nedpals/playground/pull/259)
-(`0a50a804`, on top of [PR #258](https://github.com/nedpals/playground/pull/258) at
+Run date: 2026-12-16. Reported in PR #259
+(`0a50a804`, on top of PR #258 at
 `cc69132d`, which was based on `4fdce2d1`). The authored report lists `4fdce2d1`
 as master base while exercising the #258 fuzz/deployment tests and #259's Vite 8
 `writeBundle()` fix. Environment: macOS arm64, Go `1.26.7` host toolchain
@@ -177,7 +182,7 @@ issue #140.
    compatibility scope? These remain divergences and are not counted as passes.
 6. Do maintainers accept, require mitigation for, or explicitly defer the items in
    [Residual risks](security-model.md)? Are any non-security P1 items
-   deferred? The tracker [#121](https://github.com/nedpals/playground/issues/121)
+   deferred? The tracker #121
    currently marks all P1 items closed and leaves P2 items
-   [#143](https://github.com/nedpals/playground/issues/143) and
-   [#144](https://github.com/nedpals/playground/issues/144) optional or post-release.
+   #143 and
+   #144 optional or post-release.

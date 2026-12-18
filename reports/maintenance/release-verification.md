@@ -1,15 +1,20 @@
 # PBSSR release verification
 
-Evidence for [#140](https://github.com/nedpals/playground/issues/140). Historical
+> **Historical provenance:** Issue, pull-request, Actions, and consumer-app
+> references in this report come from the original private development monorepo.
+> They are not publicly accessible from this repository, and consumer checks do
+> not run in the PBSSR checkout.
+
+Evidence for #140. Historical
 local runs from 2026-12-15 are preserved first, followed by the 2026-12-16
-PR-reported verification pass from [#259](https://github.com/nedpals/playground/pull/259)
-and [#258](https://github.com/nedpals/playground/pull/258). Post-rebase checks
+PR-reported verification pass from #259
+and #258. Post-rebase checks
 run on this documentation branch are recorded separately when executed.
 
 ## 2026-12-16 PR #259 verification report (PR-reported)
 
-Reported in [PR #259](https://github.com/nedpals/playground/pull/259) (`0a50a804`,
-based on [PR #258](https://github.com/nedpals/playground/pull/258) at `cc69132d`,
+Reported in PR #259 (`0a50a804`,
+based on PR #258 at `cc69132d`,
 which was based on `4fdce2d1`). The authored report lists `4fdce2d1` as its
 recorded master base while exercising the #258 fuzz/deployment additions and
 #259's `pbssr/js/vite.ts` `writeBundle()` fix for Vite 8 Rolldown error
@@ -39,7 +44,7 @@ branch's head.
 | Scope | Command | Result |
 | --- | --- | --- |
 | npm pack smoke (`pbssr/`) | `./scripts/verify-pack.sh` | Passed (`PASS: verify-pack.sh succeeded`). |
-| Go module ZIP (`pbssr/`) | `./scripts/verify-go-module-zip.sh` | Passed in the nested monorepo layout (verified `runtime/shims/third_party/web-streams-polyfill/polyfill.js` and `LICENSE`). Standalone-root ZIP handling was fixed separately under [#260](https://github.com/nedpals/playground/issues/260). |
+| Go module ZIP (`pbssr/`) | `./scripts/verify-go-module-zip.sh` | Passed in the nested monorepo layout (verified `runtime/shims/third_party/web-streams-polyfill/polyfill.js` and `LICENSE`). Standalone-root ZIP handling was fixed separately under #260. |
 | CGO-free builds | `CGO_ENABLED=0 go build ./...` in `pbssr/`, `pbssr/pocketbase/`, and `pbssr/nodejs/` | Passed (exit 0 in all three modules). |
 
 ### 3. Pinned WPT and Node-vs-Goja differential suites
@@ -77,7 +82,7 @@ Executed in isolated temporary directories outside the repository (copied from `
 | Vite 5 | `5.4.21` | Passed | Passed (**9 files, 144/144 tests**) |
 | Vite 6 | `6.4.6` | Passed | Passed (**9 files, 144/144 tests**) |
 | Vite 7 | `7.3.8` | Passed | Passed (**9 files, 144/144 tests**) |
-| Vite 8 | `8.4.3` | Passed | Passed (**9 files, 144/144 tests**) after gating `pbssr/js/vite.ts` publication on `writeBundle()` for Rolldown error propagation ([#259](https://github.com/nedpals/playground/pull/259)) |
+| Vite 8 | `8.4.3` | Passed | Passed (**9 files, 144/144 tests**) after gating `pbssr/js/vite.ts` publication on `writeBundle()` for Rolldown error propagation (#259) |
 
 ### 7. Security and dependency scans
 
@@ -99,7 +104,7 @@ Node (`pnpm audit`):
 
 ### 8. Timed fuzzing and B4 deployment checks (#258)
 
-Reported in [PR #258](https://github.com/nedpals/playground/pull/258) (`cc69132d`, `pbssr/fuzz-and-deployment-gates`) on macOS arm64. This covers local Go integration tests, not live container or staging reverse-proxy checks:
+Reported in PR #258 (`cc69132d`, `pbssr/fuzz-and-deployment-gates`) on macOS arm64. This covers local Go integration tests, not live container or staging reverse-proxy checks:
 
 | Scope | Command | Result |
 | --- | --- | --- |
@@ -196,7 +201,7 @@ embedded CSS returned 200, and the SSR entry path returned 404.
   [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051),
   [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052)), resolved by Go 1.27.5
   and upgrading `golang.org/x/net` from `v0.62.0` to `v0.64.0` across all 11
-  updated module graphs in [#218](https://github.com/nedpals/playground/pull/218)
+  updated module graphs in #218
   (`e4c4f71d`), after which `govulncheck@v1.1.4` on Go 1.27.5 exited 0 with zero
   findings (including `-test` on `examples/ssr-fixtures`). `CGO_ENABLED=0 go
   build ./...` passed across all 11 modules on both Go 1.27.0 and Go 1.27.5.
@@ -241,12 +246,12 @@ in the core module ZIP (Go module ZIPs omit directories named `vendor`;
 - **Not executed in the 2026-12-16 pass:** Hosted cross-platform CI jobs (Linux,
   native Windows, hosted macOS; GitHub Actions runs remain blocked on
   billing/spending limits, as also seen on master run
-  [49485807900](https://github.com/nedpals/playground/actions/runs/49485807900)
+  49485807900
   with 14 jobs and 0 executed steps), scheduled 30s fuzz runs, live
   container/staging reverse-proxy smoke, and full `place-app` Playwright E2E.
 - **Maintainer sign-off:** Security model approval and reporting/supported-versions
-  policy ([#148](https://github.com/nedpals/playground/issues/148)), public
-  contract stability policy ([#247](https://github.com/nedpals/playground/issues/247)),
-  final claims audit ([#141](https://github.com/nedpals/playground/issues/141)),
+  policy (#148), public
+  contract stability policy (#247),
+  final claims audit (#141),
   and standalone repository extraction and clean external install verification
-  ([#142](https://github.com/nedpals/playground/issues/142)) remain open.
+  (#142) remain open.

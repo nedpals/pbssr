@@ -18,13 +18,17 @@ import (
 func buildTanStackExperimentBundle(t *testing.T) string {
 	t.Helper()
 
-	esbuildDir := filepath.Join("node_modules", "esbuild")
-	if _, err := os.Stat(esbuildDir); err != nil {
-		t.Skip("node_modules/esbuild not installed in pbssr/examples/ssr-fixtures")
+	modulesDir, err := filepath.Abs("node_modules")
+	if err != nil {
+		t.Fatalf("resolve fixture node_modules: %v", err)
 	}
-	placeAppModules := filepath.Join("..", "..", "..", "place-app", "web", "node_modules")
-	if _, err := os.Stat(filepath.Join(placeAppModules, "@tanstack", "react-router")); err != nil {
-		t.Skip("@tanstack/react-router not installed in place-app/web/node_modules")
+	if _, err := os.Stat(modulesDir); err != nil {
+		t.Skip("fixture node_modules not installed; run pnpm install in pbssr/examples/ssr-fixtures")
+	}
+	for _, dependency := range []string{"esbuild", "@tanstack/react-router", "@tanstack/react-query"} {
+		if _, err := os.Stat(filepath.Join(modulesDir, dependency)); err != nil {
+			t.Fatalf("%s not installed in fixture node_modules; run pnpm install --frozen-lockfile in pbssr/examples/ssr-fixtures: %v", dependency, err)
+		}
 	}
 
 	outFile := filepath.Join(t.TempDir(), "tanstack-app.cjs")
@@ -64,7 +68,7 @@ esbuild.build({
   process.exit(1);
 });
 `
-	cmd := exec.Command("node", "-e", script, outFile, placeAppModules)
+	cmd := exec.Command("node", "-e", script, outFile, modulesDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("failed to bundle tanstack-app.tsx: %v\n%s", err, string(out))
 	}
@@ -167,14 +171,12 @@ func TestTanStackRouterInGoja(t *testing.T) {
 func verifyTanStackJSDOMHydration(t *testing.T, ssrHTML string) {
 	t.Helper()
 
-	placeAppModules := filepath.Join("..", "..", "..", "place-app", "web", "node_modules")
-	if _, err := os.Stat(filepath.Join(placeAppModules, "jsdom")); err != nil {
-		t.Skip("jsdom not installed in place-app/web/node_modules")
-	}
-
-	absPlaceAppModules, err := filepath.Abs(placeAppModules)
+	modulesDir, err := filepath.Abs("node_modules")
 	if err != nil {
-		t.Fatalf("abs placeAppModules: %v", err)
+		t.Fatalf("resolve fixture node_modules: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(modulesDir, "jsdom")); err != nil {
+		t.Fatalf("jsdom not installed in fixture node_modules; run pnpm install --frozen-lockfile in pbssr/examples/ssr-fixtures: %v", err)
 	}
 
 	clientBundlePath := filepath.Join(t.TempDir(), "tanstack-client.cjs")
@@ -241,7 +243,7 @@ esbuild.build({
   process.exit(1);
 });
 `
-	buildCmd := exec.Command("node", "-e", buildScript, clientBundlePath, absPlaceAppModules)
+	buildCmd := exec.Command("node", "-e", buildScript, clientBundlePath, modulesDir)
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("failed to bundle tanstack client hydration entry: %v\n%s", err, string(out))
 	}
@@ -327,7 +329,7 @@ main().catch((err) => {
   process.exit(1);
 });
 `
-	runCmd := exec.Command("node", "-e", jsdomScript, htmlPath, clientBundlePath, absPlaceAppModules)
+	runCmd := exec.Command("node", "-e", jsdomScript, htmlPath, clientBundlePath, modulesDir)
 	if out, err := runCmd.CombinedOutput(); err != nil {
 		t.Fatalf("JSDOM hydration verification failed: %v\n%s", err, string(out))
 	}

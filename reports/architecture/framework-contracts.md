@@ -1,5 +1,9 @@
 # Framework contracts for PBSSR
 
+> **Historical provenance:** Issue and pull-request numbers in this report refer
+> to the original private development monorepo and are not publicly accessible
+> from this repository.
+
 Research checked against official documentation on 2026-12-05. Recommendations
 below describe a direction, not tested framework compatibility.
 
@@ -201,7 +205,7 @@ The non-streaming full-document path has Goja and browser integration coverage.
 The basic stream-handler experiment above does not establish deferred-loader streaming,
 progressive browser hydration, and cancellation together; verify those before adopting
 streaming for an application. The standalone example uses a `readable-stream`
-alias for the pinned TanStack versions. [#106](https://github.com/nedpals/playground/issues/106)
+alias for the pinned TanStack versions. #106
 tracks the original bundle failure.
 
 ### Standalone TanStack Router example
