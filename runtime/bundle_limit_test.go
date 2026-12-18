@@ -91,6 +91,9 @@ func (f trackedFS) Open(name string) (fs.File, error) {
 	if name != f.name || err != nil {
 		return file, err
 	}
+	if seeker, ok := f.file.reader.(io.Seeker); ok {
+		_, _ = seeker.Seek(0, io.SeekStart)
+	}
 	f.file.File = file
 	return f.file, nil
 }

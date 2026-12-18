@@ -335,6 +335,58 @@ for the full render (561.5x faster). The fixture uses
 `BundleFile(...).WithDevReload()`, so each cache hit still checks the bundle
 revision; caching removes the JS render and VM work regardless.
 
+### Revision-check isolation and streaming-digest fix (issue #274)
+
+Profiling `BenchmarkItems1000FullCachedHit` (`-benchtime=2s -memprofile`)
+isolated the ~1.4 MB/op allocation to `Bundle.read()` (`io.ReadAll` up to
+16 MiB) inside `Runtime.loadState()`, which accounted for 96.49% of total
+allocated space (`8097.69 MB` / `8392.31 MB`). Two changes resolved this:
+
+1. **Separated production vs dev-reload fixture benchmarks**: `itemsForBundle` in
+   `pbssr/examples/ssr-fixtures/items_1000_test.go` now uses an immutable
+   production bundle (`BundleFile(bundlePath)`), while
+   `BenchmarkItems1000FullCachedHitDevReload*` explicitly exercise
+   `.WithDevReload()`.
+2. **Streaming SHA-256 digest on unchanged dev-reload checks**: When
+   `b.devReload && old != nil`, `Runtime.loadState()` now calls `Bundle.digest()`
+   using a pooled 32 KiB buffer and `hash.Hash` (`sync.Pool`), returning `old`
+   immediately on digest match without allocating the full bundle buffer. Full
+   content-digest validation and `maxBundleBytes` / empty-bundle / I/O error
+   semantics are preserved; `Bundle.read()` + `sha256.Sum256(src)` still run on
+   changed bytes before compiling.
+
+Matched medians across `-count=5` on Apple M3 (`darwin/arm64`):
+
+| Benchmark | Median ns/op | Throughput | `B/op` | `allocs/op` |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchmarkItems1000FullCachedHit` (before, `WithDevReload`) | 329,488 | 3,035 req/s | 1,416,203 | 65 |
+| `BenchmarkItems1000FullCachedHitParallel` (before, `WithDevReload`) | 339,107 | 2,949 req/s | 1,416,202 | 65 |
+| `BenchmarkItems1000FullCachedHit` (after, immutable) | 2,221 | 450,248 req/s | 6,456 | 31 |
+| `BenchmarkItems1000FullCachedHitParallel` (after, immutable) | 1,432 | 698,324 req/s | 6,456 | 31 |
+| `BenchmarkItems1000FullCachedHitDevReload` (after, `WithDevReload`) | 244,594 | 4,088 req/s | 7,219 | 41 |
+| `BenchmarkItems1000FullCachedHitDevReloadParallel` (after, `WithDevReload`) | 250,934 | 3,985 req/s | 7,272 | 41 |
+| `BenchmarkItems1000SiteCachedHit` (immutable `MapFS`) | 4,129 | 242,189 req/s | 8,356 | 57 |
+| `BenchmarkItems1000SiteCachedHitRecorded` (immutable `MapFS`) | 37,731 | 26,503 req/s | 508,740 | 62 |
+| `BenchmarkItems1000SiteCachedHitParallel` (immutable `MapFS`) | 2,104 | 475,285 req/s | 8,355 | 57 |
+
+Isolated `CheckedRevision` and `ResponseCache` microbenchmarks (`-count=5`):
+
+| Benchmark | Median ns/op | `B/op` | `allocs/op` |
+| --- | ---: | ---: | ---: |
+| `BenchmarkCheckedRevisionImmutable` | 5.022 | 0 | 0 |
+| `BenchmarkCheckedRevisionDevReload/small` | 9,383 | 870 | 10 |
+| `BenchmarkCheckedRevisionDevReload/600KB` | 251,662 | 865 | 10 |
+| `BenchmarkResponseCacheLookupImmutable` | 1,261 | 1,232 | 20 |
+| `BenchmarkResponseCacheLookupDevReload` (600 KB) | 252,505 | 2,081 | 30 |
+| `BenchmarkResponseCacheInvalidate` | 16.43 | 0 | 0 |
+| `BenchmarkResponseCacheInvalidatePrefix` | 505.8 | 0 | 0 |
+| `BenchmarkResponseCachePurge` | 11.57 | 0 | 0 |
+
+Commands:
+- `cd pbssr/examples/ssr-fixtures && go test -run=^$ -bench='^BenchmarkItems1000(Full|Site)CachedHit' -benchmem -count=5 .`
+- `cd pbssr && go test -run=^$ -bench='^BenchmarkCheckedRevision' -benchmem -count=5 ./runtime`
+- `cd pbssr && go test -run=^$ -bench='^BenchmarkResponseCache' -benchmem -count=5 .`
+
 ## Practical recommendations
 
 1. **Use a compiled framework for large SSR listings when the component model
@@ -358,9 +410,10 @@ revision; caching removes the JS render and VM work regardless.
    22.119 ms on the escaping-heavy Unicode payload. Avoid hand-written
    per-character JS loops for large strings in Goja.
 4. **Keep public, repeatable pages on `ResponseCache`.** A cached hit took
-   about 0.3 ms in the fixture versus about 150 ms for a full render, even
-   with dev-reload bundle validation in the hit path. This remains the
-   largest single latency reduction for repeatable catalog traffic.
+   about 2.2 µs (450k req/s) on an immutable production bundle and about
+   0.24 ms under `WithDevReload()`, versus about 150 ms for a full render.
+   This remains the largest single latency reduction for repeatable catalog
+   traffic.
 5. **Treat PGO as workload-specific and verify it with repeated runs.** The
    same profile showed a 1.5% median reduction in one script run, a 0.45%
    regression on `FullPooled` in another, and a -0.6% median difference with
@@ -399,6 +452,7 @@ revision; caching removes the JS render and VM work regardless.
   binary; re-profile for other bundles. `GOGC` and `GOMEMLIMIT` numbers were
   measured with 4 concurrent slots and 4 logical CPUs; higher concurrency or
   other page sizes can shift both peak RSS and throughput.
-- Cached-hit measurements use the fixture's dev-reload bundle setting;
-  production builds without dev reload may have lower hit overhead, and this
-  report did not separately measure that configuration.
+- The original cached-hit section above measured the fixture before issue
+  #274 separated immutable production bundles from `WithDevReload()`; see
+  "Revision-check isolation and streaming-digest fix (issue #274)" for both
+  configurations measured side by side.

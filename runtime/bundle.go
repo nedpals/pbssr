@@ -2,12 +2,15 @@ package runtime
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"net/url"
 	"os"
+	"sync"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
@@ -16,7 +19,19 @@ import (
 const (
 	defaultBundleName = "entry-server.cjs"
 	maxBundleBytes    = 16 << 20
+	digestChunkBytes  = 32 << 10
 )
+
+type digestScratch struct {
+	buf [digestChunkBytes]byte
+	h   hash.Hash
+}
+
+var digestPool = sync.Pool{
+	New: func() any {
+		return &digestScratch{h: sha256.New()}
+	},
+}
 
 // ErrBundleTooLarge indicates that a JavaScript entry exceeds 16 MiB.
 var ErrBundleTooLarge = errors.New("pbssr: bundle exceeds 16 MiB")
@@ -130,6 +145,77 @@ func (b Bundle) read() ([]byte, error) {
 		return nil, fmt.Errorf("pbssr: empty bundle %q", b.name)
 	}
 	return data, nil
+}
+
+func (b Bundle) digest() ([sha256.Size]byte, error) {
+	var zero [sha256.Size]byte
+	var sum [sha256.Size]byte
+	var total int64
+	var err error
+	switch b.kind {
+	case bundleUnset:
+		return zero, bundleIOError("read", fs.ErrNotExist)
+	case bundleBytes:
+		if b.tooLarge {
+			return zero, ErrBundleTooLarge
+		}
+		if len(b.data) == 0 {
+			return zero, fmt.Errorf("pbssr: empty bundle %q", b.name)
+		}
+		return sha256.Sum256(b.data), nil
+	case bundleFS:
+		if b.files == nil || b.name == "." || !fs.ValidPath(b.name) {
+			return zero, fmt.Errorf("pbssr: invalid bundle filesystem or path %q", b.name)
+		}
+		sum, total, err = digestBundleFile(b.files.Open(b.name))
+	case bundleFile:
+		if b.name == "" {
+			return zero, errors.New("pbssr: empty bundle file path")
+		}
+		sum, total, err = digestBundleFile(os.Open(b.name))
+	}
+	if err != nil {
+		return zero, bundleIOError("read", err)
+	}
+	if total == 0 {
+		return zero, fmt.Errorf("pbssr: empty bundle %q", b.name)
+	}
+	return sum, nil
+}
+
+func digestBundleFile(f fs.File, err error) ([sha256.Size]byte, int64, error) {
+	var sum [sha256.Size]byte
+	if err != nil {
+		return sum, 0, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil && info.Size() > maxBundleBytes {
+		return sum, 0, ErrBundleTooLarge
+	}
+	scratch := digestPool.Get().(*digestScratch)
+	defer digestPool.Put(scratch)
+	scratch.h.Reset()
+
+	r := io.LimitReader(f, maxBundleBytes+1)
+	var total int64
+	for {
+		n, readErr := r.Read(scratch.buf[:])
+		if n > 0 {
+			total += int64(n)
+			if total > maxBundleBytes {
+				return sum, total, ErrBundleTooLarge
+			}
+			_, _ = scratch.h.Write(scratch.buf[:n])
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return sum, total, readErr
+		}
+	}
+	scratch.h.Sum(sum[:0])
+	return sum, total, nil
 }
 
 // Entries and external maps each get a separate budget. Stat can reject a

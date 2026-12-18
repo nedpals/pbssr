@@ -3,6 +3,8 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -438,4 +440,90 @@ func TestGenericRuntimeAndNewWithEntryCheck(t *testing.T) {
 			t.Fatalf("reload stats: %+v disposed=%d", st, disposed.Load())
 		}
 	})
+}
+
+func TestDevReloadSameSizeSameMtime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "entry.cjs")
+	const src1 = `var __PB_SSR__ = { version() { return 1; } };`
+	const src2 = `var __PB_SSR__ = { version() { return 2; } };`
+	if len(src1) != len(src2) {
+		t.Fatalf("test setup error: len(src1)=%d != len(src2)=%d", len(src1), len(src2))
+	}
+	if err := os.WriteFile(path, []byte(src1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtime := info.ModTime()
+
+	r := runtime.New(runtime.Config{
+		Execution: runtime.Pooled(),
+		Bundle:    runtime.BundleFile(path).WithDevReload(),
+	})
+	defer r.Close()
+
+	assertBundleVersion(t, r, 1)
+	if rev, err := r.CheckedRevision(t.Context()); err != nil || rev != 1 {
+		t.Fatalf("unchanged CheckedRevision: rev=%d err=%v", rev, err)
+	}
+
+	if err := os.WriteFile(path, []byte(src2), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+
+	rev, err := r.CheckedRevision(t.Context())
+	if err != nil || rev != 2 {
+		t.Fatalf("same-size same-mtime CheckedRevision: rev=%d err=%v", rev, err)
+	}
+	assertBundleVersion(t, r, 2)
+}
+
+func TestDevReloadEmptyAndOversizedKeepPublishedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "entry.cjs")
+	if err := os.WriteFile(path, []byte(bundleV1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := runtime.New(runtime.Config{
+		Execution: runtime.Pooled(),
+		Bundle:    runtime.BundleFile(path).WithDevReload(),
+	})
+	defer r.Close()
+
+	assertBundleVersion(t, r, 1)
+	before := r.Stats()
+
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if rev, err := r.CheckedRevision(t.Context()); rev != 0 || err == nil || !strings.Contains(err.Error(), "empty bundle") {
+		t.Fatalf("empty bundle CheckedRevision: rev=%d err=%v", rev, err)
+	}
+	if st := r.Stats(); r.Revision() != 1 || st.IdleVMs != 1 || st.VMCreations != before.VMCreations {
+		t.Fatalf("empty bundle corrupted published state: rev=%d stats=%+v", r.Revision(), st)
+	}
+
+	if err := os.Truncate(path, bundleLimit+1); err != nil {
+		t.Fatal(err)
+	}
+	if rev, err := r.CheckedRevision(t.Context()); rev != 0 || !errors.Is(err, runtime.ErrBundleTooLarge) {
+		t.Fatalf("oversized bundle CheckedRevision: rev=%d err=%v", rev, err)
+	}
+	if st := r.Stats(); r.Revision() != 1 || st.IdleVMs != 1 || st.VMCreations != before.VMCreations {
+		t.Fatalf("oversized bundle corrupted published state: rev=%d stats=%+v", r.Revision(), st)
+	}
+
+	if err := os.WriteFile(path, []byte(bundleV1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rev, err := r.CheckedRevision(t.Context()); err != nil || rev != 1 {
+		t.Fatalf("restored bundle CheckedRevision: rev=%d err=%v", rev, err)
+	}
+	if st := r.Stats(); st.VMCreations != before.VMCreations {
+		t.Fatalf("restored original bytes created extra VM: before=%+v after=%+v", before, st)
+	}
 }

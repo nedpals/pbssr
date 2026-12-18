@@ -170,9 +170,17 @@ func newItems1000RendererForBundle(payloadRaw []byte, bundlePath string) *pbssr.
 	return itemsForBundle(payloadRaw, bundlePath, pbruntime.Pooled())
 }
 func itemsForBundle(payloadRaw []byte, bundlePath string, e pbruntime.Execution) *pbssr.Renderer {
+	return itemsForBundleSource(payloadRaw, pbruntime.BundleFile(bundlePath), e)
+}
+
+func itemsRendererDevReload(payloadRaw []byte, e pbruntime.Execution) *pbssr.Renderer {
+	return itemsForBundleSource(payloadRaw, pbruntime.BundleFile(items1000BundlePath).WithDevReload(), e)
+}
+
+func itemsForBundleSource(payloadRaw []byte, bundle pbruntime.Bundle, e pbruntime.Execution) *pbssr.Renderer {
 	return pbssr.New(pbssr.Config{
 		Runtime: pbruntime.Config{
-			Bundle:         pbruntime.BundleFile(bundlePath).WithDevReload(),
+			Bundle:         bundle,
 			RenderTimeout:  10 * time.Second,
 			Execution:      e,
 			MaxConcurrent:  4,
@@ -296,9 +304,10 @@ func TestItems1000CachedPath(t *testing.T) {
 	payloadRaw := mustMarshalProfilePayload(t, buildProfilePayload(items1000Count))
 
 	for _, tc := range []struct {
-		name   string
-		opts   pbssr.FetchOptions
-		pooled bool
+		name      string
+		opts      pbssr.FetchOptions
+		pooled    bool
+		devReload bool
 	}{
 		{
 			name:   "pooled",
@@ -309,13 +318,24 @@ func TestItems1000CachedPath(t *testing.T) {
 			name: "fresh",
 			opts: pbssr.FetchOptions{},
 		},
+		{
+			name:      "pooled-dev-reload",
+			opts:      pbssr.FetchOptions{},
+			pooled:    true,
+			devReload: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			execution := pbruntime.Fresh()
 			if tc.pooled {
 				execution = pbruntime.Pooled()
 			}
-			r := itemsRenderer(payloadRaw, execution)
+			var r *pbssr.Renderer
+			if tc.devReload {
+				r = itemsRendererDevReload(payloadRaw, execution)
+			} else {
+				r = itemsRenderer(payloadRaw, execution)
+			}
 			t.Cleanup(func() { _ = r.Close() })
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -349,9 +369,14 @@ func TestItems1000CachedPath(t *testing.T) {
 			if firstStatus != pbssr.CacheMiss {
 				t.Fatalf("first fetch status = %q, want %q", firstStatus, pbssr.CacheMiss)
 			}
+			beforeHit := r.Stats()
 			second, secondStatus := fetch()
 			if secondStatus != pbssr.CacheHit {
 				t.Fatalf("second fetch status = %q, want %q", secondStatus, pbssr.CacheHit)
+			}
+			afterHit := r.Stats()
+			if afterHit.TotalRenders != beforeHit.TotalRenders || afterHit.VMCreations != beforeHit.VMCreations {
+				t.Fatalf("cache hit changed runtime stats: before=%+v after=%+v", beforeHit, afterHit)
 			}
 			if !bytes.Equal(first, second) {
 				t.Fatalf("cached response differs from rendered response")
@@ -522,6 +547,64 @@ func BenchmarkItems1000FullCachedHitParallel(b *testing.B) {
 			closeErr := res.Body.Close()
 			if status != pbssr.CacheHit || readErr != nil || closeErr != nil || res.StatusCode != http.StatusOK || n != int64(pageLen) {
 				b.Errorf("cached parallel hit read: statusKind=%q status=%d bytes=%d want=%d readErr=%v closeErr=%v", status, res.StatusCode, n, pageLen, readErr, closeErr)
+				return
+			}
+		}
+	})
+	b.StopTimer()
+	b.ReportMetric(float64(len(payloadRaw)), "json-B")
+	b.ReportMetric(float64(pageLen), "page-B")
+}
+
+func BenchmarkItems1000FullCachedHitDevReload(b *testing.B) {
+	payloadRaw := mustMarshalProfilePayload(b, buildProfilePayload(items1000Count))
+	ensureBuilt(b)
+	r := itemsRendererDevReload(payloadRaw, pbruntime.Pooled())
+	b.Cleanup(func() { _ = r.Close() })
+	if err := r.Warmup(context.Background(), 4); err != nil {
+		b.Fatalf("warmup: %v", err)
+	}
+	cache := newItems1000Cache(r)
+	b.Cleanup(func() { _ = cache.Close() })
+
+	opts := pbssr.FetchOptions{}
+	pageLen := warmItems1000Cache(b, cache, opts)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	runItems1000CachedHit(b, cache, opts, pageLen)
+	b.StopTimer()
+	b.ReportMetric(float64(len(payloadRaw)), "json-B")
+	b.ReportMetric(float64(pageLen), "page-B")
+}
+
+func BenchmarkItems1000FullCachedHitDevReloadParallel(b *testing.B) {
+	payloadRaw := mustMarshalProfilePayload(b, buildProfilePayload(items1000Count))
+	ensureBuilt(b)
+	r := itemsRendererDevReload(payloadRaw, pbruntime.Pooled())
+	b.Cleanup(func() { _ = r.Close() })
+	if err := r.Warmup(context.Background(), 4); err != nil {
+		b.Fatalf("warmup: %v", err)
+	}
+	cache := newItems1000Cache(r)
+	b.Cleanup(func() { _ = cache.Close() })
+
+	opts := pbssr.FetchOptions{}
+	pageLen := warmItems1000Cache(b, cache, opts)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			res, status, err := cache.FetchWithStatus(items1000Request("full"), opts)
+			if err != nil {
+				b.Errorf("cached parallel dev-reload hit fetch: %v", err)
+				return
+			}
+			n, readErr := io.Copy(io.Discard, res.Body)
+			closeErr := res.Body.Close()
+			if status != pbssr.CacheHit || readErr != nil || closeErr != nil || res.StatusCode != http.StatusOK || n != int64(pageLen) {
+				b.Errorf("cached parallel dev-reload hit read: statusKind=%q status=%d bytes=%d want=%d readErr=%v closeErr=%v", status, res.StatusCode, n, pageLen, readErr, closeErr)
 				return
 			}
 		}

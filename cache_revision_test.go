@@ -295,3 +295,166 @@ func TestCacheRejectsInvalidEntryBeforeHit(t *testing.T) {
 		t.Fatalf("replacement stats: before=%+v after=%+v rev=%d", before, st, r.Runtime().Revision())
 	}
 }
+
+func TestCacheDevReloadSameSizeSameMtime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bundle.cjs")
+	const src1 = `globalThis.__PB_SSR__ = {fetch(){ return new Response("gen-1") }}`
+	const src2 = `globalThis.__PB_SSR__ = {fetch(){ return new Response("gen-2") }}`
+	if len(src1) != len(src2) {
+		t.Fatalf("test setup error: len(src1)=%d != len(src2)=%d", len(src1), len(src2))
+	}
+	if err := os.WriteFile(path, []byte(src1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtime := info.ModTime()
+
+	r := New(Config{
+		Runtime: runtime.Config{
+			Execution: runtime.Pooled(),
+			Bundle:    runtime.BundleFile(path).WithDevReload(),
+		},
+	})
+	defer r.Close()
+	c := NewResponseCache(r, CacheConfig{TTL: time.Hour})
+	defer c.Close()
+
+	checkCachePage(t, c, CacheMiss, "gen-1")
+	beforeHit := r.Stats()
+	checkCachePage(t, c, CacheHit, "gen-1")
+	if afterHit := r.Stats(); afterHit.TotalRenders != beforeHit.TotalRenders || afterHit.VMCreations != beforeHit.VMCreations {
+		t.Fatalf("cache hit changed runtime stats: before=%+v after=%+v", beforeHit, afterHit)
+	}
+
+	if err := os.WriteFile(path, []byte(src2), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+
+	checkCachePage(t, c, CacheMiss, "gen-2")
+	if r.Runtime().Revision() != 2 {
+		t.Fatalf("revision = %d, want 2", r.Runtime().Revision())
+	}
+	beforeHit2 := r.Stats()
+	checkCachePage(t, c, CacheHit, "gen-2")
+	if afterHit2 := r.Stats(); afterHit2.TotalRenders != beforeHit2.TotalRenders || afterHit2.VMCreations != beforeHit2.VMCreations {
+		t.Fatalf("second-gen cache hit changed runtime stats: before=%+v after=%+v", beforeHit2, afterHit2)
+	}
+}
+
+func TestCacheConcurrentDevReloadAndCheckedRevisionRace(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bundle.cjs")
+	writeAtomic := func(body string) error {
+		tmp := filepath.Join(dir, fmt.Sprintf("bundle-%d.tmp", time.Now().UnixNano()))
+		src := fmt.Sprintf(`globalThis.__PB_SSR__ = {fetch(){ return new Response(%q) }}`, body)
+		if err := os.WriteFile(tmp, []byte(src), 0600); err != nil {
+			return err
+		}
+		return os.Rename(tmp, path)
+	}
+	if err := writeAtomic("gen-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New(Config{
+		Runtime: runtime.Config{
+			Execution:     runtime.Pooled(),
+			MaxConcurrent: 4,
+			Bundle:        runtime.BundleFile(path).WithDevReload(),
+		},
+	})
+	defer r.Close()
+	c := NewResponseCache(r, CacheConfig{TTL: time.Hour})
+	defer c.Close()
+
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; !stop.Load(); i++ {
+			gen := "gen-1"
+			if i%2 == 1 {
+				gen = "gen-2"
+			}
+			if err := writeAtomic(gen); err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				if _, err := r.Runtime().CheckedRevision(t.Context()); err != nil && !strings.Contains(err.Error(), "superseded") {
+					select {
+					case errCh <- err:
+					default:
+					}
+					return
+				}
+			}
+		}()
+	}
+
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				res, _, err := c.FetchWithStatus(httptest.NewRequest(http.MethodGet, "/page", nil), FetchOptions{})
+				if err != nil {
+					if strings.Contains(err.Error(), "superseded") {
+						continue
+					}
+					select {
+					case errCh <- err:
+					default:
+					}
+					return
+				}
+				body := readBodyString(t, res)
+				if body != "gen-1" && body != "gen-2" {
+					select {
+					case errCh <- fmt.Errorf("unexpected body %q", body):
+					default:
+					}
+					return
+				}
+			}
+		}()
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	stop.Store(true)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	if err := writeAtomic("gen-final"); err != nil {
+		t.Fatal(err)
+	}
+	checkCachePage(t, c, CacheMiss, "gen-final")
+	beforeHit := r.Stats()
+	checkCachePage(t, c, CacheHit, "gen-final")
+	if afterHit := r.Stats(); afterHit.TotalRenders != beforeHit.TotalRenders || afterHit.VMCreations != beforeHit.VMCreations {
+		t.Fatalf("final cache hit changed runtime stats: before=%+v after=%+v", beforeHit, afterHit)
+	}
+}

@@ -390,6 +390,15 @@ func (r *Runtime) loadState() (bundleLoad, string, error) {
 	// validation of a different, earlier snapshot.
 	pending := r.pending
 	r.pending = nil
+	if b.devReload && old != nil {
+		sum, err := b.digest()
+		if err != nil {
+			return bundleLoad{}, bundleLoadRejectReason(err), err
+		}
+		if old.digest == sum {
+			return bundleLoad{state: old}, "", nil
+		}
+	}
 	st := &bundleState{}
 	src, err := b.read()
 	if err != nil {
