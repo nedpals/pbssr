@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,62 @@ func mustMarshalProfilePayload(tb testing.TB, payload profileItemsPayload) []byt
 	return raw
 }
 
+func buildEscapingProfilePayload(count int) profileItemsPayload {
+	items := make([]profileItem, count)
+	for i := range items {
+		id := i + 1
+		items[i] = profileItem{
+			ID:       id,
+			Title:    fmt.Sprintf("Field <Gear> & \"Model\" 'é' %04d 🧵🚀 東京", id),
+			Category: `Outdoor & <Camp> "Gear" 'Café' 中文`,
+			Price:    float64(19+id%480) + float64(id%100)/100,
+			Rating:   float64(30+id%20) / 10,
+			Stock:    id % 37,
+			Summary:  `Lightweight <b>carry</b> & "weather" 'ready' </script><img src=x onerror=alert(1)> Café naïve 日本語 🔥`,
+		}
+	}
+	return profileItemsPayload{
+		GeneratedAt: `2026-12-15T00:00:00.000Z & "<safe>" '東京'`,
+		Total:       count,
+		Items:       items,
+	}
+}
+
+func marshalProfilePayloadNoEscapeHTML(payload profileItemsPayload) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(payload); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+func mustMarshalProfilePayloadNoEscapeHTML(tb testing.TB, payload profileItemsPayload) []byte {
+	tb.Helper()
+	raw, err := marshalProfilePayloadNoEscapeHTML(payload)
+	if err != nil {
+		tb.Fatalf("marshal escaping items payload: %v", err)
+	}
+	return raw
+}
+
+var (
+	escapingItemsPayloadOnce sync.Once
+	escapingItemsPayloadRaw  []byte
+)
+
+func items1000EscapingPayloadRaw() []byte {
+	escapingItemsPayloadOnce.Do(func() {
+		raw, err := marshalProfilePayloadNoEscapeHTML(buildEscapingProfilePayload(items1000Count))
+		if err != nil {
+			panic(fmt.Sprintf("marshal escaping items payload: %v", err))
+		}
+		escapingItemsPayloadRaw = raw
+	})
+	return escapingItemsPayloadRaw
+}
+
 func newItems1000Handler(payloadRaw []byte) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/items", func(w http.ResponseWriter, r *http.Request) {
@@ -91,9 +148,13 @@ func newItems1000Handler(payloadRaw []byte) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		raw := payloadRaw
+		if r.URL.Query().Get("charset") == "escape" {
+			raw = items1000EscapingPayloadRaw()
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", strconv.Itoa(len(payloadRaw)))
-		_, _ = w.Write(payloadRaw)
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+		_, _ = w.Write(raw)
 	})
 	return mux
 }

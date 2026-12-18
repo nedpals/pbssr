@@ -1,0 +1,404 @@
+# Compiled SSR and Go runtime tuning benchmarks (2026-12-18)
+
+This report records local measurements for the 1,000-item and 20-item SSR
+catalog fixtures on top of PR A (`pbssr/goja-upgrade-and-fast-paths`). It
+covers the Goja `33019b5bd0fd` and streaming coalescing rebaseline, compiled
+framework variants (Preact precompiled JSX, Svelte 5, SolidJS, Vue 3 compiled
+SFC, and a plain fast-escape variant), an escaping-heavy Unicode payload, and
+Go PGO, `GOGC`, and `GOMEMLIMIT` experiments.
+
+All numbers below were measured on this machine. No values are estimated or
+carried over from the earlier 2026-12-15 profile. That profile remains the
+historical reference for the pre-PR-A baseline in
+[profiling-1000-items.md](profiling-1000-items.md).
+
+## Environment and reproduction
+
+- Date: 2026-12-18.
+- Hardware: Apple M3, 8 physical CPUs and 8 logical CPUs, arm64.
+- OS: macOS 14.6.1 (Darwin 23.6.0).
+- Go: `go1.27.0 darwin/arm64` (module-selected toolchain). Benchmarks used
+  `-cpu=4`.
+- Goja: `github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd` on the
+  measured branch. The pre-PR-A rebaseline checkout used
+  `v0.0.0-20261117132507-c18a77e471d9`.
+- Node: `v24.18.0`. pnpm: `11.9.0`.
+- Fixture packages: React 19.3.1, react-dom 19.3.1, Preact 10.29.8,
+  preact-render-to-string 6.8.3, Svelte 5.61.1,
+  `@sveltejs/vite-plugin-svelte` 6.2.4, SolidJS 1.9.21, vite-plugin-solid
+  2.11.10, Vue 3.5.47, `@vue/server-renderer` 3.5.47, Vite 6.4.6, esbuild
+  0.25.12, TypeScript 5.9.3.
+- Host conditions: shared machine, with reported load averages around 2.2 to
+  2.6 during the measurements. Treat run-to-run variation as part of the
+  result.
+
+From `pbssr/`:
+
+```sh
+pnpm install --frozen-lockfile && pnpm run build
+cd examples/ssr-fixtures
+pnpm install --frozen-lockfile && pnpm run build
+PBSSR_REQUIRE_FIXTURES=1 go vet ./...
+PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 ./...
+```
+
+Variant benchmarks and phase reports:
+
+```sh
+cd pbssr/examples/ssr-fixtures
+
+go test -run '^$' -bench '^BenchmarkItems1000RenderVariants$' \
+  -benchmem -benchtime=500ms -count=5 -cpu=4 .
+
+PBSSR_PROFILE_ITEMS=1 PBSSR_PROFILE_ITERS=20 PBSSR_PROFILE_WARMUP=3 \
+  go test -count=1 -cpu=4 -run '^TestProfileItems1000RenderVariants$' -v .
+
+PBSSR_PROFILE_ITEMS=1 PBSSR_PROFILE_ITERS=20 PBSSR_PROFILE_WARMUP=3 \
+  go test -count=1 -cpu=4 -run '^TestProfileItems1000$' -v .
+```
+
+The variant benchmark runs 33 subbenchmarks: 8 base renderers at 1,000 items
+and `?limit=20`, each on the standard ASCII payload and on `?charset=escape`,
+plus the existing `react-limit-100` case. Each table row uses the median of 5
+benchmark runs for `ns/op`, `B/op`, and `allocs/op`. The profile wall p50 uses
+the separate 20-iteration report with 3 warmups.
+
+The component implementation and build notes are in
+[Compiled SSR variants](#compiled-ssr-variants) below. The Go PGO and GC
+experiments use the reproducible script added in this change:
+
+```sh
+cd pbssr
+./scripts/bench-pgo-gc.sh
+```
+
+The script writes raw runs, `cpu.pprof`, and summaries under the gitignored
+`pbssr/.profiles/pgo-gc/` directory. Its defaults are `-cpu=4`, a fresh CPU
+profile from 20 iterations of `BenchmarkItems1000FullPooled`, PGO comparison
+at `-benchtime=500ms -count=6`, and GC runs of
+`BenchmarkItems1000FullParallel` at `-benchtime=750ms -count=3`.
+
+## Goja PR #925 and streaming coalescing rebaseline
+
+To measure the PR A change on the same host, the pre-PR-A tree at `6ab6a388`
+was extracted with `git archive` into a temporary directory, its fixture was
+built with the same installed package versions, and the same benchmark
+commands were run against both trees:
+
+```sh
+go test -run '^$' -bench '^BenchmarkItems1000FullPooled$' \
+  -benchmem -benchtime=500ms -count=5 -cpu=4 .
+go test -run '^$' -bench '^BenchmarkItems1000RenderVariants$/^react$' \
+  -benchmem -benchtime=500ms -count=5 -cpu=4 .
+go test -run '^$' -bench '^BenchmarkItems1000StreamServeFetch$' \
+  -benchmem -benchtime=500ms -count=5 -cpu=4 .
+```
+
+Each row is the median of 5 runs. Allocation bytes are reported as `B/op`;
+allocation object counts are reported separately as `allocs/op`.
+
+| Benchmark | Metric | `c18a77e` baseline (`6ab6a388`) | `33019b5bd0fd` (PR A) | Delta |
+| --- | --- | ---: | ---: | ---: |
+| `BenchmarkItems1000FullPooled` | wall time | 167.940 ms | 150.510 ms | -10.4% |
+| `BenchmarkItems1000FullPooled` | `B/op` | 98,252,685 | 64,665,872 | -34.2% |
+| `BenchmarkItems1000FullPooled` | `allocs/op` | 2,130,217 | 1,566,247 | -26.5% |
+| `BenchmarkItems1000RenderVariants/react` | wall time | 167.005 ms | 150.213 ms | -10.1% |
+| `BenchmarkItems1000RenderVariants/react` | `B/op` | 98,252,260 | 64,664,698 | -34.2% |
+| `BenchmarkItems1000RenderVariants/react` | `allocs/op` | 2,130,201 | 1,566,232 | -26.5% |
+| `BenchmarkItems1000StreamServeFetch` | wall time | 250.468 ms | 202.976 ms | -19.0% |
+| `BenchmarkItems1000StreamServeFetch` | `B/op` | 162,157,984 | 82,862,632 | -48.9% |
+| `BenchmarkItems1000StreamServeFetch` | `allocs/op` | 5,338,064 | 3,291,240 | -38.3% |
+| `BenchmarkItems1000StreamServeFetch` | `writes+flushes` | 302 | 42 | -86.1% |
+
+The streaming row is 302 writes plus flushes in the baseline (151 writes and
+151 flushes) versus 42 in the new code. The phase report confirms the split is
+21 writes and 21 flushes, with TTFB p50 of 0.851 ms and total wall p50 of
+204.160 ms. The benchmark's average TTFB metric moved from 1.153 ms to
+1.165 ms, which is within run-to-run noise; coalescing reduced the number of
+write and flush round trips without changing the early shell flush. The Goja
+upgrade also removed a large share of allocation bytes on the React page
+(34.2% lower) and on the streamed page (48.9% lower), while allocation object
+counts fell 26.5% and 38.3% respectively.
+
+## Compiled SSR variants
+
+### Mechanisms and implementation notes
+
+- **`preact-precompiled`**: `@pracht/preact-ssr-precompile` 0.2.0 was checked
+  before writing a local transform. Its package metadata requires
+  `vite ^8.0.0`, and its implementation imports `parseSync` from `vite`. This
+  fixture uses Vite 6.4.6, whose exports include `parseAst` and `parseAstAsync`
+  but no `parseSync`, so the package was not compatible with the existing
+  fixture pipeline and was not added. Instead, `build.mjs` contains a minimal
+  build-time TypeScript AST transform for the fixture's intrinsic JSX
+  elements. It emits `jsxTemplate([...], ...)` calls using the official
+  `jsxTemplate`, `jsxAttr`, and `jsxEscape` exports of `preact/jsx-runtime`
+  from Preact 10.29.8, and leaves component elements on esbuild's regular
+  automatic Preact JSX runtime. The built bundle contains two template arrays
+  (`__pb_tpl_1` and `__pb_tpl_2`) and helper calls. Its output is 489,913 bytes,
+  matching standard Preact, and the DOM projection test agrees with standard
+  Preact.
+- **`svelte`**: `src/items-svelte/Items1000.svelte` is compiled by the existing
+  `@sveltejs/vite-plugin-svelte` pipeline in `build.mjs` with the same Goja
+  server plugin already used by the Svelte app fixture. The entry uses
+  `render` from `svelte/server`. The 498,946-byte response includes Svelte's
+  hydration and whitespace markers.
+- **`solid`**: `src/items-solid/Items1000.tsx` is compiled by the existing
+  `vite-plugin-solid` pipeline with `solid({ ssr: true })` and rendered with
+  `renderToString` from `solid-js/web`. Solid adds hydration attributes such
+  as `data-hk`, which explains the larger 522,826-byte response; the semantic
+  catalog DOM matches the other variants.
+- **`vue-sfc`**: `src/items-vue/Items1000.vue` is a real `.vue` single-file
+  component compiled at build time with the already installed
+  `vue/compiler-sfc` 3.5.47. `compileScript` runs with `inlineTemplate: true`
+  and `templateOptions: { ssr: true }`, producing Vue's optimized
+  string-concatenation `ssrRender` function that uses `_push`,
+  `ssrRenderAttrs`, `ssrInterpolate`, and `ssrRenderList` from
+  `vue/server-renderer`. The fixture renders through `createSSRApp` and
+  `renderToString`; no handwritten `h()` template is used. The 489,929-byte
+  response includes Vue's `v-for` fragment markers.
+- **`plain-fast`**: `src/items-1000-plain-fast.ts` imports the production
+  `escapeHtml`, `escapeRawBootstrapJson`, and `serializeBootstrap` helpers from
+  `pbssr/js/server.ts` (`../../../js/server.ts` in the fixture). When the
+  request is unpaginated, the bootstrap reuses the raw JSON text returned by
+  `/api/items` and passes it through `escapeRawBootstrapJson` without a second
+  `JSON.stringify`. When `?limit=` slices the payload, it falls back to
+  `serializeBootstrap(pagePayload)`. The markup uses the same `.map(...).join`
+  shape as the legacy plain variant so the escaping and bootstrap helpers are
+  the main difference.
+- **`plain`**: the existing legacy variant, with the 5-regex `escapeHTML`
+  helper in `items-1000-shared.ts` and `escapeScriptJSON` for the bootstrap.
+- **Escaping-heavy payload**: the fixture API serves a deterministic payload
+  when the request includes `?charset=escape`. The payload embeds `&`, `<`,
+  `>`, `"`, `'`, `</script><img src=x onerror=alert(1)>`, emoji, CJK text, and
+  accented UTF-8 in item titles, categories, summaries, and `generatedAt`.
+  The API handler serializes this payload with `SetEscapeHTML(false)` so the
+  raw JSON contains literal `<`, `>`, and `&` characters; renderers and the
+  bootstrap path must escape them safely. `TestItems1000CompiledVariants`
+  checks all five new variants at 1,000 and 20 items on both payloads,
+  validates `__PB_SSR_DATA__` JSON, asserts the semantic DOM structure against
+  standard Preact and the expected payload, and verifies escaping safety (one
+  `<script` and one `</script>` occurrence, no literal `<img>` element, no
+  event handler attributes, and no raw `<`, `>`, or `&` in the bootstrap
+  script).
+- **20-item cases**: `?limit=20` still fetches and parses the full
+  198,668-byte standard API JSON, then slices the rendered items and truncates
+  the bootstrap payload while keeping `data-total="1000"`.
+
+### 1,000-item ASCII catalog
+
+| Variant | Profile wall p50 (ms) | Bench median (ms) | `B/op` | `allocs/op` | Body bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| React 19 | 150.655 | 150.079 | 64,662,234 | 1,566,222 | 497,929 |
+| Preact 10 | 85.844 | 85.240 | 83,004,940 | 1,348,674 | 489,913 |
+| Preact precompiled | 22.381 | 22.262 | 21,972,175 | 227,227 | 489,913 |
+| SolidJS | 14.836 | 14.621 | 14,208,856 | 215,963 | 522,826 |
+| Svelte 5 | 10.056 | 10.011 | 11,210,144 | 138,200 | 498,946 |
+| Vue 3 compiled SFC | 9.092 | 9.125 | 11,290,016 | 115,365 | 489,929 |
+| Plain JS legacy regex | 13.304 | 13.846 | 24,045,202 | 282,243 | 489,913 |
+| Plain JS fast escape + raw bootstrap | 4.383 | 4.061 | 6,957,334 | 62,148 | 489,913 |
+
+### 20-item ASCII catalog
+
+| Variant | Profile wall p50 (ms) | Bench median (ms) | `B/op` | `allocs/op` | Body bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| React 19 | 5.559 | 5.357 | 4,381,393 | 67,685 | 10,261 |
+| Preact 10 | 3.826 | 3.682 | 3,565,936 | 67,219 | 10,085 |
+| Preact precompiled | 2.158 | 2.401 | 2,310,392 | 44,510 | 10,085 |
+| SolidJS | 2.035 | 2.317 | 2,275,934 | 44,325 | 10,736 |
+| Svelte 5 | 1.953 | 2.238 | 2,147,166 | 43,010 | 10,298 |
+| Vue 3 compiled SFC | 2.111 | 2.407 | 2,699,236 | 43,146 | 10,101 |
+| Plain JS legacy regex | 2.170 | 2.182 | 2,252,140 | 45,513 | 10,085 |
+| Plain JS fast escape + raw bootstrap | 1.834 | 2.047 | 1,923,823 | 41,538 | 10,085 |
+
+### Escaping-heavy Unicode payload, 1,000 items
+
+| Variant | Profile wall p50 (ms) | Bench median (ms) | `B/op` | `allocs/op` | Body bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| React 19 | 210.046 | 208.222 | 112,602,677 | 1,801,548 | 856,010 |
+| Preact 10 | 141.513 | 140.157 | 131,355,680 | 1,693,034 | 799,981 |
+| Preact precompiled | 73.993 | 73.570 | 66,028,440 | 389,539 | 799,981 |
+| SolidJS | 32.217 | 32.334 | 57,816,559 | 364,297 | 802,891 |
+| Svelte 5 | 28.123 | 27.791 | 55,225,171 | 295,557 | 779,014 |
+| Vue 3 compiled SFC | 61.598 | 60.982 | 60,440,192 | 353,870 | 842,008 |
+| Plain JS legacy regex | 35.525 | 35.723 | 82,202,896 | 563,709 | 841,992 |
+| Plain JS fast escape + raw bootstrap | 22.035 | 22.119 | 53,223,995 | 287,489 | 841,992 |
+
+### Escaping-heavy Unicode payload, 20 items
+
+| Variant | Profile wall p50 (ms) | Bench median (ms) | `B/op` | `allocs/op` | Body bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| React 19 | 7.682 | 7.712 | 6,272,602 | 78,476 | 17,504 |
+| Preact 10 | 5.748 | 5.717 | 5,455,493 | 80,143 | 16,355 |
+| Preact precompiled | 4.541 | 4.525 | 4,120,915 | 53,833 | 16,355 |
+| SolidJS | 3.616 | 3.872 | 4,084,360 | 53,387 | 16,403 |
+| Svelte 5 | 3.734 | 3.696 | 3,954,964 | 52,245 | 15,968 |
+| Vue 3 compiled SFC | 4.527 | 4.410 | 4,605,189 | 53,975 | 17,222 |
+| Plain JS legacy regex | 3.641 | 3.687 | 4,321,449 | 57,228 | 17,206 |
+| Plain JS fast escape + raw bootstrap | 3.427 | 3.465 | 3,781,879 | 51,786 | 17,206 |
+
+### Observations
+
+- At 1,000 items on the ASCII payload, Vue 3 compiled SFC (9.092 ms wall
+  p50), Svelte 5 (10.056 ms), and SolidJS (14.836 ms) are 10x to 16x faster
+  than React 19 (150.655 ms) and allocate 11.2 MB to 14.2 MB per render versus
+  64.7 MB for React. Precompiled Preact reduces the Preact 10 route from
+  85.844 ms to 22.381 ms (3.8x faster) and from 83.0 MB to 22.0 MB `B/op`
+  (73.5% lower), while staying close to the standard Preact component source
+  model.
+- The `plain-fast` variant uses `pbssr/js/server.ts` helpers backed by
+  Goja-native `RegExp.test()` fast paths and single-pass `replace()` with
+  static lookup maps (updated in PR A commit `1a0e631e`). On the 1,000-item
+  ASCII payload, `plain-fast` drops to 4.383 ms wall p50 (4.061 ms bench
+  median), 6.96 MB `B/op`, and 62,148 `allocs/op`, beating legacy `plain` by
+  3.3x on time, 71% on bytes, and 78% on allocations (render 1.357 ms and
+  serialize 0.823 ms versus 8.122 ms and 3.080 ms in legacy `plain`). An
+  earlier PR A draft used per-character `charCodeAt` JS loops in `server.ts`,
+  which regressed `plain-fast` to 72.954 ms ASCII and 120.333 ms escaping-heavy
+  because Goja interprets JS character loops whereas `RegExp.test()` and
+  `replace()` execute inside compiled Go. Switching to `RegExp.test()` plus a
+  static lookup map kept the zero-allocation clean-ASCII fast path while making
+  escaping-heavy 1,000-item rendering 22.035 ms p50 (22.119 ms bench median),
+  the fastest variant on both payloads.
+- The escaping-heavy payload slows every renderer and grows the output as
+  expected. `plain-fast` (22.035 ms), Svelte 5 (28.123 ms), and SolidJS
+  (32.217 ms) lead the 1,000-item escaping workload, followed by legacy plain
+  (35.525 ms), Vue SFC (61.598 ms), precompiled Preact (73.993 ms), Preact 10
+  (141.513 ms), and React 19 (210.046 ms). React's markup grows from 497,929 to
+  856,010 bytes because entity escaping expands the payload-bearing fields. The
+  escaping tests confirm that each variant keeps the injected `</script>` text
+  inside escaped text or JSON `\u003c` escapes.
+- At 20 items, most compiled variants cluster around 2.0 ms to 2.4 ms bench
+  median, with React at 5.357 ms and legacy plain at 2.182 ms. At this small
+  size, the fixed fetch, parse, and document overhead is a larger share of
+  total time. The escaping 20-item cases show the same ordering trend.
+
+## Go PGO and GOGC / GOMEMLIMIT results
+
+### PGO (`-pgo=off` versus `-pgo=cpu.pprof`)
+
+The script collects a fresh profile from `BenchmarkItems1000FullPooled` and
+then runs each benchmark 6 times with `-benchtime=500ms -cpu=4`. Values are
+medians across the 6 runs.
+
+| Benchmark | `-pgo=off` median | `-pgo=profile` median | Delta | `B/op` off / on | `allocs/op` off / on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BenchmarkItems1000FullPooled` | 149.306 ms | 149.973 ms | +0.45% | 64,666,665 / 64,664,282 | 1,566,250 / 1,566,244 |
+| `BenchmarkItems1000RenderVariants/react` | 150.377 ms | 149.536 ms | -0.56% | 64,663,519 / 64,663,664 | 1,566,225 / 1,566,225 |
+| `BenchmarkItems1000RenderVariants/svelte` | 10.036 ms | 10.041 ms | +0.05% | 11,211,372 / 11,211,006 | 138,204 / 138,202 |
+
+PGO was not consistent across repeated runs on this shared host. An earlier
+run of the same script measured 149.926 ms versus 147.630 ms on `FullPooled`
+(-1.53%), 149.447 ms versus 147.362 ms on the React variant (-1.39%), and
+10.011 ms versus 9.988 ms on Svelte (-0.23%). A separate alternating A/B run
+of the compiled `-pgo=off` and `-pgo=cpu.pprof` test binaries (12 samples each)
+measured a median of 150.722 ms off versus 149.861 ms on (-0.57%), with
+overlapping ranges (149.728 to 153.168 ms off; 148.180 to 151.150 ms on). In
+the final script run the 6-run ranges overlapped for all three benchmarks.
+Allocations per operation did not change, as expected because PGO changes
+generated code layout, not workload allocation counts. The direction and size
+changed between invocations, so these measurements do not show a stable PGO
+gain on this workload.
+
+### `GOGC` and `GOMEMLIMIT` on 4-slot parallel React renders
+
+Each configuration ran `BenchmarkItems1000FullParallel` with 4 concurrent
+render slots and `-cpu=4`, `-benchtime=750ms -count=3`. Peak RSS is the highest
+`ps -o rss=` sample observed for the benchmark process.
+
+| Config | `GOGC` | `GOMEMLIMIT` | Median ns/op (ms) | Renders/s | `B/op` | `allocs/op` | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gogc-100` | 100 | unset | 51,588,771 (51.59) | 19.38 | 64,618,151 | 1,565,813 | 98.2 |
+| `gogc-200` | 200 | unset | 48,033,718 (48.03) | 20.82 | 64,615,322 | 1,565,798 | 128.7 |
+| `gogc-400` | 400 | unset | 42,415,554 (42.42) | 23.58 | 64,609,647 | 1,565,750 | 244.0 |
+| `gogc-200-memlimit` | 200 | 256MiB | 48,308,197 (48.31) | 20.70 | 64,613,388 | 1,565,771 | 126.9 |
+
+Relative to default `GOGC=100`, `GOGC=200` raised parallel throughput from
+19.38 to 20.82 renders/s (+7.4%) while peak RSS rose from 98.2 to 128.7 MiB.
+`GOGC=400` reached 23.58 renders/s (+21.7%) at 244.0 MiB peak RSS (2.48x the
+default peak). An earlier run of the same script measured 19.23, 20.73, and
+23.61 renders/s for the three settings, with 101.6, 128.0, and 282.3 MiB
+peak RSS; throughput gains repeated at about +7% to +8% and +22%, while the
+peak RSS samples varied on the shared host. Allocations per operation stayed
+effectively constant across settings. `GOGC=200` with `GOMEMLIMIT=256MiB` did
+not reach the limit on this workload (peak RSS 126.9 MiB), so it tracked
+`GOGC=200` within noise; the memory cap is an operational guardrail here, not
+a throughput win at this limit.
+
+### Cached response comparison
+
+The current fixture's direct `ResponseCache` benchmark measured a median
+338,845 ns (0.339 ms) per cached hit with 1,416,117 `B/op` and 65
+`allocs/op`, versus the ~150 ms uncached 1,000-item render. In the standalone
+`TestProfileItems1000` run, cached-hit wall p50 was 0.267 ms versus 150.053 ms
+for the full render (561.5x faster). The fixture uses
+`BundleFile(...).WithDevReload()`, so each cache hit still checks the bundle
+revision; caching removes the JS render and VM work regardless.
+
+## Practical recommendations
+
+1. **Use a compiled framework for large SSR listings when the component model
+   allows it.** Vue 3 compiled SFC, Svelte 5, and SolidJS all cut the
+   1,000-item wall time to roughly 9 to 15 ms and allocation bytes to roughly
+   11 to 14 MB, compared with 150 ms and 65 MB for React 19 on this host.
+   Vue SFC and Svelte 5 were the fastest and allocated the least in this run;
+   SolidJS was close behind with a larger response due to hydration
+   attributes. Keep hydration and DOM verification in the build pipeline.
+2. **If the application stays on Preact, adopt the precompiled JSX build
+   transform.** The local `jsxTemplate` transform cut the 1,000-item Preact
+   route from 85.844 ms to 22.381 ms and from 83.0 MB to 22.0 MB `B/op`. The
+   npm plugin was not compatible with Vite 6 in this fixture; the minimal
+   transform in `build.mjs` preserves the standard component source and
+   produces the same 489,913-byte output as standard Preact.
+3. **Use `escapeHtml` and `escapeRawBootstrapJson` from `pbssr/server` for
+   plain templates or raw Go JSON payloads.** Backed by Goja-native
+   `RegExp.test()` fast paths and static lookup maps, `plain-fast` reached
+   4.061 ms bench median and 6.96 MB `B/op` on the 1,000-item ASCII catalog
+   (3.3x faster and 71% fewer bytes than the 5-regex legacy template) and
+   22.119 ms on the escaping-heavy Unicode payload. Avoid hand-written
+   per-character JS loops for large strings in Goja.
+4. **Keep public, repeatable pages on `ResponseCache`.** A cached hit took
+   about 0.3 ms in the fixture versus about 150 ms for a full render, even
+   with dev-reload bundle validation in the hit path. This remains the
+   largest single latency reduction for repeatable catalog traffic.
+5. **Treat PGO as workload-specific and verify it with repeated runs.** The
+   same profile showed a 1.5% median reduction in one script run, a 0.45%
+   regression on `FullPooled` in another, and a -0.6% median difference with
+   overlapping ranges in an alternating A/B comparison. Allocations did not
+   change. PGO is cheap to test on a real bundle, but these measurements do
+   not show a reliable gain on this workload.
+6. **Tune `GOGC` against a measured memory budget, and use `GOMEMLIMIT` as a
+   container guardrail.** `GOGC=200` gave about 7% to 8% more parallel
+   throughput at roughly 30% more peak RSS; `GOGC=400` gave about 22% more
+   throughput at about 2.5x to 2.8x the default peak RSS. `GOMEMLIMIT=256MiB`
+   did not bind on this 1,000-item workload, so it did not improve throughput;
+   verify actual peak RSS under production concurrency before relying on a
+   limit.
+
+## Limitations
+
+- The workload is synthetic: a pre-serialized in-process API, no database,
+  network, authentication, or browser hydration. Measurements include Go
+  request handling, in-process Fetch, JSON parsing, render, document assembly,
+  and response draining for a single shared host.
+- Benchmarks ran on a shared machine with background activity. Profile wall
+  p50s and benchmark medians come from separate runs and use different sample
+  counts; compare magnitudes and relative ordering rather than exact
+  microsecond differences.
+- DOM equivalence tests compare a semantic projection of the catalog
+  structure: `data-total` and `data-generated-at` values, the heading, every
+  item's `data-item-id`, `article`, `h2`, `p`, and `dl` label/value pairs.
+  They intentionally ignore comments, whitespace-only text nodes, and extra
+  hydration attributes such as Solid's `data-hk`, which explains response byte
+  differences between frameworks.
+- The escaping payload uses a fixed deterministic stress string. It exercises
+  `&`, `<`, `>`, `"`, `'`, `</script><img ...>`, emoji, CJK, and accented
+  UTF-8, but it is not a fuzzing result or a substitute for application data.
+- The PGO profile was collected from this fixture workload with the
+  module-selected Go 1.27.0 toolchain. PGO gains depend on workload and
+  binary; re-profile for other bundles. `GOGC` and `GOMEMLIMIT` numbers were
+  measured with 4 concurrent slots and 4 logical CPUs; higher concurrency or
+  other page sizes can shift both peak RSS and throughput.
+- Cached-hit measurements use the fixture's dev-reload bundle setting;
+  production builds without dev reload may have lower hit overhead, and this
+  report did not separately measure that configuration.

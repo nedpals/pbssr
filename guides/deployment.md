@@ -271,6 +271,37 @@ Repeat per target (`ssr`, `email`, `library`) once no running process or browser
 - Call `Shutdown(ctx)` on renderers, sites, email renderers, and caches alongside `http.Server.Shutdown(ctx)` so in-flight renders and SWR refreshes drain cleanly.
 - Review the [security guide](security.md) before exposing a deployment.
 
+## 9. Performance tuning notes from local measurements
+
+These points come from the 2026-12-18 local benchmark run on the 1,000-item
+React SSR fixture with Goja `33019b5bd0fd` and Go 1.27.0 on an Apple M3.
+Measure your own bundle and host before changing production settings; the
+full method and numbers are in
+[compiled SSR and tuning benchmarks](../reports/performance/compiled-ssr-and-tuning.md).
+
+- **Framework choice had the largest effect.** On the 1,000-item listing,
+  Vue 3 compiled SFC (9.1 ms wall p50), Svelte 5 (10.1 ms), and SolidJS
+  (14.8 ms) rendered 10x to 16x faster than React 19 (150.7 ms) and used
+  roughly 11 MB to 14 MB per render versus 64.7 MB. Precompiled Preact reduced
+  the Preact route from 85.8 ms to 22.4 ms. Check DOM and hydration behavior
+  after switching; response bytes can differ because of framework markers.
+- **Cache repeatable public responses.** A `ResponseCache` hit took about
+  0.3 ms in the fixture versus about 150 ms for an uncached render (the
+  fixture's dev-reload check is included in that hit). Keep rendering out of
+  the request path for public, cacheable catalog pages.
+- **PGO was within run-to-run noise.** The same profile showed a 1.5% lower
+  median in one run and a 0.5% higher median in another for the 1,000-item
+  React page; an alternating 12-sample comparison was 0.6% lower with
+  overlapping ranges and unchanged allocations. Test it on your own bundle
+  before depending on a gain.
+- **Raise `GOGC` only with memory headroom.** On 4 parallel 1,000-item React
+  renders, `GOGC=200` improved throughput from 19.4 to 20.8 renders/s
+  (+7.4%) while peak RSS rose from 98.2 MiB to 128.7 MiB; `GOGC=400` reached
+  23.6 renders/s (+21.7%) at 244.0 MiB. `GOGC=200` with `GOMEMLIMIT=256MiB`
+  stayed below the limit (126.9 MiB peak RSS) and matched `GOGC=200` within
+  noise. Use `GOMEMLIMIT` to cap memory in constrained containers and verify
+  peak RSS under your own concurrency.
+
 ## Out of scope
 
 Kubernetes manifests, reverse-proxy configs, TLS termination, secret management, container registry publishing, and PocketBase database/storage persistence depend on your infrastructure. Verify your packaged app in a staging environment before release.

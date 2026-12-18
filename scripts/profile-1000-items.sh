@@ -16,7 +16,7 @@ mem_rate="${PBSSR_PROFILE_MEM_RATE:-65536}"
 
 mkdir -p "$out_dir"
 
-if [[ "${PBSSR_PROFILE_REBUILD:-0}" == "1" || ! -f "$fixtures/dist/items-1000.cjs" ]]; then
+if [[ "${PBSSR_PROFILE_REBUILD:-0}" == "1" || ! -f "$fixtures/dist/items-1000.cjs" || ! -f "$fixtures/dist/items-1000-vue.cjs" || ! -f "$fixtures/dist/items-1000-plain-fast.cjs" || ! -f "$fixtures/dist/items-svelte/server/ssr/entry-server.cjs" || ! -f "$fixtures/dist/items-solid/server/ssr/entry-server.cjs" ]]; then
   if [[ ! -d "$pbssr_root/node_modules" || ! -d "$fixtures/node_modules" ]]; then
     (cd "$pbssr_root" && pnpm install --frozen-lockfile)
     (cd "$fixtures" && pnpm install --frozen-lockfile)

@@ -40,12 +40,17 @@ var requiredBundles = []string{
 	"dist/items-1000.cjs",
 	"dist/items-1000-app.cjs",
 	"dist/items-1000-preact.cjs",
+	"dist/items-1000-preact-precompiled.cjs",
 	"dist/items-1000-plain.cjs",
+	"dist/items-1000-plain-fast.cjs",
+	"dist/items-1000-vue.cjs",
 	"dist/items-1000-stream.cjs",
 	"dist/svelte/server/ssr/entry-server.cjs",
 	"dist/svelte/client/index.html",
 	"dist/solid/server/ssr/entry-server.cjs",
 	"dist/solid/client/index.html",
+	"dist/items-svelte/server/ssr/entry-server.cjs",
+	"dist/items-solid/server/ssr/entry-server.cjs",
 }
 
 func ensureBuilt(tb testing.TB) {

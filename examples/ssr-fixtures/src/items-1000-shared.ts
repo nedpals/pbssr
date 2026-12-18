@@ -16,7 +16,12 @@ export interface ItemsPayload {
 
 export type Stage = 'fetch' | 'text' | 'parse' | 'render' | 'full';
 
-export type ItemsMarkupRenderer = (payload: ItemsPayload) => string;
+export type ItemsMarkupRenderer = (payload: ItemsPayload) => string | Promise<string>;
+
+export interface ItemsRequestOptions {
+  escapeText?: (value: string) => string;
+  serializeBootstrap?: (payload: ItemsPayload, rawText: string, paginated: boolean) => string;
+}
 
 export function escapeHTML(value: string): string {
   return value
@@ -81,7 +86,11 @@ function parseStage(url: URL): Stage {
   return 'full';
 }
 
-export async function handleItemsRequest(request: Request, renderMarkup: ItemsMarkupRenderer): Promise<Response> {
+export async function handleItemsRequest(
+  request: Request,
+  renderMarkup: ItemsMarkupRenderer,
+  options: ItemsRequestOptions = {}
+): Promise<Response> {
   const url = new URL(request.url);
   const stage = parseStage(url);
 
@@ -121,7 +130,8 @@ export async function handleItemsRequest(request: Request, renderMarkup: ItemsMa
 
   const limit = parseItemsLimit(url.searchParams.get('limit'), payload.items.length);
   const pagePayload = paginateItemsPayload(payload, limit);
-  const appHTML = renderMarkup(pagePayload);
+  const renderedMarkup = renderMarkup(pagePayload);
+  const appHTML = typeof renderedMarkup === 'string' ? renderedMarkup : await renderedMarkup;
   const tRender = performance.now();
 
   if (stage === 'render') {
@@ -134,12 +144,16 @@ export async function handleItemsRequest(request: Request, renderMarkup: ItemsMa
     });
   }
 
-  const bootstrap = escapeScriptJSON(pagePayload);
+  const paginated = limit < payload.items.length;
+  const escapeText = options.escapeText ?? escapeHTML;
+  const bootstrap = options.serializeBootstrap
+    ? options.serializeBootstrap(pagePayload, text, paginated)
+    : escapeScriptJSON(pagePayload);
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHTML(`Items (${pagePayload.items.length})`)}</title>
+  <title>${escapeText(`Items (${pagePayload.items.length})`)}</title>
 </head>
 <body>
   <div id="root">${appHTML}</div>
