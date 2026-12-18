@@ -1,0 +1,6 @@
+web/node_modules/
+!web/dist/
+web/dist/*
+!web/dist/.gitkeep
+pocketbase-react
+pb_data/

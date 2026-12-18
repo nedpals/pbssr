@@ -10,7 +10,8 @@ export function App({ posts }: { posts: Post[] }) {
   const [filter, setFilter] = useState('');
   const [count, setCount] = useState(0);
 
-  const query = filter.trim().toLowerCase();
+  const trimmed = filter.trim();
+  const query = trimmed.toLowerCase();
   const visible = query
     ? posts.filter(
         (post) =>
@@ -20,34 +21,57 @@ export function App({ posts }: { posts: Post[] }) {
     : posts;
 
   return (
-    <main style={{ fontFamily: 'system-ui, sans-serif', maxWidth: 640, margin: '2rem auto', padding: '0 1rem' }}>
+    <div className="page">
       <title>pbssr + React + Vite</title>
-      <h1>pbssr + React 19 + Vite</h1>
-      <p>
-        Rendered on the server in Goja and hydrated in the browser with stateful client controls.
-      </p>
+      <main className="shell">
+        <header className="masthead">
+          <p className="eyebrow">Single-binary starter</p>
+          <h1>pbssr + React 19 + Vite</h1>
+          <p className="lede">
+            Rendered on the server in Goja and hydrated in the browser with stateful client controls.
+          </p>
+        </header>
 
-      <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', alignItems: 'center' }}>
-        <input
-          type="search"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter posts..."
-          aria-label="Filter posts"
-        />
-        <button type="button" onClick={() => setCount((c) => c + 1)}>
-          Hydrated clicks: {count}
-        </button>
-      </div>
+        <section className="controls" aria-label="Post controls">
+          <div className="field">
+            <label htmlFor="post-filter">Filter posts</label>
+            <input
+              id="post-filter"
+              type="search"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="Title or summary"
+              aria-label="Filter posts"
+              autoComplete="off"
+            />
+          </div>
+          <button type="button" className="button" onClick={() => setCount((value) => value + 1)}>
+            Hydrated clicks: {count}
+          </button>
+        </section>
 
-      <ul>
-        {visible.map((post) => (
-          <li key={post.id} style={{ marginBottom: '0.75rem' }}>
-            <strong>{post.title}</strong>
-            <div>{post.summary}</div>
-          </li>
-        ))}
-      </ul>
-    </main>
+        {visible.length === 0 ? (
+          <p className="empty-state" role="status">
+            {query ? (
+              <>
+                No posts match <strong>{trimmed}</strong>. Clear the filter to see all {posts.length}{' '}
+                posts.
+              </>
+            ) : (
+              'No posts to show.'
+            )}
+          </p>
+        ) : (
+          <ul className="post-list">
+            {visible.map((post) => (
+              <li key={post.id}>
+                <strong>{post.title}</strong>
+                <div className="post-summary">{post.summary}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </main>
+    </div>
   );
 }

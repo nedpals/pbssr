@@ -85,15 +85,22 @@ async function main() {
     );
   }
 
-  let tempDir = null;
+  let buildDir = null;
   let binPath = process.env.PBSSR_BIN;
   if (!binPath) {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pbssr-e2e-'));
-    binPath = path.join(tempDir, process.platform === 'win32' ? 'react-vite.exe' : 'react-vite');
+    buildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pbssr-e2e-bin-'));
+    binPath = path.join(buildDir, process.platform === 'win32' ? 'react-vite.exe' : 'react-vite');
     execFileSync('go', ['build', '-o', binPath, '.'], {
       cwd: exampleDir,
+      env: { ...process.env, CGO_ENABLED: '0' },
       stdio: 'pipe',
     });
+  }
+
+  // Run the production binary from an empty directory with no web/dist on disk.
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pbssr-e2e-run-'));
+  if (fs.existsSync(path.join(tempDir, 'web', 'dist'))) {
+    throw new Error('Expected an empty working directory without web/dist');
   }
 
   const port = await getFreePort();
@@ -102,7 +109,7 @@ async function main() {
 
   const logs = [];
   const child = spawn(binPath, ['-addr', addr, '-origin', baseUrl], {
-    cwd: exampleDir,
+    cwd: tempDir,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout?.on('data', (chunk) => logs.push(chunk.toString()));
@@ -264,8 +271,9 @@ async function main() {
       await browser.close();
     }
     await stopProcess(child);
-    if (tempDir) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (buildDir) {
+      fs.rmSync(buildDir, { recursive: true, force: true });
     }
   }
 }

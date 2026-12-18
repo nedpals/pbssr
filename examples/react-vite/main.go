@@ -1,11 +1,15 @@
 // The react-vite starter hosts a Vite + React 19 SSR app over net/http with an in-process Go API.
+// Production binaries embed web/dist; -dev reads the build from disk.
 package main
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -16,10 +20,28 @@ import (
 	"github.com/nedpals/playground/pbssr/fetch"
 )
 
+//go:embed all:web/dist
+var distFS embed.FS
+
 type Post struct {
 	ID      int    `json:"id"`
 	Title   string `json:"title"`
 	Summary string `json:"summary"`
+}
+
+func productionDist() (fs.FS, error) {
+	const manifest = "web/dist/server/ssr/pbssr-manifest.json"
+	if _, err := fs.Stat(distFS, manifest); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errors.New("embedded web/dist is missing server/ssr/pbssr-manifest.json: run `cd web && pnpm run build` (or `make build`) before building the Go binary, or pass -dev to use on-disk files")
+		}
+		return nil, fmt.Errorf("inspect embedded web/dist: %w", err)
+	}
+	sub, err := fs.Sub(distFS, "web/dist")
+	if err != nil {
+		return nil, fmt.Errorf("embedded web/dist: %w", err)
+	}
+	return sub, nil
 }
 
 func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
@@ -47,8 +69,7 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		_ = json.NewEncoder(w).Encode(posts)
 	})
 
-	site, err := pbssr.NewSite(pbssr.SiteConfig{
-		PublicDir:         "web/dist",
+	siteCfg := pbssr.SiteConfig{
 		Dev:               dev,
 		AllowMissingBuild: dev,
 		Origin:            origin,
@@ -67,7 +88,18 @@ func newApp(dev bool, origin string) (http.Handler, *pbssr.Site, error) {
 		OnError: func(req *http.Request, err error) {
 			log.Printf("SSR %s: %v", req.URL.Path, err)
 		},
-	})
+	}
+	if dev {
+		siteCfg.PublicDir = "web/dist"
+	} else {
+		sub, err := productionDist()
+		if err != nil {
+			return nil, nil, err
+		}
+		siteCfg.PublicFS = sub
+	}
+
+	site, err := pbssr.NewSite(siteCfg)
 	if err != nil {
 		return nil, nil, err
 	}

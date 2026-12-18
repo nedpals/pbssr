@@ -1,4 +1,4 @@
-.PHONY: install dev build test check e2e
+.PHONY: install dev dev-native build test check e2e e2e-dev
 
 install:
 	pnpm --dir ../.. install --frozen-lockfile
@@ -8,11 +8,17 @@ install:
 dev:
 	@trap 'kill 0' INT TERM EXIT; \
 	go run . -dev & \
-	cd web && pnpm dev
+	cd web && PBSSR_DEV_MODE=node pnpm dev
+
+dev-native:
+	@trap 'kill 0' INT TERM EXIT; \
+	go run . -dev & \
+	cd web && PBSSR_DEV_MODE=native pnpm dev
 
 build:
 	cd web && pnpm run typecheck && pnpm run build
-	go build -o react-vite .
+	$(MAKE) check
+	CGO_ENABLED=0 go build -o react-vite .
 
 test:
 	PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 ./...

@@ -129,7 +129,32 @@ mountReact<{ message: string }>((data) => (
 
 `defineReactServer` and `mountReact` are the standard pair for fragment apps mounted into `<div id="root">`. Omitting `bootstrap` emits no `__PB_SSR_DATA__` script. For apps that own the entire `<html>` document (such as TanStack Router), see [document rendering and hydration](frontend/rendering-and-hydration.md) and the [TanStack Router guide](frontend/tanstack-router.md).
 
-If you prefer not to maintain `src/entry-server.tsx` and `src/main.tsx` for a simple fragment React app, `pbssr/vite` also provides an optional [`reactAdapter`](frontend/vite.md#optional-reactadapter) that generates thin virtual entries around `defineReactServer` and `mountReact`.
+## Optional: skip manual entry files with `reactAdapter`
+
+The explicit `entry-server.tsx` and `main.tsx` files above are the canonical path and keep every request and hydration detail visible. For a simple fragment app, `pbssr/vite` also exports `reactAdapter`, which generates thin virtual entries around `defineReactServer` and `mountReact`:
+
+```ts
+// web/vite.config.ts
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import { pbssr, reactAdapter } from 'pbssr/vite';
+
+export default defineConfig({
+  plugins: [
+    react(),
+    pbssr({
+      ssr: {
+        adapter: reactAdapter({
+          app: './src/App.tsx',
+          load: './src/load.server.ts', // optional; kept out of the browser bundle
+        }),
+      },
+    }),
+  ],
+});
+```
+
+The adapter accepts a default or named `App` export and an optional server-only loader that returns `{ data?, bootstrap?, head?, response? }`. To eject to the explicit files at any time, remove the `adapter` option and create `src/entry-server.tsx` and `src/main.tsx` directly; explicit entries take precedence over adapter entries. See [`reactAdapter`](frontend/vite.md#optional-reactadapter) for the complete load and bootstrap contract.
 
 ## 4. Serve the app from Go
 
@@ -214,24 +239,35 @@ func main() {
 
 ## 5. Build and run
 
-Build the frontend, then start the Go server:
+The complete [React + Vite starter](../examples/react-vite/README.md) wraps the build in a Makefile. From `examples/react-vite`:
 
 ```sh
-cd web
-pnpm install
-pnpm run build
-cd ..
-go run .
+make dev         # Go server + Vite dev in Node SSR mode
+make dev-native  # Go server + Vite watcher publishing Goja builds
+make check       # smoke-test web/dist in Goja against fixtures.json
+make build       # typecheck/build web, run the Goja check, build the embedded binary
 ```
 
-Open <http://localhost:8080>. Vite splits the output into `web/dist/client/` for public browser assets and `web/dist/server/ssr/` for the private ES2020 bundle, template copy, manifest, and source map. `NewSite` serves only the client directory and rejects HTTP requests to `/server/...` with 404.
+`make build` runs the frontend typecheck and build, verifies the built bundle with `pbssr-check`, then compiles a CGO-free `react-vite` binary with `web/dist` embedded. Copy the binary anywhere and run it without Node or a `web/dist` folder on disk:
 
-For live development with Vite HMR, the [React + Vite starter](../examples/react-vite/README.md) runs Vite's Node SSR middleware with an `/api` proxy via `make dev`, or rebuilds the Goja bundle on save with `dev: { mode: 'native' }`. See [Node dev mode vs production Goja](frontend/vite.md#node-dev-mode-vs-production-goja) for capability differences between the two modes.
+```sh
+cp examples/react-vite/react-vite /tmp/react-vite
+cd /tmp
+./react-vite
+```
+
+Open <http://localhost:8080>. Pass `-dev` when you want the Go server to reload on-disk files from `web/dist` during development. Vite splits the output into `web/dist/client/` for public browser assets and `web/dist/server/ssr/` for the private ES2020 bundle, template copy, manifest, and source map. `NewSite` serves only the client directory and rejects HTTP requests to `/server/...` with 404.
+
+If you are following the minimal walkthrough above without the starter Makefile, build the frontend with `cd web && pnpm install && pnpm run build`, then run the Go server from the project directory with `go run .`. To embed the build in production, pass an `fs.Sub` tree over `//go:embed all:web/dist` as `PublicFS` instead of `PublicDir`; see [Deploy a PBSSR application](deployment.md#2-embed-dist-in-a-static-go-binary) for the embedding pattern.
+
+For live development with Vite HMR, `make dev` runs Vite's Node SSR middleware with an `/api` proxy, while `make dev-native` rebuilds the Goja bundle on save with `dev: { mode: 'native' }`. See [Node dev mode vs production Goja](frontend/vite.md#node-dev-mode-vs-production-goja) for capability differences between the two modes.
 
 `NewSite` does not add authentication or CSRF protection to your API; keep those in your Go middleware.
 
 ## Next steps
 
+- [React + Vite starter](../examples/react-vite/README.md) for the complete single-binary `net/http` project with development, Goja smoke checks, and browser regression tests.
+- [PocketBase + React starter](../examples/pocketbase-react/README.md) for a seeded PocketBase collection, Goja-rendered list and detail pages, per-record Open Graph tags, and record-hook cache invalidation in one embedded binary.
 - [Add multi-page routing](frontend/routing.md) for shared routes, per-route data, 404s, and client navigation.
 - [Host with `net/http`](hosting/net-http.md) to mount PBSSR under a path prefix or on a single route in an existing Go app.
 - [Host with PocketBase](hosting/pocketbase.md) if your backend is PocketBase.

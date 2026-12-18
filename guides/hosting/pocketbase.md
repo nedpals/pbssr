@@ -2,6 +2,8 @@
 
 `github.com/nedpals/pbssr/pocketbase` is a separate Go module that adapts `pbssr.Site` and `pbssr/email` to PocketBase's router, request events, record hooks, and lifecycle. It keeps your single PocketBase binary while serving server-rendered HTML and dynamic metadata, with `fetch('/api/...')` running in-process through PocketBase's router and collection rules. It is tested against PocketBase `v0.40.4`; see [GoDoc](https://pkg.go.dev/github.com/nedpals/pbssr/pocketbase) for complete exported types.
 
+For a complete runnable project, see the [PocketBase + React starter](../../examples/pocketbase-react/README.md). It seeds a public `posts` collection, renders list and detail pages with per-record titles and Open Graph tags, and invalidates cached SSR pages through PocketBase record hooks in a single embedded binary.
+
 ## Register a managed site (`RegisterSite`)
 
 `RegisterSite` mounts a built frontend on a PocketBase app, reads `dist/server/ssr/pbssr-manifest.json`, serves static files from `dist/client/`, keeps `dist/server/` private, and shuts down the site on `app.OnTerminate()`.
@@ -125,6 +127,7 @@ PocketBase reserves `/api` and `/_` (and PBSSR reserves `.vite` and `server`). W
 
 ## Next steps
 
+- [PocketBase + React starter](../../examples/pocketbase-react/README.md) for a runnable single-binary example with seeded records, SSR pages, metadata, and cache invalidation.
 - [Configure `fetch()` and canonical origins](fetch-and-origins.md) for route grants and `TrustedProxy`.
 - [Caching, privacy, and VM isolation](caching-and-isolation.md) for `Execution` and `ResponseCache`.
 - [Deploy a PBSSR application](../deployment.md) for embedding `dist/` and building static binaries.

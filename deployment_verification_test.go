@@ -2,6 +2,7 @@ package pbssr_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strings"
 	"sync/atomic"
@@ -404,5 +406,131 @@ globalThis.__PB_SSR__ = {
 	}
 	if !strings.Contains(body, "HTML rendered by JavaScript, served by Go.") {
 		t.Fatalf("unexpected vanilla SSR body: %q", body)
+	}
+}
+
+func TestDeploymentReactViteNodeFreeNoCGOSingleBinary(t *testing.T) {
+	manifestPath := filepath.Join("examples", "react-vite", "web", "dist", "server", "ssr", "pbssr-manifest.json")
+	if _, err := os.Stat(manifestPath); err != nil {
+		if os.IsNotExist(err) && os.Getenv("PBSSR_REQUIRE_FIXTURES") != "1" {
+			t.Skipf("skipping: %s is not built (run make build in examples/react-vite)", manifestPath)
+		}
+		t.Fatalf("React Vite dist missing: %v (run make build in examples/react-vite)", err)
+	}
+
+	exeSuffix := ""
+	nodeFreeEnv := []string{"PATH="}
+	if goruntime.GOOS == "windows" {
+		exeSuffix = ".exe"
+		if sysRoot := os.Getenv("SYSTEMROOT"); sysRoot != "" {
+			nodeFreeEnv = append(nodeFreeEnv, "SYSTEMROOT="+sysRoot)
+		}
+	}
+
+	buildDir := t.TempDir()
+	builtBin := filepath.Join(buildDir, "react-vite"+exeSuffix)
+	build := exec.Command("go", "build", "-o", builtBin, ".")
+	build.Dir = filepath.Join("examples", "react-vite")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("CGO_ENABLED=0 go build examples/react-vite failed: %v\n%s", err, out)
+	}
+
+	// Copy only the compiled binary into an otherwise empty directory.
+	runDir := t.TempDir()
+	binary, err := os.ReadFile(builtBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runBin := filepath.Join(runDir, "react-vite"+exeSuffix)
+	if err := os.WriteFile(runBin, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	srvCtx, srvCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer srvCancel()
+	srv := exec.CommandContext(srvCtx, runBin, "-addr", addr, "-origin", "http://"+addr)
+	srv.Dir = runDir
+	srv.Env = nodeFreeEnv
+	if err := srv.Start(); err != nil {
+		t.Fatalf("start react-vite with PATH='': %v", err)
+	}
+	defer func() {
+		srvCancel()
+		if srv.Process != nil {
+			_ = srv.Process.Kill()
+		}
+		_ = srv.Wait()
+	}()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	var body string
+	var lastErr error
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://" + addr + "/")
+		if err == nil {
+			b, readErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if readErr == nil && resp.StatusCode == http.StatusOK {
+				body = string(b)
+				lastErr = nil
+				break
+			}
+			if readErr != nil {
+				lastErr = readErr
+			} else {
+				lastErr = fmt.Errorf("GET / returned HTTP %d", resp.StatusCode)
+			}
+		} else {
+			lastErr = err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if lastErr != nil {
+		t.Fatalf("GET embedded react-vite SSR failed: %v", lastErr)
+	}
+	for _, want := range []string{
+		`<h1>pbssr + React 19 + Vite</h1>`,
+		"Server-rendered in Goja",
+		"Hydrated in React 19",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("embedded react-vite SSR body missing %q:\n%s", want, body)
+		}
+	}
+
+	assetPattern := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
+	assetMatch := assetPattern.FindStringSubmatch(body)
+	if len(assetMatch) < 2 {
+		t.Fatalf("embedded react-vite SSR body has no client asset URL:\n%s", body)
+	}
+	assetResp, err := client.Get("http://" + addr + assetMatch[1])
+	if err != nil {
+		t.Fatalf("GET client asset %s: %v", assetMatch[1], err)
+	}
+	assetBody, readErr := io.ReadAll(assetResp.Body)
+	_ = assetResp.Body.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if assetResp.StatusCode != http.StatusOK || len(assetBody) == 0 {
+		t.Fatalf("GET client asset %s: status=%d bytes=%d, want 200 non-empty", assetMatch[1], assetResp.StatusCode, len(assetBody))
+	}
+
+	privateResp, err := client.Get("http://" + addr + "/server/ssr/entry-server.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = privateResp.Body.Close()
+	if privateResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /server/ssr/entry-server.cjs: status=%d, want 404", privateResp.StatusCode)
 	}
 }

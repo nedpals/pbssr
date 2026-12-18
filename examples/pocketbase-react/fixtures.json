@@ -1,0 +1,67 @@
+{
+  "/api/collections/posts/records?filter=published%20%3D%20true&sort=title": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "page": 1,
+      "perPage": 30,
+      "totalItems": 2,
+      "totalPages": 1,
+      "items": [
+        {
+          "id": "seed1",
+          "slug": "one-binary-pocketbase",
+          "title": "One binary, one deploy",
+          "summary": "Embed the React build and ship a single CGO-free executable.",
+          "body": "PocketBase already serves the API, admin dashboard, and SQLite data file. Run make build to compile the binary with web/dist embedded.",
+          "published": true
+        },
+        {
+          "id": "seed2",
+          "slug": "goja-rendered-react",
+          "title": "Server-rendered React in Goja",
+          "summary": "Render React 19 HTML inside the Go process without a Node runtime.",
+          "body": "The SSR entry fetches published posts through PocketBase's own router.",
+          "published": true
+        }
+      ]
+    }
+  },
+  "/api/collections/posts/records?filter=slug%3D%22one-binary-pocketbase%22%20%26%26%20published%20%3D%20true&perPage=1": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "page": 1,
+      "perPage": 1,
+      "totalItems": 1,
+      "totalPages": 1,
+      "items": [
+        {
+          "id": "seed1",
+          "slug": "one-binary-pocketbase",
+          "title": "One binary, one deploy",
+          "summary": "Embed the React build and ship a single CGO-free executable.",
+          "body": "PocketBase already serves the API, admin dashboard, and SQLite data file. Run make build to compile the binary with web/dist embedded.",
+          "published": true
+        }
+      ]
+    }
+  },
+  "/api/collections/posts/records?filter=slug%3D%22does-not-exist%22%20%26%26%20published%20%3D%20true&perPage=1": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "page": 1,
+      "perPage": 1,
+      "totalItems": 0,
+      "totalPages": 0,
+      "items": []
+    }
+  }
+}

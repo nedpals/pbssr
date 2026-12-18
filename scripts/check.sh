@@ -47,6 +47,23 @@ fi
   go run ../../cmd/pbssr-check -dir ./web/dist -target ssr -compile-only
 )
 (
+  cd "$pbssr_root"
+  PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 . -run '^TestDeploymentReactViteNodeFreeNoCGOSingleBinary$'
+)
+(
+  cd "$pbssr_root/examples/pocketbase-react/web"
+  pnpm install --frozen-lockfile
+  pnpm run typecheck
+  pnpm run build
+)
+(
+  cd "$pbssr_root/examples/pocketbase-react"
+  PBSSR_REQUIRE_FIXTURES=1 go test -race ./...
+  go run ../../cmd/pbssr-check -dir ./web/dist -target ssr -fixture ./fixtures.json
+  go run ../../cmd/pbssr-check -dir ./web/dist -target ssr -fixture ./fixtures.json -url http://127.0.0.1/posts/one-binary-pocketbase
+  go run ../../cmd/pbssr-check -dir ./web/dist -target ssr -fixture ./fixtures.json -url http://127.0.0.1/posts/does-not-exist -status 404
+)
+(
   cd "$pbssr_root/examples/routing/web"
   pnpm install --frozen-lockfile
   pnpm run typecheck

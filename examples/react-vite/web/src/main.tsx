@@ -1,4 +1,5 @@
 import { mountReact } from 'pbssr/react';
+import './styles.css';
 import { App, type Post } from './App';
 
 function parsePosts(raw: string): Post[] | undefined {
