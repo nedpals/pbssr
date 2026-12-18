@@ -85,7 +85,19 @@ Default keys include HTTP method, normalized canonical origin, path and query st
 - **Concurrent misses.** Only responses that pass storage checks reach waiting callers. On rejection, the first caller gets its response and waiters render independently with the configured execution mode.
 - **In-flight cap:** `MaxInFlight` defaults to `64` cache-owned miss and refresh goroutines. At capacity, new misses render synchronously without caching and stale hits skip background refresh. Bound active Goja VM execution separately with `Runtime.MaxConcurrent`.
 
-Invalidate or purge entries explicitly when backend data changes (or use `InvalidateCollections` in `pbssr/pocketbase`). Note that `ResponseCache` is process-local; distributed/shared cache backends are not implemented.
+Invalidate or purge entries explicitly with `Invalidate(ctx, key)`, `InvalidatePrefix(ctx, prefix)`, or `Purge(ctx)` when backend data changes (or use `InvalidateCollections` in `pbssr/pocketbase`).
+
+### Shared external cache (`CacheStore` and `pbssr/cache/redis`)
+
+For single-instance deployments or apps already fronted by a CDN, the default in-memory LRU (`CacheConfig.Store == nil`) is fastest (microsecond hits, zero network hops) and requires no external infrastructure.
+
+For multi-replica deployments (such as Kubernetes) that need shared SSR caching across pods without warming each replica independently, configure `CacheConfig.Store` with an external `CacheStore`—such as the optional Redis adapter in the independent `github.com/nedpals/playground/pbssr/cache/redis` module (core `pbssr` has zero Redis dependencies):
+
+- **Namespace & rolling upgrades:** `CacheConfig.Namespace` is required when `Store != nil` (non-empty, no whitespace or control characters) to isolate apps/environments. `ResponseCache` also computes a deterministic `scope` from the validated bundle digest, `ArtifactIdentity` (populated automatically by `Site` from template, shell, manifest requires, `clientDir`, and site policy), `StatusCodes`, and `MaxBytes`. Rolling deployments with different builds stay isolated automatically, while replicas running identical builds share entries regardless of local `Runtime.Revision()` numbers.
+- **Policy stays in core `pbssr`:** Private, credentialed, mutating, and `KeyFunc`-rejected requests never touch `Store`. Records returned by `Store.Get` are defensively cloned and re-checked against `evaluateStore` and `CacheableResponse` before serving.
+- **Token-aware atomic writes:** `Store.Get` returns an opaque `CacheToken` verified atomically by `Store.Put`. Late renders or SWR refreshes cannot resurrect an entry invalidated by another replica. In `pbssr/cache/redis`, `Invalidate` bumps a per-key generation counter (`PEXPIRE KeyGenerationTTL`), while `Purge` and `InvalidatePrefix` bump the namespace generation counter in O(1) (conservative prefix invalidation—no `KEYS` or `SCAN`).
+- **Timeouts & failure modes:** `CacheConfig.StoreTimeout` (default `250ms`) bounds each `Store` call outside internal mutexes. On `Store.Get` error/timeout or corrupt payload, `ResponseCache` fails closed and performs a bounded independent render without falling back to an incoherent local LRU. On `Store.Put` error, the initiator still receives its rendered response. `Invalidate`/`InvalidatePrefix`/`Purge` propagate store errors to the caller.
+- **Client ownership & security:** The host creates, configures (TLS, ACLs, timeouts, `maxmemory-policy`), and closes the `redis.UniversalClient`. `ResponseCache.Close()` / `Shutdown(ctx)` never calls `Store.Purge` or closes the borrowed client.
 
 ### HTTP headers and cache diagnostics
 

@@ -93,7 +93,9 @@ Compile a CGO-free static binary with Go's embedded timezone database so Go-back
 CGO_ENABLED=0 go build -tags timetzdata -trimpath -ldflags='-s -w' -o app .
 ```
 
-All core PBSSR modules, `pbssr/pocketbase`, and `pbssr/nodejs` are pure Go. Run `./app` from a directory without `web/dist` to confirm assets are embedded.
+All core PBSSR modules, `pbssr/pocketbase`, `pbssr/nodejs`, and `pbssr/cache/redis` are pure Go. Run `./app` from a directory without `web/dist` to confirm assets are embedded.
+
+For multi-replica deployments (for example Kubernetes), attach `pbssr/cache/redis` to `SiteConfig.Cache.Store` with an explicit `Namespace`. Replicas with identical builds share cached public pages across pods, while rolling upgrades isolate old and new builds automatically via `Site`'s computed `ArtifactIdentity` and bundle digest. See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis).
 
 ## 3. Docker multi-stage build
 

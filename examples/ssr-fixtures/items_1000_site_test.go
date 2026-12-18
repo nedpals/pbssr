@@ -232,7 +232,9 @@ func TestItems1000SiteCachedLifecycle(t *testing.T) {
 	api.setRaw(nextRaw)
 	req := items1000SiteRequest(items1000SitePath)
 	key := items1000SiteCacheKey(t, site, req)
-	site.Cache().Invalidate(key)
+	if err := site.Cache().Invalidate(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
 
 	_, refreshed, _ := serveItems1000Site(t, site, items1000SiteRequest(items1000SitePath))
 	if !strings.Contains(string(refreshed), `data-generated-at="2026-12-15T00:00:01.000Z"`) {

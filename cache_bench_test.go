@@ -105,7 +105,9 @@ func BenchmarkResponseCacheInvalidate(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		c.Invalidate(keys[i%entries])
+		if err := c.Invalidate(b.Context(), keys[i%entries]); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -132,7 +134,9 @@ func BenchmarkResponseCacheInvalidatePrefix(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		c.InvalidatePrefix("GET|https://example.com|/missing/")
+		if err := c.InvalidatePrefix(b.Context(), "GET|https://example.com|/missing/"); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -149,6 +153,8 @@ func BenchmarkResponseCachePurge(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		c.Purge()
+		if err := c.Purge(b.Context()); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

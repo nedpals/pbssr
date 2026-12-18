@@ -40,7 +40,7 @@ func main() {
 			Fetch: fetch.Config{AllowFetch: allow},
 		},
 		OnReady: func(site *pbadapter.Site) {
-			// Retain site to inspect site.Renderer().Stats() or call site.Cache().Purge().
+			// Retain site to inspect site.Renderer().Stats() or call site.Cache().Purge(ctx).
 		},
 	})
 
@@ -56,7 +56,7 @@ How `RegisterSite` integrates with PocketBase:
 - **Canonical origin:** When no origin is configured, the site uses the scheme and authority of PocketBase's Application URL (before falling back to `TrustedProxy` or `http://127.0.0.1`).
 - **In-process API access:** Subrequests route through PocketBase's full router via `NewRouterHandler`, so collection rules and auth middleware still run. You must still grant allowed routes in `Renderer.Fetch.AllowFetch`.
 - **Authentication.** `re.Auth != nil` always bypasses shared caching. It selects the fresh `Private` branch under `pbssr.Auto()`. Explicit `pbssr.Pooled()` reuses VMs even for authenticated requests. Configure startup warmup on `pbssr.PoolConfig`.
-- **Cache invalidation:** `InvalidateCollections` purges the site's `ResponseCache` after successful record creates, updates, or deletes on the named collections.
+- **Cache invalidation:** `InvalidateCollections` purges the site's `ResponseCache` after successful record creates, updates, or deletes on the named collections, passing `event.Context` and logging a warning if `Purge` fails so committed DB writes are not rolled back.
 - **Burst queuing and logging:** Like `pbssr.NewSite`, `RegisterSite` defaults zero `AcquireTimeout` to `2s` (use `runtime.FailFast` for immediate `503` with `Retry-After: 1`). JavaScript console warnings and errors go to `app.Logger()`.
 - **Route registration order:** Register custom PocketBase API routes before calling `RegisterSite`. If an existing route already owns the root `GET` or methodless catch-all, PBSSR logs a warning and skips registering the root site. A conflicting catch-all at a configured `MountPath` returns a startup error.
 - **Lifecycle:** `app.OnTerminate()` drains active renders, cache refreshes, and dev generation renderers with a bounded context. `Site.Close()` and `Site.Shutdown(ctx)` are also callable directly; `Renderer()`, `Cache()`, and `StaticFS()` return borrowed references, and closing never closes a caller-supplied `PublicFS`.

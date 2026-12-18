@@ -228,9 +228,13 @@ func TestCacheCustomKeyOnlyNarrows(t *testing.T) {
 	if !ok {
 		t.Fatal("missing key")
 	}
-	c.Invalidate(key)
+	if err := c.Invalidate(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
 	check(request(), public, CacheMiss)
-	c.InvalidatePrefix("GET||/page")
+	if err := c.InvalidatePrefix(t.Context(), "GET||/page"); err != nil {
+		t.Fatal(err)
+	}
 	req = request()
 	req.Header.Set("Accept-Encoding", "br")
 	check(req, public, CacheMiss)
@@ -323,7 +327,9 @@ func TestCacheWaiterCancellationAndClose(t *testing.T) {
 	if got := <-waiter; got.err != context.Canceled || got.res != nil {
 		t.Fatalf("canceled waiter: %+v", got)
 	}
-	c.Purge()
+	if err := c.Purge(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	other := <-startCacheFetch(c, t.Context(), "/other")
 	if other.err != nil || other.status != CacheBypass {
 		t.Fatalf("detached work released capacity: %+v", other)

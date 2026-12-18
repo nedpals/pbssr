@@ -400,10 +400,16 @@ func TestCacheObserverDecisions(t *testing.T) {
 
 	// 5. Explicit invalidations
 	if key, ok := cache.Key(httptest.NewRequest(http.MethodGet, "/home", nil), pub); ok {
-		cache.Invalidate(key)
+		if err := cache.Invalidate(t.Context(), key); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cache.InvalidatePrefix("GET|")
-	cache.Purge()
+	if err := cache.InvalidatePrefix(t.Context(), "GET|"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Purge(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	for _, reason := range []string{"key", "prefix", "purge"} {
 		if !cap.has(pbssr.EventCacheDecision, "invalidated", reason) {
 			t.Fatalf("missing invalidated/%s: %+v", reason, cap.snapshot())
@@ -901,7 +907,7 @@ func TestObserverReentrantAndRace(t *testing.T) {
 				p := paths[(id+i)%len(paths)]
 				h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, p, nil))
 				if i == 3 && id == 0 {
-					respCache.Purge()
+					_ = respCache.Purge(t.Context())
 				}
 			}
 		}(g)

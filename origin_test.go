@@ -200,7 +200,9 @@ func TestCacheUsesResolvedProxyOrigin(t *testing.T) {
 	if !ok {
 		t.Fatal("unable to reproduce proxy cache key")
 	}
-	cache.Invalidate(key)
+	if err := cache.Invalidate(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
 	check(proxyRequest(peer, "a.example"), "https://a.example", pbssr.CacheMiss)
 	check(proxyRequest(peer, "b.example:8443"), "https://b.example:8443", pbssr.CacheHit)
 }

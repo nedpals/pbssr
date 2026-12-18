@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,8 +140,16 @@ type CallOptions struct {
 	Timeout time.Duration
 }
 
+// BundleRevision identifies a validated bundle publication by its local
+// publication number and content SHA-256 hex digest.
+type BundleRevision struct {
+	Number int64
+	Digest string
+}
+
 type bundleState struct {
 	digest     [sha256.Size]byte
+	digestHex  string
 	program    *goja.Program
 	idle       [2]chan *VM
 	validators int          // in-flight candidate owners, protected by loadMu
@@ -405,6 +414,7 @@ func (r *Runtime) loadState() (bundleLoad, string, error) {
 		return bundleLoad{}, bundleLoadRejectReason(err), err
 	}
 	st.digest = sha256.Sum256(src)
+	st.digestHex = hex.EncodeToString(st.digest[:])
 	if b.devReload && old != nil && old.digest == st.digest {
 		return bundleLoad{state: old}, "", nil
 	}
@@ -591,23 +601,44 @@ func (r *Runtime) ValidateEntry(ctx context.Context, required ...[]string) error
 // bundle before returning its publication number. Unchanged sources need no VM.
 // As with Revision, another run can supersede the result immediately.
 func (r *Runtime) CheckedRevision(ctx context.Context) (int64, error) {
+	rev, err := r.CheckedBundle(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return rev.Number, nil
+}
+
+// CheckedBundle checks the configured source and validates a cold or changed
+// bundle before returning its BundleRevision. Unchanged immutable bundles
+// return in O(1) without file I/O or allocations.
+func (r *Runtime) CheckedBundle(ctx context.Context) (BundleRevision, error) {
 	if r.cfgErr != nil {
-		return 0, r.cfgErr
+		return BundleRevision{}, r.cfgErr
 	}
 	if !r.cfg.Bundle.devReload {
-		if rev := r.Revision(); rev != 0 {
-			return rev, nil
+		if st := r.current(); st != nil {
+			if rev := st.revision.Load(); rev != 0 {
+				return BundleRevision{Number: rev, Digest: st.digestHex}, nil
+			}
 		}
 	}
-	return r.validate(ctx, false, nil)
+	return r.validateBundle(ctx, false, nil)
 }
 
 func (r *Runtime) validate(ctx context.Context, alwaysInit bool, required [][]string) (int64, error) {
+	rev, err := r.validateBundle(ctx, alwaysInit, required)
+	if err != nil {
+		return 0, err
+	}
+	return rev.Number, nil
+}
+
+func (r *Runtime) validateBundle(ctx context.Context, alwaysInit bool, required [][]string) (BundleRevision, error) {
 	if r.cfgErr != nil {
-		return 0, r.cfgErr
+		return BundleRevision{}, r.cfgErr
 	}
 	if !r.admit() {
-		return 0, ErrClosed
+		return BundleRevision{}, ErrClosed
 	}
 	defer r.activity.Done()
 	if ctx == nil {
@@ -619,7 +650,7 @@ func (r *Runtime) validate(ctx context.Context, alwaysInit bool, required [][]st
 		defer cancel()
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return BundleRevision{}, err
 	}
 	if !alwaysInit {
 		// Bound concurrent cold starts and reload checks from cache callers.
@@ -628,34 +659,34 @@ func (r *Runtime) validate(ctx context.Context, alwaysInit bool, required [][]st
 		case r.checks <- struct{}{}:
 			defer func() { <-r.checks }()
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return BundleRevision{}, ctx.Err()
 		case <-r.closing:
-			return 0, ErrClosed
+			return BundleRevision{}, ErrClosed
 		}
 	}
 	load, err := r.loadStateObserved(ctx)
 	if err != nil {
-		return 0, err
+		return BundleRevision{}, err
 	}
 	if alwaysInit || load.candidate {
 		load.explicit = alwaysInit
 		load.required = required
 		if _, err := r.execute(ctx, load, r.newVMState(), true, nil); err != nil {
-			return 0, err
+			return BundleRevision{}, err
 		}
 	}
 	r.mu.Lock()
 	st, revision := r.state, r.bundleReloads
 	r.mu.Unlock()
 	if st == nil {
-		return 0, ErrClosed
+		return BundleRevision{}, ErrClosed
 	} else if st != load.state {
-		return 0, errSuperseded
+		return BundleRevision{}, errSuperseded
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return BundleRevision{}, err
 	}
-	return revision, nil
+	return BundleRevision{Number: revision, Digest: st.digestHex}, nil
 }
 
 // Warmup initializes up to min(n, MaxIdle) idle VMs. For n <= 0 it uses

@@ -2,6 +2,9 @@ package pbssr
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -334,24 +337,36 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 		}
 	}
 
+	allowMethods := cfg.AllowMethods
+	if len(allowMethods) == 0 {
+		allowMethods = []string{http.MethodGet, http.MethodHead}
+	}
+	fallbackOn5xx := cfg.FallbackOn5xx
+
 	var cache *ResponseCache
 	if cfg.Cache != nil && !cfg.Dev {
 		cacheCfg := *cfg.Cache
 		if cacheCfg.Observer == nil {
 			cacheCfg.Observer = renderer.Observer()
 		}
+		cacheCfg.ArtifactIdentity = computeSiteArtifactIdentity(
+			cacheCfg.ArtifactIdentity,
+			string(templateBytes),
+			string(shellBytes),
+			manifestRequires,
+			clientDir,
+			cfg.MountPath,
+			cfg.Origin,
+			cfg.FallbackToShell,
+			fallbackOn5xx,
+			allowMethods,
+		)
 		cache = NewResponseCache(renderer, cacheCfg)
 	}
 	observer := cfg.Observer
 	if observer == nil {
 		observer = renderer.Observer()
 	}
-
-	allowMethods := cfg.AllowMethods
-	if len(allowMethods) == 0 {
-		allowMethods = []string{http.MethodGet, http.MethodHead}
-	}
-	fallbackOn5xx := cfg.FallbackOn5xx
 
 	site := &Site{
 		cfg:              cfg,
@@ -377,6 +392,45 @@ func NewSite(cfg SiteConfig) (*Site, error) {
 	}
 	staticRoot = nil // ownership transferred to Site
 	return site, nil
+}
+
+func computeSiteArtifactIdentity(
+	explicit, template, shell string,
+	manifestRequires []string,
+	clientDir, mountPath, origin string,
+	fallbackToShell, fallbackOn5xx bool,
+	allowMethods []string,
+) string {
+	h := sha256.New()
+	writeScopeField(h, "pbssr-site-artifact-v1")
+	writeScopeField(h, explicit)
+	writeScopeField(h, template)
+	writeScopeField(h, shell)
+	writeScopeField(h, clientDir)
+	writeScopeField(h, mountPath)
+	writeScopeField(h, origin)
+
+	var flags [2]byte
+	if fallbackToShell {
+		flags[0] = 1
+	}
+	if fallbackOn5xx {
+		flags[1] = 1
+	}
+	h.Write(flags[:])
+
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(manifestRequires)))
+	h.Write(lenBuf[:])
+	for _, req := range manifestRequires {
+		writeScopeField(h, req)
+	}
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(allowMethods)))
+	h.Write(lenBuf[:])
+	for _, m := range allowMethods {
+		writeScopeField(h, m)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ValidateConfig reports configuration validation errors for the Site and its

@@ -434,7 +434,9 @@ func TestResponseCacheInvalidatePrefixPurgeAndClose(t *testing.T) {
 	}
 
 	key1, _ := DefaultCacheKey(httptest.NewRequest(http.MethodGet, "https://example.com/posts/1", nil), opts)
-	cache.Invalidate(key1)
+	if err := cache.Invalidate(t.Context(), key1); err != nil {
+		t.Fatal(err)
+	}
 	if st := fetch("/posts/1"); st != CacheMiss {
 		t.Fatalf("after Invalidate, got %q, want MISS", st)
 	}
@@ -442,7 +444,9 @@ func TestResponseCacheInvalidatePrefixPurgeAndClose(t *testing.T) {
 		t.Fatalf("unrelated key got %q, want HIT", st)
 	}
 
-	cache.InvalidatePrefix("GET|https://example.com|/posts/")
+	if err := cache.InvalidatePrefix(t.Context(), "GET|https://example.com|/posts/"); err != nil {
+		t.Fatal(err)
+	}
 	if st := fetch("/posts/1"); st != CacheMiss {
 		t.Fatalf("after InvalidatePrefix /posts/1 got %q, want MISS", st)
 	}
@@ -453,7 +457,9 @@ func TestResponseCacheInvalidatePrefixPurgeAndClose(t *testing.T) {
 		t.Fatalf("after InvalidatePrefix /about got %q, want HIT", st)
 	}
 
-	cache.Purge()
+	if err := cache.Purge(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if st := cache.Stats(); st.Entries != 0 || st.Bytes != 0 {
 		t.Fatalf("after Purge stats = %+v, want 0 entries and 0 bytes", st)
 	}
@@ -579,11 +585,17 @@ func TestResponseCacheInvalidationDuringRender(t *testing.T) {
 				switch operation {
 				case "key":
 					key, _ := DefaultCacheKey(httptest.NewRequest("GET", "/page", nil), FetchOptions{})
-					cache.Invalidate(key)
+					if err := cache.Invalidate(t.Context(), key); err != nil {
+						t.Fatal(err)
+					}
 				case "prefix":
-					cache.InvalidatePrefix("GET||/pa")
+					if err := cache.InvalidatePrefix(t.Context(), "GET||/pa"); err != nil {
+						t.Fatal(err)
+					}
 				case "purge":
-					cache.Purge()
+					if err := cache.Purge(t.Context()); err != nil {
+						t.Fatal(err)
+					}
 				}
 				// New callers must not join work from before invalidation.
 				next := make(chan string, 1)

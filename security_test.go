@@ -252,7 +252,9 @@ func TestSecurityConcurrentCacheInvalidation(t *testing.T) {
 	}()
 
 	<-started
-	cache.Invalidate(key)
+	if err := cache.Invalidate(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
 	close(release)
 
 	first := <-done

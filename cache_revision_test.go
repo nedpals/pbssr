@@ -77,11 +77,15 @@ func TestCacheRevisionLookup(t *testing.T) {
 	writeCacheBundle(t, path, "second")
 	checkCachePage(t, c, CacheMiss, "second")
 	checkCachePage(t, c, CacheHit, "second")
-	c.Invalidate(key)
+	if err := c.Invalidate(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
 	checkCachePage(t, c, CacheMiss, "second")
 	writeCacheBundle(t, path, "one")
 	checkCachePage(t, c, CacheMiss, "one")
-	c.InvalidatePrefix("GET||/pa")
+	if err := c.InvalidatePrefix(t.Context(), "GET||/pa"); err != nil {
+		t.Fatal(err)
+	}
 	checkCachePage(t, c, CacheMiss, "one")
 	if r.Runtime().Revision() != 3 {
 		t.Fatal("rollback should publish a new revision")

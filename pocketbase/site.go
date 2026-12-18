@@ -488,7 +488,9 @@ func RegisterSite(app core.App, config SiteConfig) {
 					if err := event.Next(); err != nil {
 						return err
 					}
-					cache.Purge()
+					if err := cache.Purge(event.Context); err != nil {
+						app.Logger().Warn("pbssr cache purge", "error", err)
+					}
 					return nil
 				})
 			}

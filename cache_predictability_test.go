@@ -574,10 +574,14 @@ globalThis.__PB_SSR__ = {
 	if !ok {
 		t.Fatal("missing en key")
 	}
-	cache.Invalidate(key)
+	if err := cache.Invalidate(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
 	fetchVariant("/page", "en", CacheMiss, "v2")
 	fetchVariant("/page", "fr", CacheHit, "v1")
-	cache.InvalidatePrefix("partition=fr|")
+	if err := cache.InvalidatePrefix(t.Context(), "partition=fr|"); err != nil {
+		t.Fatal(err)
+	}
 	fetchVariant("/page", "fr", CacheMiss, "v2")
 
 	// Concurrent misses coalesce; a canceled waiter leaves no leak and the

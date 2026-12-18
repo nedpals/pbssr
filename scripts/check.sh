@@ -3,7 +3,7 @@ set -euo pipefail
 
 pbssr_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-for module in . nodejs pocketbase examples/vanilla examples/extensions examples/email-delivery; do
+for module in . nodejs pocketbase cache/redis examples/vanilla examples/extensions examples/email-delivery; do
   (
     cd "$pbssr_root/$module"
     go vet ./...
@@ -15,8 +15,8 @@ core_deps="$(
   cd "$pbssr_root"
   go list -deps . ./email/emailtest ./pbssrtest
 )"
-if grep -Eq 'github\.com/(wneessen/go-mail|resend/resend-go|pocketbase/pocketbase)' <<< "$core_deps"; then
-  echo "ERROR: provider mail SDK leaked into core pbssr or runtime testing helpers" >&2
+if grep -Eq 'github\.com/(wneessen/go-mail|resend/resend-go|pocketbase/pocketbase|redis/go-redis)' <<< "$core_deps"; then
+  echo "ERROR: provider mail, pocketbase, or redis SDK leaked into core pbssr or runtime testing helpers" >&2
   exit 1
 fi
 
