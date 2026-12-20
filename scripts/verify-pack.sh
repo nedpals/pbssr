@@ -56,6 +56,11 @@ if grep -E '(\.go$|^package/js-test/|^package/js/|^package/src/)' "$tar_list"; t
   exit 1
 fi
 
+if tar -xOzf "$tarball" package/package.json | grep -q '"dependencies"'; then
+  echo "ERROR: npm package must not declare production runtime dependencies" >&2
+  exit 1
+fi
+
 echo "==> Creating temporary external consumer project"
 consumer="$tmp_dir/consumer"
 mkdir -p "$consumer/src"
@@ -120,10 +125,17 @@ void mountReact((bootstrap: { ok?: boolean } | undefined) => (
 ));
 EOF
 
-echo "==> Installing tarball into consumer project"
+echo "==> Installing tarball into consumer project with pinned build dependencies"
 (
   cd "$consumer"
-  npm install --no-audit --no-fund "$tarball" vite react react-dom typescript @types/react @types/react-dom
+  # Keep the external fixture pinned to the versions resolved by pnpm-lock.yaml.
+  npm install --no-audit --no-fund --save-exact "$tarball" \
+    vite@6.4.6 \
+    react@19.3.1 \
+    react-dom@19.3.1 \
+    typescript@5.9.3 \
+    @types/react@19.3.3 \
+    @types/react-dom@19.3.0
 )
 
 echo "==> Typechecking consumer project (core subpaths without TanStack peers)"

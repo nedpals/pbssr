@@ -2,24 +2,19 @@
 set -euo pipefail
 
 pbssr_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export GOWORK=off
 
 for module in . nodejs pocketbase cache/redis examples/vanilla examples/extensions examples/email-delivery; do
-  (
-    cd "$pbssr_root/$module"
-    go vet ./...
-    if [[ "$module" == "cache/redis" ]]; then
-      go test -race -count=1 ./...
-    else
-      go test -race ./...
-    fi
-  )
+  "$pbssr_root/scripts/with-workspace.sh" "$module" go vet ./...
+  if [[ "$module" == "cache/redis" ]]; then
+    "$pbssr_root/scripts/with-workspace.sh" "$module" go test -race -count=1 ./...
+  else
+    "$pbssr_root/scripts/with-workspace.sh" "$module" go test -race ./...
+  fi
 done
 
 for module in . nodejs pocketbase cache/redis; do
-  (
-    cd "$pbssr_root/$module"
-    CGO_ENABLED=0 go build ./...
-  )
+  CGO_ENABLED=0 "$pbssr_root/scripts/with-workspace.sh" "$module" go build ./...
 done
 
 core_deps="$(
@@ -37,7 +32,7 @@ fi
   pnpm run typecheck
   pnpm exec tsc -p examples/extensions/js/tsconfig.json --noEmit
   pnpm run build
-  pnpm test
+  "$pbssr_root/scripts/with-workspace.sh" nodejs bash -c 'cd "$1" && pnpm test' _ "$pbssr_root"
 )
 (
   cd "$pbssr_root/examples/ssr-fixtures"
