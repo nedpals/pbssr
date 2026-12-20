@@ -27,6 +27,19 @@ export const bufferedVariants = [
   'plain-fast',
 ];
 
+// Keep in sync with internal/matched/matched.go.
+export const bootstrapModeVariants = [
+  'react',
+  'preact',
+  'preact-precompiled',
+  'vue-sfc',
+  'svelte',
+  'solid',
+  'plain',
+];
+
+export const bootstrapModes = ['legacy', 'escape', 'raw', 'combined'];
+
 // Keep page cases and query construction in sync with internal/matched/matched.go.
 export const pageCases = [
   { name: 'genuine-20', items: 20, rendered: 20, total: 20 },
@@ -100,12 +113,32 @@ export function selectCharsets(raw) {
   return charsets;
 }
 
-export function pageQuery(variant, page, charset) {
+export function selectBootstrapModes(raw) {
+  if (!raw || raw === 'all') return [...bootstrapModes];
+  const modes = String(raw)
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (modes.length === 0) throw new Error('no bootstrap modes selected');
+  const seen = new Set();
+  const unique = [];
+  for (const mode of modes) {
+    if (!bootstrapModes.includes(mode)) throw new Error(`unknown bootstrap mode ${mode}`);
+    if (!seen.has(mode)) {
+      seen.add(mode);
+      unique.push(mode);
+    }
+  }
+  return unique;
+}
+
+export function pageQuery(variant, page, charset, bootstrapMode = '') {
   const params = new URLSearchParams();
   params.set('renderer', variant);
   params.set('items', String(page.items));
   if (page.limit) params.set('limit', String(page.limit));
   if (charset === 'escape') params.set('charset', 'escape');
+  if (bootstrapMode) params.set('bootstrap', bootstrapMode);
   return params.toString();
 }
 

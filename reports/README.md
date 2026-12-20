@@ -52,6 +52,9 @@ not checks rerun against this checkout.
 - [Matched Goja and Node SSR rerun](performance/matched-ssr-rerun.md) compares
   the post-#288/#289/#290 measurements against that baseline and records the
   native Go template, streaming-chunk, cold-VM, and cache allocation evidence.
+- [Shared bootstrap mode benchmarks](performance/bootstrap-modes.md) records
+  matched legacy, escape-only, raw-reuse-only, and combined timing, allocation,
+  and output-correctness results across seven SSR renderers.
 
 ## Maintenance
 

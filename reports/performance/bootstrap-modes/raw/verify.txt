@@ -1,0 +1,54 @@
+=== RUN   TestItems1000BootstrapModes
+=== RUN   TestItems1000BootstrapModes/ascii
+=== RUN   TestItems1000BootstrapModes/ascii/react
+=== RUN   TestItems1000BootstrapModes/ascii/preact
+=== RUN   TestItems1000BootstrapModes/ascii/preact-precompiled
+=== RUN   TestItems1000BootstrapModes/ascii/solid
+=== RUN   TestItems1000BootstrapModes/ascii/svelte
+=== RUN   TestItems1000BootstrapModes/ascii/vue-sfc
+=== RUN   TestItems1000BootstrapModes/ascii/plain
+=== RUN   TestItems1000BootstrapModes/ascii/plain-fast
+=== RUN   TestItems1000BootstrapModes/escaping
+=== RUN   TestItems1000BootstrapModes/escaping/react
+=== RUN   TestItems1000BootstrapModes/escaping/preact
+=== RUN   TestItems1000BootstrapModes/escaping/preact-precompiled
+=== RUN   TestItems1000BootstrapModes/escaping/solid
+=== RUN   TestItems1000BootstrapModes/escaping/svelte
+=== RUN   TestItems1000BootstrapModes/escaping/vue-sfc
+=== RUN   TestItems1000BootstrapModes/escaping/plain
+=== RUN   TestItems1000BootstrapModes/escaping/plain-fast
+--- PASS: TestItems1000BootstrapModes (0.20s)
+    --- PASS: TestItems1000BootstrapModes/ascii (0.09s)
+        --- PASS: TestItems1000BootstrapModes/ascii/react (0.04s)
+        --- PASS: TestItems1000BootstrapModes/ascii/preact (0.01s)
+        --- PASS: TestItems1000BootstrapModes/ascii/preact-precompiled (0.01s)
+        --- PASS: TestItems1000BootstrapModes/ascii/solid (0.01s)
+        --- PASS: TestItems1000BootstrapModes/ascii/svelte (0.01s)
+        --- PASS: TestItems1000BootstrapModes/ascii/vue-sfc (0.01s)
+        --- PASS: TestItems1000BootstrapModes/ascii/plain (0.00s)
+        --- PASS: TestItems1000BootstrapModes/ascii/plain-fast (0.00s)
+    --- PASS: TestItems1000BootstrapModes/escaping (0.11s)
+        --- PASS: TestItems1000BootstrapModes/escaping/react (0.03s)
+        --- PASS: TestItems1000BootstrapModes/escaping/preact (0.02s)
+        --- PASS: TestItems1000BootstrapModes/escaping/preact-precompiled (0.01s)
+        --- PASS: TestItems1000BootstrapModes/escaping/solid (0.01s)
+        --- PASS: TestItems1000BootstrapModes/escaping/svelte (0.01s)
+        --- PASS: TestItems1000BootstrapModes/escaping/vue-sfc (0.02s)
+        --- PASS: TestItems1000BootstrapModes/escaping/plain (0.01s)
+        --- PASS: TestItems1000BootstrapModes/escaping/plain-fast (0.01s)
+=== RUN   TestItems1000BootstrapSnapshotFallbacks
+=== RUN   TestItems1000BootstrapSnapshotFallbacks/pagination
+=== RUN   TestItems1000BootstrapSnapshotFallbacks/private-fields
+=== RUN   TestItems1000BootstrapSnapshotFallbacks/unsafe-integer
+=== RUN   TestItems1000BootstrapSnapshotFallbacks/eligible-raw-reuse
+=== RUN   TestItems1000BootstrapSnapshotFallbacks/missing-items
+=== RUN   TestItems1000BootstrapSnapshotFallbacks/null-fields
+--- PASS: TestItems1000BootstrapSnapshotFallbacks (0.05s)
+    --- PASS: TestItems1000BootstrapSnapshotFallbacks/pagination (0.02s)
+    --- PASS: TestItems1000BootstrapSnapshotFallbacks/private-fields (0.00s)
+    --- PASS: TestItems1000BootstrapSnapshotFallbacks/unsafe-integer (0.00s)
+    --- PASS: TestItems1000BootstrapSnapshotFallbacks/eligible-raw-reuse (0.00s)
+    --- PASS: TestItems1000BootstrapSnapshotFallbacks/missing-items (0.00s)
+    --- PASS: TestItems1000BootstrapSnapshotFallbacks/null-fields (0.01s)
+PASS
+ok  	github.com/nedpals/playground/pbssr/examples/ssr-fixtures	0.540s

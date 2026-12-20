@@ -10,6 +10,7 @@ import {
   loadSharedBundle,
   pageQuery,
   parseArgs,
+  selectBootstrapModes,
   selectCharsets,
   selectPageCases,
   selectVariantNames,
@@ -103,6 +104,14 @@ async function drainResponse(response, start) {
   return { totalMS, bodyBytes };
 }
 
+async function captureResponse(response) {
+  const body = response.body ? Buffer.from(await response.arrayBuffer()) : Buffer.alloc(0);
+  return {
+    bodyBytes: body.byteLength,
+    bodySHA256: createHash('sha256').update(body).digest('hex'),
+  };
+}
+
 const args = parseArgs(process.argv.slice(2));
 const apiBin = args['api-bin'];
 const outPath = args.out;
@@ -125,6 +134,7 @@ if (iterations <= 0 || warmup <= 0 || runs <= 0) {
 const variants = selectVariantNames(args.variants, bufferedVariants);
 const pages = selectPageCases(args.cases);
 const charsets = selectCharsets(args.charsets ?? 'ascii,escape');
+const bootstrapModes = args.modes ? selectBootstrapModes(args.modes) : [null];
 const renderers = {};
 for (const name of variants) {
   renderers[name] = loadSharedBundle(bundleFile(name));
@@ -181,67 +191,83 @@ try {
       const shift = (run - 1) % runVariants.length;
       runVariants.push(...runVariants.splice(0, shift));
     }
+    const runBootstrapModes = [...bootstrapModes];
+    if (run > 1 && runBootstrapModes.length > 1) {
+      const shift = (run - 1) % runBootstrapModes.length;
+      runBootstrapModes.push(...runBootstrapModes.splice(0, shift));
+    }
     for (const variant of runVariants) {
       const renderer = renderers[variant];
       for (const page of pages) {
         for (const charset of charsets) {
-          const query = pageQuery(variant, page, charset);
-          const target = `http://127.0.0.1/render?${query}`;
-          const payload = payloads.get(`${page.items}|${charset}`);
-          let expectedBytes = 0;
-          for (let i = 0; i < warmup; i += 1) {
-            const response = await renderer.fetch(new Request(target, { method: 'GET' }));
-            if (response.status !== 200) throw new Error(`warmup ${target}: status ${response.status}`);
-            const drained = await drainResponse(response, performance.now());
-            if (expectedBytes === 0) expectedBytes = drained.bodyBytes;
-            else if (drained.bodyBytes !== expectedBytes) {
-              throw new Error(`warmup ${target}: bytes ${drained.bodyBytes} != ${expectedBytes}`);
+          for (const bootstrapMode of runBootstrapModes) {
+            const modeLabel = bootstrapMode ?? 'combined';
+            const query = pageQuery(variant, page, charset, bootstrapMode ?? '');
+            const target = `http://127.0.0.1/render?${query}`;
+            const payload = payloads.get(`${page.items}|${charset}`);
+            let expectedBytes = 0;
+            let bodySHA256 = '';
+            for (let i = 0; i < warmup; i += 1) {
+              const response = await renderer.fetch(new Request(target, { method: 'GET' }));
+              if (response.status !== 200) throw new Error(`warmup ${target}: status ${response.status}`);
+              if (i === 0) {
+                const captured = await captureResponse(response);
+                expectedBytes = captured.bodyBytes;
+                bodySHA256 = captured.bodySHA256;
+              } else {
+                const drained = await drainResponse(response, performance.now());
+                if (drained.bodyBytes !== expectedBytes) {
+                  throw new Error(`warmup ${target}: bytes ${drained.bodyBytes} != ${expectedBytes}`);
+                }
+              }
             }
-          }
-          const wallSamples = [];
-          const phaseSamples = new Map();
-          let bodyBytes = 0;
-          for (let i = 0; i < iterations; i += 1) {
-            const start = performance.now();
-            const response = await renderer.fetch(new Request(target, { method: 'GET' }));
-            const drained = await drainResponse(response, start);
-            if (response.status !== 200) throw new Error(`measure ${target}: status ${response.status}`);
-            if (drained.bodyBytes !== expectedBytes) {
-              throw new Error(`measure ${target}: bytes ${drained.bodyBytes} != ${expectedBytes}`);
+            const wallSamples = [];
+            const phaseSamples = new Map();
+            let bodyBytes = 0;
+            for (let i = 0; i < iterations; i += 1) {
+              const start = performance.now();
+              const response = await renderer.fetch(new Request(target, { method: 'GET' }));
+              const drained = await drainResponse(response, start);
+              if (response.status !== 200) throw new Error(`measure ${target}: status ${response.status}`);
+              if (drained.bodyBytes !== expectedBytes) {
+                throw new Error(`measure ${target}: bytes ${drained.bodyBytes} != ${expectedBytes}`);
+              }
+              bodyBytes = drained.bodyBytes;
+              wallSamples.push(round3(drained.totalMS));
+              const phases = parseServerTiming(response.headers.get('server-timing'));
+              for (const [name, value] of Object.entries(phases)) {
+                if (!phaseSamples.has(name)) phaseSamples.set(name, []);
+                phaseSamples.get(name).push(value);
+              }
             }
-            bodyBytes = drained.bodyBytes;
-            wallSamples.push(round3(drained.totalMS));
-            const phases = parseServerTiming(response.headers.get('server-timing'));
-            for (const [name, value] of Object.entries(phases)) {
-              if (!phaseSamples.has(name)) phaseSamples.set(name, []);
-              phaseSamples.get(name).push(value);
+            const phases = {};
+            for (const [name, samples] of [...phaseSamples.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+              phases[name] = distribution(samples);
             }
+            cells.push({
+              run,
+              variant,
+              case: page.name,
+              charset,
+              bootstrap: modeLabel,
+              items: page.items,
+              rendered_items: page.rendered,
+              total: page.total,
+              iterations,
+              warmup,
+              payload_bytes: payload.bytes,
+              payload_sha256: payload.sha256,
+              body_bytes: bodyBytes,
+              body_sha256: bodySHA256,
+              wall_ms: distribution(wallSamples),
+              phases_ms: phases,
+              wall_samples_ms: wallSamples,
+            });
+            console.error(
+              `node-engine run=${run} variant=${variant} case=${page.name} charset=${charset} ` +
+                `bootstrap=${modeLabel} p50=${distribution(wallSamples).p50_ms}ms bytes=${bodyBytes}`,
+            );
           }
-          const phases = {};
-          for (const [name, samples] of [...phaseSamples.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-            phases[name] = distribution(samples);
-          }
-          cells.push({
-            run,
-            variant,
-            case: page.name,
-            charset,
-            items: page.items,
-            rendered_items: page.rendered,
-            total: page.total,
-            iterations,
-            warmup,
-            payload_bytes: payload.bytes,
-            payload_sha256: payload.sha256,
-            body_bytes: bodyBytes,
-            wall_ms: distribution(wallSamples),
-            phases_ms: phases,
-            wall_samples_ms: wallSamples,
-          });
-          console.error(
-            `node-engine run=${run} variant=${variant} case=${page.name} charset=${charset} ` +
-              `p50=${distribution(wallSamples).p50_ms}ms bytes=${bodyBytes}`,
-          );
         }
       }
     }
@@ -256,6 +282,7 @@ const report = {
     variants,
     cases: pages.map((page) => page.name),
     charsets,
+    bootstrap_modes: bootstrapModes.map((mode) => mode ?? 'combined'),
     iterations,
     warmup,
     runs,

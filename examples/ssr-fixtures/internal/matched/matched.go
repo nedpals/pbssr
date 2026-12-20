@@ -34,6 +34,21 @@ var BufferedVariants = []Variant{
 	{Name: "plain-fast", Bundle: "items-1000-plain-fast.cjs"},
 }
 
+// BootstrapModeVariants are the seven buffered renderers compared for the
+// shared bootstrap mode benchmark. plain-fast re-exports plain and is omitted.
+var BootstrapModeVariants = []Variant{
+	{Name: "react", Bundle: "items-1000.cjs"},
+	{Name: "preact", Bundle: "items-1000-preact.cjs"},
+	{Name: "preact-precompiled", Bundle: "items-1000-preact-precompiled.cjs"},
+	{Name: "vue-sfc", Bundle: "items-1000-vue.cjs"},
+	{Name: "svelte", Bundle: "items-svelte/server/ssr/entry-server.cjs"},
+	{Name: "solid", Bundle: "items-solid/server/ssr/entry-server.cjs"},
+	{Name: "plain", Bundle: "items-1000-plain.cjs"},
+}
+
+// BootstrapModes are the fixture bootstrap serialization controls.
+var BootstrapModes = []string{"legacy", "escape", "raw", "combined"}
+
 // StreamVariant is the streaming React fixture bundle.
 var StreamVariant = Variant{Name: "stream", Bundle: "items-1000-stream.cjs"}
 
@@ -144,8 +159,48 @@ func ParseCharset(raw string) (string, error) {
 	}
 }
 
+// ParseBootstrapMode validates one fixture bootstrap mode.
+func ParseBootstrapMode(raw string) (string, error) {
+	mode := strings.TrimSpace(raw)
+	for _, known := range BootstrapModes {
+		if mode == known {
+			return mode, nil
+		}
+	}
+	return "", fmt.Errorf("unknown bootstrap mode %q", raw)
+}
+
+// ParseBootstrapModeList resolves a comma-separated bootstrap mode list or all.
+func ParseBootstrapModeList(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" || strings.TrimSpace(raw) == "all" {
+		return slices.Clone(BootstrapModes), nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(BootstrapModes))
+	for _, part := range strings.Split(raw, ",") {
+		mode, err := ParseBootstrapMode(part)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[mode] {
+			seen[mode] = true
+			out = append(out, mode)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no bootstrap modes selected")
+	}
+	return out, nil
+}
+
 // Query encodes the render route query for a variant, page case, and charset.
 func Query(variant string, page PageCase, charset string) string {
+	return QueryWithBootstrap(variant, page, charset, "")
+}
+
+// QueryWithBootstrap encodes the render route query with an optional fixture
+// bootstrap mode. An empty mode leaves the fixture default in place.
+func QueryWithBootstrap(variant string, page PageCase, charset, mode string) string {
 	q := url.Values{}
 	q.Set("renderer", variant)
 	q.Set("items", strconv.Itoa(page.Items))
@@ -154,6 +209,9 @@ func Query(variant string, page PageCase, charset string) string {
 	}
 	if charset == "escape" {
 		q.Set("charset", "escape")
+	}
+	if mode != "" {
+		q.Set("bootstrap", mode)
 	}
 	return q.Encode()
 }

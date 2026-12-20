@@ -1,0 +1,48 @@
+date=2026-12-20T04:19:53Z
+git_commit=6f82e23214f41b4ad4bb6fb1b27224c87bb85690
+git_branch=bench/pbssr-bootstrap-mode-comparison
+go_version=go version go1.27.0 darwin/arm64
+goja_version=v0.0.0-20261217183848-33019b5bd0fd
+node_version=v24.18.0
+pnpm_version=11.9.0
+os=Darwin 23.6.0 arm64
+macos=14.6.1
+cpu_brand=Apple M3
+cpu_count=8
+load1={ 2.00 1.96 2.10 }
+gomaxprocs=4
+variants=react,preact,preact-precompiled,vue-sfc,svelte,solid,plain
+charsets=ascii,escape
+bootstrap_modes=legacy,escape,raw,combined
+profile_iters=10 profile_warmup=2 profile_runs=3
+node_iters=20 node_runs=3
+go_benchtime=300ms go_bench_count=3
+node_env=production (enforced by bench-node-engine.mjs)
+bundle_define=process.env.NODE_ENV="production" (examples/ssr-fixtures/build.mjs)
+pnpm_lock_sha256=33118fe6f0ddc9fa175e469142215b60a80f878dc1cfe9fcc3c907c006e048af
+go_sum_sha256=be022d8e8a14f03960dccb473917db4971a2e0b5f5994d5c44b8baeaffb100cd
+fixture_bundle_bytes_and_sha256:
+  dist/items-1000.cjs bytes=614218 sha256=421bcbc4927d8014731c1445018576b838c2643b8f0172dcd5a7a606b6711b77
+  dist/items-1000-preact.cjs bytes=41788 sha256=f6bffc6005bbd6da0d754ee3ec22b0776aa3bb039876b88674493685a0ce1e30
+  dist/items-1000-preact-precompiled.cjs bytes=43517 sha256=1bd141c6d818ec6d0588cb385e1911b17b97a51e9f017709bd1ce8a2e1f7d2fb
+  dist/items-1000-vue.cjs bytes=298393 sha256=9990f985570441b2aa169cdc4f56a57fb21807ae301978b5bdcced39ed74f0fa
+  dist/items-svelte/server/ssr/entry-server.cjs bytes=75155 sha256=ba5d219657d6363a35b898ea4fc42faf6bd77e587d2e6ff6865f5a7864f21d4d
+  dist/items-solid/server/ssr/entry-server.cjs bytes=111503 sha256=bce1d856baa58f68915f1cc2c6bae1cab7e76391a5b336efc1d90bbd3dbe47bf
+  dist/items-1000-plain.cjs bytes=11834 sha256=bc43123f6325cb4638fdc3f9f46e54648778329c03ed036f88e0a15862d34aeb
+fixture_bundle_total_bytes=1196408
+node_framework_versions:
+  react=19.3.1
+  react-dom=19.3.1
+  preact=10.29.8
+  preact-render-to-string=6.8.3
+  svelte=5.61.1
+  solid-js=1.9.21
+  vue=3.5.47
+  @vue/server-renderer=3.5.47
+  vite=6.4.6
+  esbuild=0.25.12
+  typescript=5.9.3
+  @sveltejs/vite-plugin-svelte=6.2.4
+  vite-plugin-solid=2.11.10
+post_run_date=2026-12-20T04:26:07Z
+post_run_load={ 3.36 2.73 2.40 }
