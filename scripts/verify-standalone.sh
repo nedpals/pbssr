@@ -17,7 +17,7 @@ else
   source_prefix="${pbssr_root#"$repo_root"/}"
 fi
 
-package_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo_root/package.json")"
+package_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo_root/js/package.json")"
 if [[ "$package_version" != "${version#v}" ]]; then
   printf 'ERROR: package.json version %s does not match candidate %s\n' "$package_version" "$version" >&2
   exit 1

@@ -3,7 +3,7 @@ import {
   escapeHtml,
   escapeRawBootstrapJson,
   serializeBootstrap,
-} from '../js/server.js';
+} from '../server.js';
 
 function referenceEscapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({

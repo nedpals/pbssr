@@ -11,9 +11,9 @@ import {
 import type { Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountDocument } from '../js/client.js';
-import { mountReact, mountReactDocument } from '../js/react.js';
-import { defineReactServer } from '../js/react-server.js';
+import { mountDocument } from '../client.js';
+import { mountReact, mountReactDocument } from '../react.js';
+import { defineReactServer } from '../react-server.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

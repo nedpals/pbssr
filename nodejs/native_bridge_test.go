@@ -14,7 +14,7 @@ import (
 
 // TestViteNativeModuleBridge exercises a Vite-built Goja bundle that bridges
 // `import { get, has } from "app:kv"` to `globalThis.require("app:kv")`.
-// When PBSSR_TEST_NATIVE_LIB_DIR is set (by js-test/vite.test.ts), it runs the
+// When PBSSR_TEST_NATIVE_LIB_DIR is set (by js/test/vite.test.ts), it runs the
 // live Vite library target output directly in real Goja with and without nodejs.New.
 func TestViteNativeModuleBridge(t *testing.T) {
 	ctx := t.Context()

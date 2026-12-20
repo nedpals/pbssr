@@ -31,7 +31,7 @@ pnpm test
 The differential tests always run the Goja half and compare against real Node.js
 when `node` is on `PATH`; if Node is absent the comparison is explicitly skipped
 (the release evidence must record the Node version when present). JS-native
-property checks live in `js-test/web-compat.test.ts`.
+property checks live in `js/test/web-compat.test.ts`.
 
 ## Published Suite Inventory & Expected Counts
 
@@ -154,5 +154,5 @@ runtime contract. See [compatibility guide](../../../guides/compatibility.md).
 
 - `pbssr/testdata/webcompat-contract.cjs` is a deterministic portable contract. `TestDifferentialNodeVsGojaWebCompatibility` runs URL, URLSearchParams, TextEncoder/TextDecoder, atob/btoa, AbortController/AbortSignal, ReadableStream/WritableStream/TransformStream/TextEncoderStream/TextDecoderStream plus 64 seeded URL/URLSearchParams property cases in Goja and Node and compares normalized JSON. `TestDifferentialNodeVsGojaFetchWebCompatibility` does the same for Headers, Request, Response and 64 seeded Headers operation sequences.
 - `nodejs/testdata/node-compat-contract.cjs` compares the declared optional `pbssr/nodejs` subset (Buffer from/alloc/concat/write/toString hex/base64/utf8, `util.format` supported specifiers, `node:url` `domainToASCII`/`domainToUnicode` and URL getters) against Node. Differential tests skip only the Node comparison when `node` is absent; the Goja assertions still run.
-- `js-test/web-compat.test.ts` runs in Node with Vitest and checks the shared contract deterministically plus seeded URL/URLSearchParams (256 cases), Headers model (128 sequences), and Request/Response clone body (128 cases) properties.
+- `js/test/web-compat.test.ts` runs in Node with Vitest and checks the shared contract deterministically plus seeded URL/URLSearchParams (256 cases), Headers model (128 sequences), and Request/Response clone body (128 cases) properties.
 - Differential scope boundaries: Request `signal` object identity (PBSSR preserves the supplied signal; Node wraps it), optional `node:url.URL.origin` explicit-port serialization and searchParams-to-href propagation, `util.format('%%')` collapsing, and Buffer species/slice numeric construction are not asserted by the differential subset. These remain Node compatibility limitations of the current optional modules, not full Node compliance claims.

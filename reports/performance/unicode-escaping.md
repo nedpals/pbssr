@@ -98,7 +98,7 @@ Run these commands from the repository root (the PBSSR module root containing
 ```sh
 pnpm install --frozen-lockfile
 pnpm run typecheck
-pnpm --filter ./js-test exec vitest run escaping-unicode.test.ts --root ..
+pnpm --filter ./js/test exec vitest run escaping-unicode.test.ts --root ../..
 node experiments/unicodeescaping/build.mjs
 go test ./experiments/unicodeescaping
 ./experiments/unicodeescaping/profile.sh
@@ -406,7 +406,7 @@ deadline rather than a partial escaped string.
 
 ## Correctness and adversarial coverage
 
-- `js-test/escaping-unicode.test.ts` (11 tests) adds independent UTF-16
+- `js/test/escaping-unicode.test.ts` (11 tests) adds independent UTF-16
   code-unit references over 512 seeded strings with astral pairs, lone high and
   low surrogates, reversed pairs, U+2028/U+2029, NUL, CR, `</script>`,
   `<!-- -->`, `$&`, `$'` and `$`` tokens. It checks exact HTML and bootstrap

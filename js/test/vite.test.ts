@@ -14,7 +14,7 @@ import pbssrDefault, {
   PBSSR_NATIVE_MODULE_UNAVAILABLE,
   pbssr,
   type PbSsrNativeBuildEvent,
-} from '../js/vite.js';
+} from '../vite.js';
 import nodeStreamStubDefault, {
   addAbortSignal,
   compose,
@@ -28,7 +28,7 @@ import nodeStreamStubDefault, {
   Stream,
   Transform,
   Writable,
-} from '../js/node-stream-stub.js';
+} from '../node-stream-stub.js';
 import {
   createBoundaryGuardPlugin,
   createClientStubPlugin,
@@ -38,9 +38,9 @@ import {
   matchesPattern,
   resolveEntryPath,
   shouldHandleDevRequest,
-} from '../js/vite-internal.js';
-import { createNodeDevSupport } from '../js/vite-dev.js';
-import { resolvePbSsrConfig } from '../js/vite-config.js';
+} from '../vite-internal.js';
+import { createNodeDevSupport } from '../vite-dev.js';
+import { resolvePbSsrConfig } from '../vite-config.js';
 
 const tempDirs: string[] = [];
 
@@ -369,7 +369,7 @@ export function fetch(req: { url: string }) {
 
     // Verify the actual Vite output executes inside Goja via pbssr-check -dir.
     const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', distDir], {
-      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
       encoding: 'utf8',
       timeout: 120_000,
     });
@@ -403,7 +403,7 @@ export function fetch(req: { url: string }) {
     const root = makeTempDir();
     fs.writeFileSync(path.join(root, 'index.html'), '<div id="root"></div><script type="module" src="/client.js"></script>');
     fs.writeFileSync(path.join(root, 'client.js'), 'console.log("client")');
-    const helper = fileURLToPath(new URL('../js/server.ts', import.meta.url));
+    const helper = fileURLToPath(new URL('../server.ts', import.meta.url));
     fs.writeFileSync(
       path.join(root, 'handler.ts'),
       `import { createRequestHandler } from ${JSON.stringify(helper)}; export default createRequestHandler(() => ({ html: '<p>portable</p>' }));`,
@@ -431,7 +431,7 @@ export function fetch(req: { url: string }) {
 
     // Verify createRequestHandler + pbssr-manifest.json + index.html template in real Goja.
     const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', path.join(root, 'dist')], {
-      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
       encoding: 'utf8',
       timeout: 120_000,
     });
@@ -703,7 +703,7 @@ export function fetch(req: { url: string }) {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
     fs.mkdirSync(path.join(root, 'node_modules'), { recursive: true });
-    const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
+    const pbssrRoot = fileURLToPath(new URL('../../', import.meta.url));
     fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react'), path.join(root, 'node_modules/react'), 'dir');
     fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react-dom'), path.join(root, 'node_modules/react-dom'), 'dir');
     fs.writeFileSync(
@@ -1047,7 +1047,7 @@ export default () =>
     }, { map: false });
 
     const checkedOk = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', optOutDist], {
-      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
       encoding: 'utf8',
       timeout: 120_000,
     });
@@ -1118,7 +1118,7 @@ export default () =>
     let checkFailure = '';
     try {
       execFileSync('go', ['run', './cmd/pbssr-check', '-dir', jsxDist], {
-        cwd: fileURLToPath(new URL('../', import.meta.url)),
+        cwd: fileURLToPath(new URL('../../', import.meta.url)),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 120_000,
@@ -1149,7 +1149,7 @@ export default () =>
     let capFailure = '';
     try {
       execFileSync('go', ['run', './cmd/pbssr-check', '-dir', path.join(unsupportedRoot, 'dist'), '-compile-only'], {
-        cwd: fileURLToPath(new URL('../', import.meta.url)),
+        cwd: fileURLToPath(new URL('../../', import.meta.url)),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 120_000,
@@ -1401,7 +1401,7 @@ describe('native Goja dev mode (dev: { mode: "native" })', () => {
     const mapPath = `${bundlePath}.map`;
     const manifestPath = path.join(distDir, 'server/ssr/pbssr-manifest.json');
     const templatePath = path.join(distDir, 'client/index.html');
-    const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
+    const pbssrRoot = fileURLToPath(new URL('../../', import.meta.url));
 
     try {
       // 1. Initial startup atomically published rev 1 bundle + .map + manifest + dev-transformed client/index.html.
@@ -1774,7 +1774,7 @@ export default function fetch(request: Request) {
     }
 
     // Also verify the built bundle executes cleanly in real Goja on the safe route and fails fast on /call-fn.
-    const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
+    const pbssrRoot = fileURLToPath(new URL('../../', import.meta.url));
     const checkOk = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', path.join(root, 'dist'), '-url', 'http://127.0.0.1/ok'], {
       cwd: pbssrRoot,
       encoding: 'utf8',
@@ -2082,7 +2082,7 @@ describe('unified library target build mode', () => {
       requires: ['web.url', 'web.encoding'],
     }, { template: false, targetDir: 'server/library' });
 
-    const pbssrRoot = fileURLToPath(new URL('../', import.meta.url));
+    const pbssrRoot = fileURLToPath(new URL('../../', import.meta.url));
 
     const checked = execFileSync('go', ['run', './cmd/pbssr-check', '-dir', distDir, '-target', 'library'], {
       cwd: pbssrRoot,
@@ -2146,7 +2146,7 @@ export async function readKV(key: string) {
       ],
     });
 
-    const nodejsDir = fileURLToPath(new URL('../nodejs', import.meta.url));
+    const nodejsDir = fileURLToPath(new URL('../../nodejs', import.meta.url));
     execFileSync('go', ['test', '.', '-run', '^TestViteNativeModuleBridge$', '-count=1'], {
       cwd: nodejsDir,
       env: { ...process.env, PBSSR_TEST_NATIVE_LIB_DIR: path.join(root, 'dist') },

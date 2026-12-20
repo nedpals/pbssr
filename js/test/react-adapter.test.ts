@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
-import { pbssr, reactAdapter } from '../js/vite.js';
+import { pbssr, reactAdapter } from '../vite.js';
 
-const pbssrRoot = path.resolve(import.meta.dirname, '..');
+const pbssrRoot = path.resolve(import.meta.dirname, '../..');
 const tempDirs: string[] = [];
 
 function makeTempProject(): string {
@@ -15,7 +15,7 @@ function makeTempProject(): string {
   tempDirs.push(dir);
   const nm = path.join(dir, 'node_modules');
   fs.mkdirSync(nm, { recursive: true });
-  fs.symlinkSync(pbssrRoot, path.join(nm, 'pbssr'), 'dir');
+  fs.symlinkSync(path.join(pbssrRoot, 'js'), path.join(nm, 'pbssr'), 'dir');
   fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react'), path.join(nm, 'react'), 'dir');
   fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react-dom'), path.join(nm, 'react-dom'), 'dir');
   return dir;

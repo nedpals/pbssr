@@ -1,88 +1,12 @@
 {
-  "name": "pbssr",
-  "version": "0.1.0",
-  "license": "MIT",
-  "author": "Ned Palacios",
-  "description": "Go-hosted SSR: Vite builds, Fetch handlers, documents, and optional framework hydration",
-  "keywords": [
-    "ssr",
-    "goja",
-    "pocketbase",
-    "golang",
-    "vite",
-    "react"
-  ],
-  "homepage": "https://github.com/nedpals/pbssr#readme",
-  "bugs": {
-    "url": "https://github.com/nedpals/pbssr/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/nedpals/pbssr.git"
-  },
-  "sideEffects": false,
-  "engines": {
-    "node": ">=20"
-  },
+  "name": "pbssr-workspace",
+  "private": true,
   "type": "module",
-  "files": [
-    "dist"
-  ],
-  "exports": {
-    "./server": {
-      "types": "./dist/server.d.ts",
-      "import": "./dist/server.js"
-    },
-    "./client": {
-      "types": "./dist/client.d.ts",
-      "import": "./dist/client.js"
-    },
-    "./react": {
-      "types": "./dist/react.d.ts",
-      "import": "./dist/react.js"
-    },
-    "./react-server": {
-      "types": "./dist/react-server.d.ts",
-      "import": "./dist/react-server.js"
-    },
-    "./vite": {
-      "types": "./dist/vite.d.ts",
-      "import": "./dist/vite.js"
-    },
-    "./email": {
-      "types": "./dist/email.d.ts",
-      "import": "./dist/email.js"
-    },
-    "./node-stream-stub": {
-      "types": "./dist/node-stream-stub.d.ts",
-      "import": "./dist/node-stream-stub.js"
-    }
-  },
+  "packageManager": "pnpm@11.9.0",
   "scripts": {
-    "build": "tsc",
-    "prepare": "tsc",
-    "typecheck": "tsc --noEmit",
-    "test": "pnpm --filter ./js-test exec vitest run --root .."
-  },
-  "peerDependencies": {
-    "react": ">=18.0.0 <20.0.0",
-    "react-dom": ">=18.0.0 <20.0.0",
-    "react-email": ">=5.0.0",
-    "vite": ">=5.0.0 <9.0.0"
-  },
-  "peerDependenciesMeta": {
-    "react": {
-      "optional": true
-    },
-    "react-dom": {
-      "optional": true
-    },
-    "react-email": {
-      "optional": true
-    },
-    "vite": {
-      "optional": true
-    }
+    "build": "pnpm --filter pbssr run build",
+    "typecheck": "pnpm --filter pbssr run typecheck",
+    "test": "pnpm --filter ./js/test exec vitest run --root ../.."
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -93,6 +17,5 @@
     "react-email": "^6.11.19",
     "typescript": "^7.0.2",
     "vite": "^6.0.0"
-  },
-  "packageManager": "pnpm@11.9.0"
+  }
 }

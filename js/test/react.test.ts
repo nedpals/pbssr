@@ -3,12 +3,12 @@ import { act, createElement, StrictMode, Suspense, use, useEffect, useId, useSta
 import { renderToString } from 'react-dom/server';
 import { hydrateRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DocumentBodyAssets, DocumentHeadAssets, mountReact } from '../js/react.js';
+import { DocumentBodyAssets, DocumentHeadAssets, mountReact } from '../react.js';
 import {
   DocumentBodyAssets as ServerDocumentBodyAssets,
   DocumentHeadAssets as ServerDocumentHeadAssets,
-} from '../js/react-server.js';
-import { createRequestHandler, extractTemplateAssets, renderDocument, type TemplateAssets } from '../js/server.js';
+} from '../react-server.js';
+import { createRequestHandler, extractTemplateAssets, renderDocument, type TemplateAssets } from '../server.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let mounted: Root | undefined;
@@ -94,7 +94,7 @@ it('hydrates stateless server markup without a PBSSR bootstrap element', async (
 });
 
 it('lets React construct head tags and keeps them outside the hydration body', async () => {
-  const { renderReactPage } = await import('../js/react-server.js');
+  const { renderReactPage } = await import('../react-server.js');
   const page = renderReactPage(createElement(StrictMode, null,
     createElement('title', null, 'Framework title'),
     createElement('meta', { name: 'description', content: 'Framework description' }),
@@ -125,7 +125,7 @@ it('omits the Commit wrapper fiber when onMounted is not provided', async () => 
 });
 
 it('streams a React tree to a Response with renderReactStream', async () => {
-  const { renderReactStream } = await import('../js/react-server.js');
+  const { renderReactStream } = await import('../react-server.js');
   function IdBox() {
     const id = useId();
     return createElement('div', { id }, 'streamed');
@@ -145,7 +145,7 @@ it('streams a React tree to a Response with renderReactStream', async () => {
 });
 
 it('streams React Suspense into Vite index.html via renderReactPageStream and createRequestHandler', async () => {
-  const { renderReactPageStream } = await import('../js/react-server.js');
+  const { renderReactPageStream } = await import('../react-server.js');
   let resolveData!: (value: string) => void;
   const dataPromise = new Promise<string>((resolve) => { resolveData = resolve; });
 

@@ -10,7 +10,7 @@
     "e2e:dev": "node ../e2e/dev.mjs"
   },
   "dependencies": {
-    "pbssr": "file:../../..",
+    "pbssr": "file:../../../js",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

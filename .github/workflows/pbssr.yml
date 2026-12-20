@@ -276,7 +276,7 @@ jobs:
         with:
           version: 11.9.0
       - run: pnpm install --frozen-lockfile
-      - run: pnpm add --save-dev "vite@$VITE_VERSION"
+      - run: pnpm --filter pbssr add --save-dev "vite@$VITE_VERSION" && pnpm add -w --save-dev "vite@$VITE_VERSION"
         env:
           VITE_VERSION: ${{ matrix.version }}
       - run: pnpm run typecheck && pnpm run build

@@ -2,8 +2,8 @@
 import { act, createElement, StrictMode } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountReact } from '../js/react.js';
-import { defineReactServer } from '../js/react-server.js';
+import { mountReact } from '../react.js';
+import { defineReactServer } from '../react-server.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

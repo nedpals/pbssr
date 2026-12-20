@@ -8,13 +8,13 @@ import { Body, Container, Head, Html, Preview, Tailwind, Text } from 'react-emai
 import React from 'react';
 import { build, createServer, type Plugin } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { defineEmails, type EmailComponent } from '../js/email.js';
-import { pbssr } from '../js/vite.js';
-import { shouldHandleDevRequest } from '../js/vite-internal.js';
+import { defineEmails, type EmailComponent } from '../email.js';
+import { pbssr } from '../vite.js';
+import { shouldHandleDevRequest } from '../vite-internal.js';
 
 const tempDirs: string[] = [];
 
-const PBSSR_NODE_MODULES = fileURLToPath(new URL('../node_modules', import.meta.url));
+const PBSSR_NODE_MODULES = fileURLToPath(new URL('../../node_modules', import.meta.url));
 
 function makeTempDir(withNodeModules = false): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pbssr-email-test-')));
@@ -219,7 +219,7 @@ describe('unified email target Vite integration', () => {
   it('co-hosts with pbssr(), isolates web plugins, stubs prettier, and bundles real react-email + Tailwind', async () => {
     const root = makeTempDir(true);
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-    const emailEntryModule = fileURLToPath(new URL('../js/email.ts', import.meta.url));
+    const emailEntryModule = fileURLToPath(new URL('../email.ts', import.meta.url));
 
     fs.writeFileSync(
       path.join(root, 'index.html'),
@@ -373,7 +373,7 @@ export { format };
   it('builds standalone email bundle with no index.html and no pbssr()', async () => {
     const root = makeTempDir(true);
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-    const emailEntryModule = fileURLToPath(new URL('../js/email.ts', import.meta.url));
+    const emailEntryModule = fileURLToPath(new URL('../email.ts', import.meta.url));
 
     fs.writeFileSync(
       path.join(root, 'src/entry-email.tsx'),
@@ -449,7 +449,7 @@ export default defineEmails({
 
     // Verify the generated bundle and Go sentinel together in Goja.
     execFileSync('go', ['test', './email', '-run', '^TestViteEmailBundle$', '-count=1'], {
-      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
       env: { ...process.env, PBSSR_TEST_EMAIL_DIR: distDir },
       timeout: 120_000,
       stdio: 'inherit',
@@ -499,7 +499,7 @@ export default defineEmails({
   it('serves /__emails dev preview gallery and template formats without pbssr() hijacking', async () => {
     const root = makeTempDir(true);
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-    const emailEntryModule = fileURLToPath(new URL('../js/email.ts', import.meta.url));
+    const emailEntryModule = fileURLToPath(new URL('../email.ts', import.meta.url));
 
     fs.writeFileSync(
       path.join(root, 'index.html'),

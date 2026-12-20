@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const nodeRequire = createRequire(import.meta.url);
-const contract = nodeRequire('../testdata/webcompat-contract.cjs') as {
+const contract = nodeRequire('../../testdata/webcompat-contract.cjs') as {
   runRuntime: () => Promise<Record<string, any>>;
   runFetch: () => Promise<Record<string, any>>;
 };

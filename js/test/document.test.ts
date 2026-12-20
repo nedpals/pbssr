@@ -12,8 +12,8 @@ import {
   renderHeadOnlyDocument,
   renderShellDocument,
   serializeBootstrap,
-} from '../js/server.js';
-import { mountDocument } from '../js/client.js';
+} from '../server.js';
+import { mountDocument } from '../client.js';
 
 afterEach(() => { document.head.innerHTML = ''; document.body.innerHTML = ''; });
 
