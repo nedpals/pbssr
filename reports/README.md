@@ -58,6 +58,8 @@ not checks rerun against this checkout.
 
 ## Maintenance
 
+- [Dependency alert review](maintenance/dependency-alerts.md) records the
+  Babel update and the remaining imaging advisory.
 - [Documentation migration map](maintenance/documentation-map.md) accounts for
   the old files and sections.
 - [Release maintenance](maintenance/releasing.md) records the version and
