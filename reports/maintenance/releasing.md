@@ -1,6 +1,6 @@
 # Release maintenance
 
-PBSSR is pre-release. This file owns the release and version process; it does not authorize Go module publication, an npm release, or public installation. The `0.1.0` currently present in package metadata is a candidate version, not evidence that the package was published. Publication requires separate maintainer approval after candidate verification and external installation checks.
+The `@nedpals/pbssr` npm package has been published; the Go modules do not yet have tagged releases. This file owns the release and version process. Future publication requires maintainer approval after candidate verification and external installation checks.
 
 [SECURITY.md](../../SECURITY.md) owns vulnerability reporting and supported-version security-fix policy. The [security model](../verification/security-model.md) owns security guarantees. The [compatibility guide](../../guides/compatibility.md) distinguishes declared peer ranges, tested combinations and upstream support.
 
@@ -14,7 +14,7 @@ PBSSR is pre-release. This file owns the release and version process; it does no
 
 ## Candidate verification and publication
 
-Candidate verification ends with final #140 verification on the exact commit. The candidate gate includes the Redis fix in #288 (#284) and real Redis test runs on the candidate, review of #148/#247/#141 documentation, and the selected performance work #275, #276, #278 and #279 (reports in [maintainer reports](../README.md)). #278 records the matched Goja/Node baseline and before/after comparison on the unchanged implementation before optimization. #275 and #276 are evidence-driven research that merge only reproducible gains and have no fixed numeric targets. A well-evidenced negative prototype result satisfies #275. #277 and #144 remain deferred.
+The following candidate gates and issue numbers refer to the original private development repository; see the provenance note in the [release verification record](release-verification.md). Candidate verification ends with verification on the exact commit. The candidate gate includes the Redis fix in #288 (#284) and real Redis test runs on the candidate, review of #148/#247/#141 documentation, and the selected performance work #275, #276, #278 and #279 (reports in [maintainer reports](../README.md)). #278 records the matched Goja/Node baseline and before/after comparison on the unchanged implementation before optimization. #275 and #276 are evidence-driven research that merge only reproducible gains and have no fixed numeric targets. A well-evidenced negative prototype result satisfies #275. #277 and #144 remain deferred.
 
 Candidate evidence must include the full consumer suite, live container/staging/reverse-proxy checks, and equivalent CI or local platform coverage. Do not wait on hosted GitHub Actions while the quota is exhausted; record missing hosted evidence and executed local results in #140. The available OrbStack environment may supply container and Redis checks. Candidate acceptance does not establish public-release readiness.
 
@@ -57,3 +57,9 @@ Dependabot proposes weekly updates for the root npm workspace and GitHub Actions
 ## Release record
 
 For each approved release, record the exact commit, Go/Node/pnpm versions, Go module tags, npm version, commands and results, hosted CI links, compatibility and security limitations, and any release-owner approvals. Keep this record separate from consumer guidance and do not turn unverified proposals into support guarantees.
+
+### npm 0.1.0 (2026-12-20)
+
+- Published `@nedpals/pbssr@0.1.0` with the `latest` tag from commit `7462a03048369fdaef1096c4ddb59e59319749d5`, after the release owner approved publication. No Go module tags were created.
+- On macOS arm64 with Go 1.27.0, Node 24.18.0 and pnpm 11.9.0, the scoped-package candidate passed `LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 ./scripts/check.sh` and `./scripts/verify-pack.sh`. The TanStack Router frontend also built against the scoped package. The published package was installed into a clean temporary project, where its server and client imports loaded successfully.
+- GitHub-hosted PBSSR checks did not run because of the account's Actions spending limit; the local results do not replace missing hosted platform coverage. Go module publication and external Go module downloads remain separate release work.

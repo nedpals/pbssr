@@ -2,13 +2,13 @@
 
 ## Reporting a vulnerability
 
-PBSSR is a pre-release v0.1.0 candidate. Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/nedpals/pbssr/security/advisories/new) in the `pbssr` repository. Do not include exploit details, credentials, or personal data in a public issue or pull request.
+Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/nedpals/pbssr/security/advisories/new) in the `pbssr` repository. Do not include exploit details, credentials, or personal data in a public issue or pull request.
 
 Maintainers will acknowledge reports, triage them, and coordinate disclosure with the reporter according to impact. No response-time or disclosure SLA is promised.
 
 ## Supported versions
 
-PBSSR has no published version yet. This security support policy applies to future published releases:
+The `@nedpals/pbssr` npm package is published. Go modules do not yet have tagged releases. The security support policy is:
 
 - Security fixes target the latest minor series. Older minor series do not receive backports by default.
 - No 1.0 stability or long-term support is promised.
