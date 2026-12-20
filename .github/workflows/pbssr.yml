@@ -17,7 +17,7 @@ jobs:
       matrix:
         module: ['.', 'nodejs', 'pocketbase', 'cache/redis', 'examples/vanilla', 'examples/extensions', 'examples/email-delivery']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -35,7 +35,7 @@ jobs:
     env:
       PBSSR_REQUIRE_REDIS: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: cache/redis/go.mod
@@ -58,7 +58,7 @@ jobs:
       matrix:
         module: ['.', 'nodejs', 'pocketbase', 'cache/redis']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: pocketbase/go.mod
@@ -79,7 +79,7 @@ jobs:
     env:
       CGO_ENABLED: ${{ matrix.cgo }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -98,7 +98,7 @@ jobs:
   frameworks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: examples/ssr-fixtures/go.mod
@@ -130,7 +130,7 @@ jobs:
   react-vite:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: examples/react-vite/go.mod
@@ -161,7 +161,7 @@ jobs:
   routing:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: examples/routing/go.mod
@@ -190,7 +190,7 @@ jobs:
   tanstack-router:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: examples/tanstack-router/go.mod
@@ -220,7 +220,7 @@ jobs:
   pocketbase-react:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: examples/pocketbase-react/go.mod
@@ -241,7 +241,7 @@ jobs:
   pack:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -264,7 +264,7 @@ jobs:
       matrix:
         version: ['5', '6', '7', '8']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
