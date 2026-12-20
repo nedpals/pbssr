@@ -2,14 +2,14 @@
 
 Use `github.com/nedpals/pbssr/runtime` directly when Go needs to call exported JavaScript or TypeScript functions without HTML templates, browser assets, or an HTTP server. This is an advanced API built on the same Goja runtime and Vite bundler used for SSR. See [GoDoc for `pbssr/runtime`](https://pkg.go.dev/github.com/nedpals/pbssr/runtime) for complete signatures.
 
-## 1. Build a library bundle with `pbssr/vite`
+## 1. Build a library bundle with `@nedpals/pbssr/vite`
 
 Enable the `library` target in `vite.config.ts` (or supply any prebuilt ES2020 IIFE bundle that attaches its exports to `globalThis[globalName]`):
 
 ```ts
 // vite.config.ts
 import { defineConfig } from 'vite';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [

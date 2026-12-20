@@ -481,7 +481,7 @@ export default defineEmails({
     );
     fs.writeFileSync(
       path.join(root, 'src/entry-client.ts'),
-      `import { defineEmails } from 'pbssr/email'; console.log(defineEmails);\n`,
+      `import { defineEmails } from '@nedpals/pbssr/email'; console.log(defineEmails);\n`,
     );
     fs.writeFileSync(path.join(root, 'src/entry-server.ts'), 'export default () => new Response("ok");\n');
     fs.writeFileSync(path.join(root, 'src/entry-email.ts'), 'export default {};\n');
@@ -493,7 +493,7 @@ export default defineEmails({
         logLevel: 'silent',
         plugins: [pbssr({ enableInTest: true, ssr: true, email: true })],
       }),
-    ).rejects.toThrow(/cannot import server-only module "pbssr\/email".*entry-client\.ts/);
+    ).rejects.toThrow(/cannot import server-only module "@nedpals\/pbssr\/email".*entry-client\.ts/);
   }, 120_000);
 
   it('serves /__emails dev preview gallery and template formats without pbssr() hijacking', async () => {

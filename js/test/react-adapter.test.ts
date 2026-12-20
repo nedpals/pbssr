@@ -15,7 +15,8 @@ function makeTempProject(): string {
   tempDirs.push(dir);
   const nm = path.join(dir, 'node_modules');
   fs.mkdirSync(nm, { recursive: true });
-  fs.symlinkSync(path.join(pbssrRoot, 'js'), path.join(nm, 'pbssr'), 'dir');
+  fs.mkdirSync(path.join(nm, '@nedpals'), { recursive: true });
+  fs.symlinkSync(path.join(pbssrRoot, 'js'), path.join(nm, '@nedpals', 'pbssr'), 'dir');
   fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react'), path.join(nm, 'react'), 'dir');
   fs.symlinkSync(path.join(pbssrRoot, 'node_modules/react-dom'), path.join(nm, 'react-dom'), 'dir');
   return dir;
@@ -272,10 +273,10 @@ describe('reactAdapter Vite build & Goja execution', () => {
 
     const serverSrc = adapter.serverEntry({ root: '/tmp/fake' });
     const clientSrc = adapter.clientEntry!({ root: '/tmp/fake' });
-    expect(serverSrc).toContain("import { defineReactServer } from 'pbssr/react-server';");
+    expect(serverSrc).toContain("import { defineReactServer } from '@nedpals/pbssr/react-server';");
     expect(serverSrc).toContain('rootId: "app"');
     expect(serverSrc).toContain('bootstrapId: "CUSTOM_BOOT"');
-    expect(clientSrc).toContain("import { mountReact } from 'pbssr/react';");
+    expect(clientSrc).toContain("import { mountReact } from '@nedpals/pbssr/react';");
     expect(clientSrc).toContain('rootId: "app"');
     expect(clientSrc).toContain('bootstrapId: "CUSTOM_BOOT"');
     expect(clientSrc).not.toContain('load.server');
@@ -290,7 +291,7 @@ describe('reactAdapter independent overrides & non-clobbering', () => {
       'index.html': '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
       'src/App.tsx': 'export default function App() { return <div>AdapterClient</div>; }\n',
       'src/custom-server.ts': [
-        'import { createRequestHandler } from "pbssr/server";',
+        'import { createRequestHandler } from "@nedpals/pbssr/server";',
         'export default createRequestHandler(() => ({ html: "<div>CustomServer</div>" }));',
       ].join('\n'),
     });
@@ -371,7 +372,7 @@ describe('reactAdapter independent overrides & non-clobbering', () => {
       'src/user-client.ts': 'console.log("USER_HTML_CLIENT");\n',
       'src/App.tsx': 'export default function App() { return <div>FromAdapter</div>; }\n',
       'src/entry-server.ts': [
-        'import { createRequestHandler } from "pbssr/server";',
+        'import { createRequestHandler } from "@nedpals/pbssr/server";',
         'export default createRequestHandler(() => ({ html: "<div>OnDiskServer</div>" }));',
       ].join('\n'),
     });

@@ -1,5 +1,5 @@
 {
-  "name": "pbssr",
+  "name": "@nedpals/pbssr",
   "version": "0.1.0",
   "license": "MIT",
   "author": "Ned Palacios",
@@ -93,5 +93,8 @@
     "react-email": "^6.11.19",
     "typescript": "^7.0.2",
     "vite": "^6.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

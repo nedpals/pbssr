@@ -29,15 +29,15 @@ In [`vite.config.ts`](../../examples/tanstack-router/web/vite.config.ts):
 
 ## 2. Inject Vite assets and mount the full document
 
-Call `extractTemplateAssets(context.template)` from `pbssr/server` to read stylesheets, module preloads, dev inline preambles, and entry scripts from Vite's HTML template. Render them in your root `<html>` document component using `<DocumentHeadAssets />` and `<DocumentBodyAssets />` (or JSX tags directly) alongside TanStack's `<HeadContent />` and `<Scripts />`. Hardcoding production asset paths breaks Vite dev HMR and React Refresh preambles and goes stale when hashes change.
+Call `extractTemplateAssets(context.template)` from `@nedpals/pbssr/server` to read stylesheets, module preloads, dev inline preambles, and entry scripts from Vite's HTML template. Render them in your root `<html>` document component using `<DocumentHeadAssets />` and `<DocumentBodyAssets />` (or JSX tags directly) alongside TanStack's `<HeadContent />` and `<Scripts />`. Hardcoding production asset paths breaks Vite dev HMR and React Refresh preambles and goes stale when hashes change.
 
-Mount the document on the client with `mountReactDocument` from `pbssr/react`, using TanStack's `window.$_TSR` hydration marker as `shouldHydrate`:
+Mount the document on the client with `mountReactDocument` from `@nedpals/pbssr/react`, using TanStack's `window.$_TSR` hydration marker as `shouldHydrate`:
 
 ```tsx
 import { StrictMode } from 'react';
 import { RouterProvider } from '@tanstack/react-router';
 import { RouterClient } from '@tanstack/react-router/ssr/client';
-import { mountReactDocument } from 'pbssr/react';
+import { mountReactDocument } from '@nedpals/pbssr/react';
 import { restoreNotes } from './cache';
 
 const router = createAppRouter();

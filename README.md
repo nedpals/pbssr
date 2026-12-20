@@ -29,7 +29,7 @@ For a full React 19, Vite, and Go walkthrough, follow [Get started with SSR](htt
 
 ## Quick look
 
-Add `pbssr()` from `pbssr/vite` to your Vite build, then serve the split `dist/` output from Go or PocketBase (examples use the canonical `github.com/nedpals/pbssr` import path):
+Add `pbssr()` from `@nedpals/pbssr/vite` to your Vite build, then serve the split `dist/` output from Go or PocketBase (examples use the canonical `github.com/nedpals/pbssr` import path):
 
 **PocketBase:**
 
@@ -94,7 +94,7 @@ See the [security guide](https://github.com/nedpals/pbssr/blob/master/guides/sec
 - **Server-side Web Platform APIs:** `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`, Web Streams (`ReadableStream`, `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), `crypto.subtle`, execution-scoped timers, and Go-backed `Intl` with IANA timezones.
 - **Streaming SSR:** Incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` for React 19 `<Suspense>`.
 - **Response caching:** Opt into in-memory `ResponseCache` with singleflight, stale-while-revalidate, and PocketBase collection invalidation. Set `Cache.Allow` for Site catch-all routes. Credentialed requests bypass the cache. The optional `CacheStore` seam and independent `pbssr/cache/redis` module add shared caching across replicas, rotating per-key or namespace generations on invalidation. Invalidation is acknowledged on the active primary only; failover, replica reads and restore can lose rotations. See [Caching, privacy, and VM isolation](https://github.com/nedpals/pbssr/blob/master/guides/hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis) for rollout and recovery limits.
-- **Vite plugin and Goja CLI:** One `pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to smoke-test built bundles directly in Goja before deploying.
+- **Vite plugin and Goja CLI:** One `@nedpals/pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to smoke-test built bundles directly in Goja before deploying.
 
 ## Origin and use
 

@@ -1,4 +1,4 @@
-import { defineReactServer } from 'pbssr/react-server';
+import { defineReactServer } from '@nedpals/pbssr/react-server';
 import { App, type Post } from './App';
 
 export default defineReactServer<unknown, Post[], Post[]>({

@@ -368,7 +368,7 @@ describe('mountReact factory input', () => {
 });
 
 describe('DocumentHeadAssets and DocumentBodyAssets', () => {
-  it('re-exports identical components from pbssr/react and pbssr/react-server', () => {
+  it('re-exports identical components from @nedpals/pbssr/react and @nedpals/pbssr/react-server', () => {
     expect(ServerDocumentHeadAssets).toBe(DocumentHeadAssets);
     expect(ServerDocumentBodyAssets).toBe(DocumentBodyAssets);
   });

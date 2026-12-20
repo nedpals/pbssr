@@ -16,7 +16,7 @@ import {
   redirect,
   useRouter,
 } from "@tanstack/react-router";
-import type { TemplateAssets } from "pbssr/server";
+import type { TemplateAssets } from "@nedpals/pbssr/server";
 import {
   noteDehydrateOptions,
   persistNotes,

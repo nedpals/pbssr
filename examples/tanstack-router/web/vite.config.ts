@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 const require = createRequire(import.meta.url);
 const fromReadableStream = createRequire(require.resolve('readable-stream'));

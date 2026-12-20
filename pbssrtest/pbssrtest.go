@@ -46,7 +46,7 @@ const (
 	// DefaultShutdownTimeout bounds deterministic runtime drain during tb.Cleanup.
 	DefaultShutdownTimeout = runtimetest.DefaultShutdownTimeout
 
-	// DefaultBootstrapID is the default id attribute emitted by pbssr/server's
+	// DefaultBootstrapID is the default id attribute emitted by @nedpals/pbssr/server's
 	// createBootstrapScript and renderDocument helpers.
 	DefaultBootstrapID = "__PB_SSR_DATA__"
 )
@@ -91,7 +91,7 @@ const defaultSiteManifestJSON = `{
 }
 `
 
-// SiteFS constructs an in-memory split-layout fstest.MapFS matching pbssr/vite's
+// SiteFS constructs an in-memory split-layout fstest.MapFS matching @nedpals/pbssr/vite's
 // production layout (client/index.html, server/ssr/entry-server.cjs, and v2
 // server/ssr/pbssr-manifest.json). Optional extra maps overlay additional files
 // (such as client/assets/app.css, server/ssr/entry-server.cjs.map, or a custom

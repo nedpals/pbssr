@@ -77,8 +77,8 @@ SSR; a shell restores its cache before route loaders run.
   case and preserves the existing scripts and stylesheets.
 
 The starter uses vanilla `@tanstack/react-router` and `@tanstack/react-router-ssr-query`
-APIs directly, with `pbssr/vite` and `extractTemplateAssets` from
-`pbssr/server`. Query selection and
+APIs directly, with `@nedpals/pbssr/vite` and `extractTemplateAssets` from
+`@nedpals/pbssr/server`. Query selection and
 localStorage persistence remain application policy.
 
 The Query allowlist excludes an internal fixture value seeded on the server.

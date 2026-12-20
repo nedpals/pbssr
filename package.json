@@ -4,8 +4,8 @@
   "type": "module",
   "packageManager": "pnpm@11.9.0",
   "scripts": {
-    "build": "pnpm --filter pbssr run build",
-    "typecheck": "pnpm --filter pbssr run typecheck",
+    "build": "pnpm --filter @nedpals/pbssr run build",
+    "typecheck": "pnpm --filter @nedpals/pbssr run typecheck",
     "test": "pnpm --filter ./js/test exec vitest run --root ../.."
   },
   "devDependencies": {

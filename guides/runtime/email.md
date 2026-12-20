@@ -6,12 +6,12 @@
 
 ## 1. Build an email bundle
 
-Enable the `email` target in `pbssr()` from `pbssr/vite` (either standalone without `index.html`, or co-hosted alongside `ssr: true`):
+Enable the `email` target in `pbssr()` from `@nedpals/pbssr/vite` (either standalone without `index.html`, or co-hosted alongside `ssr: true`):
 
 ```ts
 // vite.config.ts
 import { defineConfig } from 'vite';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [pbssr({ ssr: true, email: true })],
@@ -22,7 +22,7 @@ export default defineConfig({
 ```tsx
 // src/entry-email.tsx
 import { Body, Head, Html, Text } from 'react-email';
-import { defineEmails } from 'pbssr/email';
+import { defineEmails } from '@nedpals/pbssr/email';
 
 export default defineEmails({
   welcome: {

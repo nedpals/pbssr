@@ -4,7 +4,7 @@ This guide explains how PBSSR organizes build artifacts, runs requests across is
 
 ## Build layout and immutable generations
 
-`pbssr/vite` splits output into a public browser directory (`dist/client/`) and collision-free private server directories (`dist/server/<target>/`):
+`@nedpals/pbssr/vite` splits output into a public browser directory (`dist/client/`) and collision-free private server directories (`dist/server/<target>/`):
 
 ```text
 dist/

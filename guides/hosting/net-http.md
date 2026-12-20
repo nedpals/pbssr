@@ -4,7 +4,7 @@ Use `pbssr.NewSite` to serve a complete frontend build (static assets, SSR pages
 
 ## Serve a full site (`pbssr.NewSite`)
 
-`pbssr.NewSite` reads the split `dist/` layout produced by `pbssr/vite`, serves public assets from `dist/client/`, keeps `dist/server/` private, and routes page requests to the SSR renderer.
+`pbssr.NewSite` reads the split `dist/` layout produced by `@nedpals/pbssr/vite`, serves public assets from `dist/client/`, keeps `dist/server/` private, and routes page requests to the SSR renderer.
 
 ```go
 allow, err := fetch.AllowRoutes("GET /api/posts")
@@ -51,7 +51,7 @@ When an existing server should host a complete frontend under a prefix such as `
 // console/vite.config.ts
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   base: '/console/',
