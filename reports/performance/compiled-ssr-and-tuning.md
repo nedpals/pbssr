@@ -32,7 +32,7 @@ historical reference for the pre-PR-A baseline in
   2.6 during the measurements. Treat run-to-run variation as part of the
   result.
 
-From `pbssr/`:
+From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile && pnpm run build
@@ -45,7 +45,7 @@ PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 ./...
 Variant benchmarks and phase reports:
 
 ```sh
-cd pbssr/examples/ssr-fixtures
+cd examples/ssr-fixtures
 
 go test -run '^$' -bench '^BenchmarkItems1000RenderVariants$' \
   -benchmem -benchtime=500ms -count=5 -cpu=4 .
@@ -65,18 +65,62 @@ the separate 20-iteration report with 3 warmups.
 
 The component implementation and build notes are in
 [Compiled SSR variants](#compiled-ssr-variants) below. The Go PGO and GC
-experiments use the reproducible script added in this change:
+experiments use the reproducible script
+[`scripts/bench-pgo-gc.sh`](../../scripts/bench-pgo-gc.sh), and the runtime
+semantics follow Go's [GC guide](https://go.dev/doc/gc-guide) and
+[PGO guide](https://go.dev/doc/pgo).
+
+From the repository root:
 
 ```sh
-cd pbssr
 ./scripts/bench-pgo-gc.sh
 ```
 
 The script writes raw runs, `cpu.pprof`, and summaries under the gitignored
-`pbssr/.profiles/pgo-gc/` directory. Its defaults are `-cpu=4`, a fresh CPU
-profile from 20 iterations of `BenchmarkItems1000FullPooled`, PGO comparison
-at `-benchtime=500ms -count=6`, and GC runs of
-`BenchmarkItems1000FullParallel` at `-benchtime=750ms -count=3`.
+`.profiles/pgo-gc/` directory. When overriding `PBSSR_PGO_GC_DIR`, pass an
+absolute path because the script changes directories. It always collects a
+fresh fixture CPU profile of `BenchmarkItems1000FullPooled` from 20 iterations
+by default (`PBSSR_PGO_GC_PROFILE_BENCHTIME=20x`); it has no option to supply
+an existing profile. Its defaults are `-cpu=4`, PGO comparison at
+`-benchtime=500ms -count=6`, and GC benchmarks of
+`BenchmarkItems1000FullParallel` at `-benchtime=750ms -count=3`. The script
+runs four GC configurations: `GOGC=100`, `200`, and `400` with `GOMEMLIMIT`
+unset, plus `GOGC=200` with `GOMEMLIMIT` set from `PBSSR_PGO_GC_MEMLIMIT`
+(default `256MiB`). The GC benchmark uses the fixture's fixed
+`MaxConcurrent: 4` render slots; `-cpu` also sets `GOMAXPROCS` and the
+parallel benchmark worker count, so raising `PBSSR_PGO_GC_CPU` alone does not
+raise render concurrency above four slots. The script reports median `ns/op`,
+derived render rates (benchmark rates, not HTTP throughput), `B/op`,
+`allocs/op`, and peak process RSS sampled with `ps -o rss=`. It does not
+record p95 latency or sustained heap, and its fixture profile is local to this
+synthetic workload, not a production profile.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `PBSSR_PGO_GC_DIR` | `.profiles/pgo-gc` | Output directory; use an absolute path when overriding |
+| `GO` | `go` | Go compiler and toolchain command |
+| `PBSSR_PGO_GC_CPU` | `4` | `-cpu` value for profile, PGO, and GC runs |
+| `PBSSR_PGO_GC_PROFILE_BENCHTIME` | `20x` | Iterations for fixture CPU profile collection |
+| `PBSSR_PGO_GC_BENCHTIME` | `500ms` | PGO comparison benchmark duration |
+| `PBSSR_PGO_GC_COUNT` | `6` | PGO comparison repetitions |
+| `PBSSR_PGO_GC_GC_BENCHTIME` | `750ms` | GC benchmark duration |
+| `PBSSR_PGO_GC_GC_COUNT` | `3` | GC benchmark repetitions |
+| `PBSSR_PGO_GC_MEMLIMIT` | `256MiB` | `GOMEMLIMIT` for the `gogc-200-memlimit` configuration |
+| `PBSSR_PGO_GC_REBUILD` | `0` | Set to `1` to rebuild fixture bundles |
+
+To rerun the GC comparison under a different memory budget, set
+`PBSSR_PGO_GC_MEMLIMIT` (it applies only to the `gogc-200-memlimit`
+configuration; the other configurations leave `GOMEMLIMIT` unset) and
+`PBSSR_PGO_GC_CPU` if needed before invoking the script. For p95 latency and
+sustained heap under representative load, collect request latency, throughput,
+process RSS, and periodic Go runtime metrics such as `/gc/heap/live:bytes` and
+`/memory/classes/heap/objects:bytes` from production telemetry or a sustained
+load test. The existing
+[`scripts/profile-1000-items.sh`](../../scripts/profile-1000-items.sh) /
+`TestProfileItems1000` report is supplementary only: it records sequential
+wall p50/p95 (including cached hits) and two post-forced-GC `HeapAlloc`
+snapshots, not sustained concurrent p95 or heap. Matched concurrent Goja/Node
+p95, throughput, and RSS measurements belong to #278.
 
 ## Goja PR #925 and streaming coalescing rebaseline
 
@@ -277,6 +321,22 @@ counts fell 26.5% and 38.3% respectively.
 
 ### PGO (`-pgo=off` versus `-pgo=cpu.pprof`)
 
+Go's [PGO guide](https://go.dev/doc/pgo#collecting-profiles) recommends
+profiles from representative production behavior and notes that
+microbenchmarks are usually poor candidates. The script's default profile
+comes from this fixture's pooled benchmark and is only a local experiment;
+PBSSR does not commit a profile or enable PGO by default. Go applies PGO only
+when a build receives `-pgo=/path/to/profile.pprof` or a `default.pgo` file in
+the main package directory, so keep it opt-in until repeated runs on your own
+representative profile show a stable gain.
+
+For production evaluation, collect a CPU profile from representative load
+(for example with `net/http/pprof`), build with
+`go build -pgo=/path/to/cpu.pprof`, and compare repeated `-pgo=off` and
+`-pgo=...` runs on the same host. The tuning script always profiles its fixture
+benchmark; use it only as a local experiment, not as a source of production
+profiles.
+
 The script collects a fresh profile from `BenchmarkItems1000FullPooled` and
 then runs each benchmark 6 times with `-benchtime=500ms -cpu=4`. Values are
 medians across the 6 runs.
@@ -298,13 +358,33 @@ the final script run the 6-run ranges overlapped for all three benchmarks.
 Allocations per operation did not change, as expected because PGO changes
 generated code layout, not workload allocation counts. The direction and size
 changed between invocations, so these measurements do not show a stable PGO
-gain on this workload.
+gain on this workload. These results support keeping PGO opt-in for PBSSR;
+they do not show that PGO is ineffective for representative application
+profiles, where Go's PGO guide reports 2% to 14% improvements on representative
+benchmark programs.
 
 ### `GOGC` and `GOMEMLIMIT` on 4-slot parallel React renders
 
-Each configuration ran `BenchmarkItems1000FullParallel` with 4 concurrent
-render slots and `-cpu=4`, `-benchtime=750ms -count=3`. Peak RSS is the highest
-`ps -o rss=` sample observed for the benchmark process.
+The Go runtime defaults are `GOGC=100` with `GOMEMLIMIT` unset; PBSSR does not
+change them. Each configuration in the 2026-12-18 run executed
+`BenchmarkItems1000FullParallel` with 4 concurrent render slots
+(`MaxConcurrent: 4`) and `-cpu=4`, `-benchtime=750ms -count=3`. Peak RSS is
+the highest `ps -o rss=` sample observed for the benchmark process. Go's GC
+guide explains the [GOGC](https://go.dev/doc/gc-guide#GOGC) heap target and the
+[soft memory limit](https://go.dev/doc/gc-guide#Memory_limit): higher `GOGC`
+allows a larger heap target and reduces GC CPU cost at the expense of retained
+heap and RSS.
+
+This historical table recorded median ns/op and peak RSS; it did not record
+p95 latency or sustained heap. To measure those under representative
+concurrency and a memory budget, collect request latency, throughput, process
+RSS, and periodic Go runtime metrics such as `/gc/heap/live:bytes` and
+`/memory/classes/heap/objects:bytes` from production telemetry or a sustained
+load test. The sequential
+[`profile-1000-items`](profiling-1000-items.md) report is supplementary only:
+it records p50/p95 and two post-forced-GC `HeapAlloc` snapshots. Matched
+concurrent p95, throughput, and RSS measurements belong to #278. The tuning
+script covers only the fixture's four render slots at `-cpu=4`.
 
 | Config | `GOGC` | `GOMEMLIMIT` | Median ns/op (ms) | Renders/s | `B/op` | `allocs/op` | Peak RSS (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -320,22 +400,54 @@ default peak). An earlier run of the same script measured 19.23, 20.73, and
 23.61 renders/s for the three settings, with 101.6, 128.0, and 282.3 MiB
 peak RSS; throughput gains repeated at about +7% to +8% and +22%, while the
 peak RSS samples varied on the shared host. Allocations per operation stayed
-effectively constant across settings. `GOGC=200` with `GOMEMLIMIT=256MiB` did
-not reach the limit on this workload (peak RSS 126.9 MiB), so it tracked
-`GOGC=200` within noise; the memory cap is an operational guardrail here, not
-a throughput win at this limit.
+effectively constant across settings. Raising `GOGC` trades GC CPU and
+throughput against retained heap, RSS, and latency under concurrency; Go's GC
+guide notes that doubling `GOGC` roughly doubles heap memory overhead and
+halves GC CPU cost. Keep the default `GOGC=100` as the starting point and
+choose a higher value only for a measured workload and memory budget.
+
+`GOGC=200` with `GOMEMLIMIT=256MiB` sampled a peak RSS of 126.9 MiB, below
+the configured 256 MiB, and its median throughput tracked `GOGC=200` within
+noise. The benchmark sampled RSS only; it did not record Go's
+`Sys - HeapReleased` or GC limiter activity, so whether the limit bound is
+unknown. This run therefore does not demonstrate limit or thrashing behavior,
+or a throughput win. `GOMEMLIMIT` itself is a soft limit on the Go runtime's
+memory (`Sys - HeapReleased` in `runtime.MemStats`), not a hard process RSS
+cap. The runtime may exceed it when live heap grows or when the GC CPU limit
+delays collection, and a limit set too low can cause GC thrashing.
 
 ### Cached response comparison
 
-The current fixture's direct `ResponseCache` benchmark measured a median
-338,845 ns (0.339 ms) per cached hit with 1,416,117 `B/op` and 65
-`allocs/op`, versus the ~150 ms uncached 1,000-item render. In the standalone
-`TestProfileItems1000` run, cached-hit wall p50 was 0.267 ms versus 150.053 ms
-for the full render (561.5x faster). The fixture uses
-`BundleFile(...).WithDevReload()`, so each cache hit still checks the bundle
-revision; caching removes the JS render and VM work regardless.
+The 2026-12-18 fixture used `BundleFile(...).WithDevReload()`, so every cache
+hit checked the bundle revision by reading the whole file. In the standalone
+`TestProfileItems1000` run, that dev-reload cached hit had wall p50 0.267 ms
+versus 150.053 ms for the full render (561.5x faster), and a direct
+`ResponseCache` benchmark measured a median 338,845 ns (0.339 ms) per cached
+hit with 1,416,117 `B/op` and 65 `allocs/op`. Those figures reflect
+dev-reload behavior and predate PR #282's streaming digest fast path.
 
-### Revision-check isolation and streaming-digest fix (issue #274)
+Issue #274 was closed by PR #282, which separated immutable production bundles
+from `WithDevReload()` and streamed the digest on unchanged dev-reload checks.
+These `ResponseCache` benchmarks run in-process and fully drain response
+bodies to `io.Discard`; they exclude HTTP transport and network. Parallel rows
+report amortized `ns/op` with aggregate throughput, not per-request latency,
+and derived req/s figures are benchmark rates rather than real HTTP
+throughput. Matched medians reported by #282 on Apple M3 (`-count=5`): a
+cached hit on an immutable production bundle took 2,221 ns (450,248 req/s)
+single and 1,432 ns (698,324 req/s) parallel, with 6,456 `B/op`;
+`WithDevReload()` took 244,594 ns (4,088 req/s) single and 250,934 ns
+(3,985 req/s) parallel, with 7,219 `B/op` single and 7,272 `B/op` parallel.
+The `Site` cache benchmark that records responses into
+`httptest.ResponseRecorder` measured 37,731 ns (37.7 µs) per hit and
+508,740 `B/op`, reflecting response-recording overhead beyond the in-process
+`ResponseCache` path. The historical ~150 ms uncached figure is a separate
+`TestProfileItems1000` wall p50 for a full render, not the same measurement
+mode as these microbenchmarks. The full table and commands are in the next
+section. Serve immutable production bundles without `WithDevReload()`; dev
+reload is for development, where bundle changes must be detected on the next
+request.
+
+### Revision-check isolation and streaming-digest fix (#274, merged as #282)
 
 Profiling `BenchmarkItems1000FullCachedHit` (`-benchtime=2s -memprofile`)
 isolated the ~1.4 MB/op allocation to `Bundle.read()` (`io.ReadAll` up to
@@ -343,7 +455,7 @@ isolated the ~1.4 MB/op allocation to `Bundle.read()` (`io.ReadAll` up to
 allocated space (`8097.69 MB` / `8392.31 MB`). Two changes resolved this:
 
 1. **Separated production vs dev-reload fixture benchmarks**: `itemsForBundle` in
-   `pbssr/examples/ssr-fixtures/items_1000_test.go` now uses an immutable
+   `examples/ssr-fixtures/items_1000_test.go` now uses an immutable
    production bundle (`BundleFile(bundlePath)`), while
    `BenchmarkItems1000FullCachedHitDevReload*` explicitly exercise
    `.WithDevReload()`.
@@ -382,10 +494,10 @@ Isolated `CheckedRevision` and `ResponseCache` microbenchmarks (`-count=5`):
 | `BenchmarkResponseCacheInvalidatePrefix` | 505.8 | 0 | 0 |
 | `BenchmarkResponseCachePurge` | 11.57 | 0 | 0 |
 
-Commands:
-- `cd pbssr/examples/ssr-fixtures && go test -run=^$ -bench='^BenchmarkItems1000(Full|Site)CachedHit' -benchmem -count=5 .`
-- `cd pbssr && go test -run=^$ -bench='^BenchmarkCheckedRevision' -benchmem -count=5 ./runtime`
-- `cd pbssr && go test -run=^$ -bench='^BenchmarkResponseCache' -benchmem -count=5 .`
+Commands (from the repository root):
+- `cd examples/ssr-fixtures && go test -run=^$ -bench='^BenchmarkItems1000(Full|Site)CachedHit' -benchmem -count=5 .`
+- `go test -run=^$ -bench='^BenchmarkCheckedRevision' -benchmem -count=5 ./runtime`
+- `go test -run=^$ -bench='^BenchmarkResponseCache' -benchmem -count=5 .`
 
 ## Practical recommendations
 
@@ -409,24 +521,42 @@ Commands:
    (3.3x faster and 71% fewer bytes than the 5-regex legacy template) and
    22.119 ms on the escaping-heavy Unicode payload. Avoid hand-written
    per-character JS loops for large strings in Goja.
-4. **Keep public, repeatable pages on `ResponseCache`.** A cached hit took
-   about 2.2 µs (450k req/s) on an immutable production bundle and about
-   0.24 ms under `WithDevReload()`, versus about 150 ms for a full render.
-   This remains the largest single latency reduction for repeatable catalog
-   traffic.
-5. **Treat PGO as workload-specific and verify it with repeated runs.** The
-   same profile showed a 1.5% median reduction in one script run, a 0.45%
-   regression on `FullPooled` in another, and a -0.6% median difference with
-   overlapping ranges in an alternating A/B comparison. Allocations did not
-   change. PGO is cheap to test on a real bundle, but these measurements do
-   not show a reliable gain on this workload.
-6. **Tune `GOGC` against a measured memory budget, and use `GOMEMLIMIT` as a
-   container guardrail.** `GOGC=200` gave about 7% to 8% more parallel
-   throughput at roughly 30% more peak RSS; `GOGC=400` gave about 22% more
-   throughput at about 2.5x to 2.8x the default peak RSS. `GOMEMLIMIT=256MiB`
-   did not bind on this 1,000-item workload, so it did not improve throughput;
-   verify actual peak RSS under production concurrency before relying on a
-   limit.
+4. **Keep public, repeatable pages on `ResponseCache`.** In-process,
+   fully-drained benchmarks measured an immutable production bundle at about
+   2.2 µs per hit single-threaded and about 1.4 µs amortized `ns/op` in the
+   parallel benchmark (aggregate throughput, not per-request latency); these
+   exclude HTTP transport and network, so derived rates are benchmark rates,
+   not real HTTP throughput. `WithDevReload()` took about 0.24-0.25 ms. Keep
+   `WithDevReload()` for development and serve immutable production bundles
+   without it. The recorded-response `Site` benchmark measured about 37.7 µs
+   per hit and 508,740 `B/op`. The separate historical ~150 ms wall p50 for a
+   full render used a different measurement mode. This remains the largest
+   single latency reduction for repeatable catalog traffic.
+5. **Keep PGO opt-in and verify it with repeated runs.** Go's
+   [PGO guide](https://go.dev/doc/pgo#collecting-profiles) recommends
+   production profiles over microbenchmarks. The fixture profile showed a
+   1.5% median reduction in one script run, a 0.45% regression on
+   `FullPooled` in another, and a -0.6% median difference with overlapping
+   ranges in an alternating A/B comparison. Allocations did not change.
+   Collect a representative profile from your own workload, build with
+   `-pgo=...`, and compare repeated A/B runs before adopting it; no fixture
+   profile is committed or enabled by default.
+6. **Start with default Go runtime settings and tune `GOGC` only with memory
+   headroom.** `GOGC=200` gave about 7% to 8% more parallel throughput at
+   roughly 30% more peak RSS; `GOGC=400` gave about 22% more throughput at
+   about 2.5x to 2.8x the default peak RSS. `GOMEMLIMIT` is a soft Go runtime
+   memory limit, not an RSS cap; set it below a container memory budget with
+   headroom for memory the runtime does not account for, and watch for GC
+   thrashing if live heap approaches it. With `GOMEMLIMIT=256MiB`, sampled
+   peak RSS was 126.9 MiB, below the configured 256 MiB, and throughput stayed
+   similar to `GOGC=200`; the benchmark did not measure Go runtime memory or
+   limiter activity, so limit binding is unknown and the run does not show
+   limit behavior or a throughput win. Record throughput, p95 latency, peak
+   RSS, sustained heap, and periodic Go runtime metrics such as
+   `/gc/heap/live:bytes` and `/memory/classes/heap/objects:bytes` under
+   representative load before changing defaults; matched concurrent
+   p95/throughput/RSS measurements belong to #278. See the
+   [GC guide](https://go.dev/doc/gc-guide#Memory_limit).
 
 ## Limitations
 
@@ -451,8 +581,15 @@ Commands:
   module-selected Go 1.27.0 toolchain. PGO gains depend on workload and
   binary; re-profile for other bundles. `GOGC` and `GOMEMLIMIT` numbers were
   measured with 4 concurrent slots and 4 logical CPUs; higher concurrency or
-  other page sizes can shift both peak RSS and throughput.
-- The original cached-hit section above measured the fixture before issue
-  #274 separated immutable production bundles from `WithDevReload()`; see
-  "Revision-check isolation and streaming-digest fix (issue #274)" for both
-  configurations measured side by side.
+  other page sizes can shift both peak RSS and throughput. `GOMEMLIMIT` is a
+  soft Go runtime memory limit, not an RSS cap; the 256MiB run sampled RSS
+  only and did not record Go runtime memory (`Sys - HeapReleased`) or GC
+  limiter activity, so limit binding is unknown. The historical GOGC table
+  did not record p95 latency or sustained heap; use production telemetry,
+  periodic Go runtime metrics, or #278's matched concurrent measurements for
+  those under representative concurrency and memory budget. The sequential
+  `profile-1000-items` report is supplementary only.
+- The original cached-hit section above measured the fixture before PR #282
+  (issue #274) separated immutable production bundles from `WithDevReload()`;
+  see "Revision-check isolation and streaming-digest fix (#274, merged as
+  #282)" for both configurations measured side by side.
