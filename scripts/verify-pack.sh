@@ -12,7 +12,7 @@ echo "==> Building pbssr"
 )
 
 echo "==> Packing pbssr tarball"
-tarball_name="$(cd "$pbssr_root" && npm pack --pack-destination "$tmp_dir" --silent | tail -n 1)"
+tarball_name="$(cd "$pbssr_root/js" && npm pack --pack-destination "$tmp_dir" --silent | tail -n 1)"
 tarball="$tmp_dir/$tarball_name"
 if [[ ! -f "$tarball" ]]; then
   echo "ERROR: expected tarball at $tarball" >&2
@@ -51,13 +51,22 @@ do
   fi
 done
 
-if grep -E '(\.go$|^package/js-test/|^package/js/|^package/src/)' "$tar_list"; then
+if grep -E '(\.go$|^package/test/|^package/js/|^package/src/)' "$tar_list"; then
   echo "ERROR: unexpected Go or source/test files leaked into tarball" >&2
   exit 1
 fi
 
 if tar -xOzf "$tarball" package/package.json | grep -q '"dependencies"'; then
   echo "ERROR: npm package must not declare production runtime dependencies" >&2
+  exit 1
+fi
+
+if ! cmp -s "$pbssr_root/js/README.md" <(tar -xOzf "$tarball" package/README.md); then
+  echo "ERROR: npm tarball README differs from js/README.md" >&2
+  exit 1
+fi
+if ! cmp -s "$pbssr_root/LICENSE" <(tar -xOzf "$tarball" package/LICENSE); then
+  echo "ERROR: npm tarball license differs from the repository license" >&2
   exit 1
 fi
 

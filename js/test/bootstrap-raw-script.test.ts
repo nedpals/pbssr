@@ -4,7 +4,7 @@ import {
   createRawBootstrapScript,
   renderDocument,
   renderDocumentStream,
-} from '../js/server.js';
+} from '../server.js';
 
 const template = '<!doctype html><html><body><div id="root"></div></body></html>';
 

@@ -24,7 +24,7 @@ type libraryManifestJSON struct {
 // TestViteLibraryBundleCall demonstrates invoking a pure JS/TS library bundle
 // directly from Go via runtime.New + runtime.Call with no HTML, no client
 // assets, and no HTTP/SSR handler. When PBSSR_TEST_LIBRARY_DIR is set (by
-// js-test/vite.test.ts), it exercises the live Vite library target build output.
+// js/test/vite.test.ts), it exercises the live Vite library target build output.
 func TestViteLibraryBundleCall(t *testing.T) {
 	ctx := t.Context()
 

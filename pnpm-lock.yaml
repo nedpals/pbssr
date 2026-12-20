@@ -33,7 +33,34 @@ importers:
         specifier: ^6.0.0
         version: 6.4.6(@types/node@22.20.7)(jiti@2.6.1)
 
-  js-test:
+  js:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
+      '@types/react':
+        specifier: ^19.3.4
+        version: 19.3.4
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.4)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+      react-email:
+        specifier: ^6.11.19
+        version: 6.11.19(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vite:
+        specifier: ^6.0.0
+        version: 6.4.6(@types/node@22.20.7)(jiti@2.6.1)
+
+  js/test:
     devDependencies:
       jsdom:
         specifier: ^31.3.0

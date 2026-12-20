@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       pbssr:
-        specifier: file:../../..
-        version: file:../../..(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@6.4.6)
+        specifier: file:../../../js
+        version: file:../../../js(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@6.4.6)
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -552,8 +552,8 @@ packages:
     resolution: {integrity: sha512-d5F42lBs2joQkGNrIMVwWvM9wfSqvU/a3Lg+1GJMbNhflgOE6riYjwjkfCyNzNpvblWPeLIUn5Z78Rx6mAGXBg==}
     engines: {node: '>=18'}
 
-  pbssr@file:../../..:
-    resolution: {directory: ../../.., type: directory}
+  pbssr@file:../../../js:
+    resolution: {directory: ../../../js, type: directory}
     engines: {node: '>=20'}
     peerDependencies:
       react: '>=18.0.0 <20.0.0'
@@ -1080,7 +1080,7 @@ snapshots:
 
   node-releases@2.0.69: {}
 
-  pbssr@file:../../..(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@6.4.6):
+  pbssr@file:../../../js(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@6.4.6):
     optionalDependencies:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)

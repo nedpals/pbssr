@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { build, type Plugin } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { pbssr, type PbSsrPluginOptions } from '../js/vite.js';
+import { pbssr, type PbSsrPluginOptions } from '../vite.js';
 
 const tempDirs: string[] = [];
 

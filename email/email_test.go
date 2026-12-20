@@ -396,11 +396,11 @@ func TestEmailCallsUseFreshVMs(t *testing.T) {
 	}
 }
 
-// TestViteEmailBundle runs against the standalone fixture built by js-test/email.test.ts.
+// TestViteEmailBundle runs against the standalone fixture built by js/test/email.test.ts.
 func TestViteEmailBundle(t *testing.T) {
 	dir := os.Getenv("PBSSR_TEST_EMAIL_DIR")
 	if dir == "" {
-		t.Skip("run via pnpm test js-test/email.test.ts")
+		t.Skip("run via pnpm test js/test/email.test.ts")
 	}
 	r := email.New(email.Config{Dir: dir})
 	defer r.Close()

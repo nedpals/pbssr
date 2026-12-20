@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { mountDocument } from '../js/client.js';
+import { mountDocument } from '../client.js';
 import {
   createBootstrapScript,
   escapeHtml,
   escapeRawBootstrapJson,
   renderDocument,
   serializeBootstrap,
-} from '../js/server.js';
+} from '../server.js';
 
 // Independent UTF-16 code-unit references. These deliberately avoid regexes
 // and the helpers' lookup maps so lone surrogates, astral pairs, and escape

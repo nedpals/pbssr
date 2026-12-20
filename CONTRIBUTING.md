@@ -4,7 +4,7 @@ Bug fixes, runtime compatibility work, examples, and documentation updates are w
 
 ## Local setup
 
-The standalone checkout has Go modules for the core library, Node compatibility adapter, PocketBase adapter, Redis cache adapter, and examples. The repository also contains the `pbssr` npm package.
+The standalone checkout has Go modules for the core library, Node compatibility adapter, PocketBase adapter, Redis cache adapter, and examples. The `pbssr` npm package and its tests live in [`js/`](js/README.md); the root pnpm workspace runs repository checks.
 
 Requirements: Go 1.27 or later, Node.js 24 or later, and pnpm 11.9.0. Redis integration tests use `redis-server` from `PATH`. Redis is optional for ordinary local checks, where the tests skip if `redis-server` is missing, and required for release-candidate checks.
 
