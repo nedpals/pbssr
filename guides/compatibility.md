@@ -2,7 +2,7 @@
 
 PBSSR renders trusted JavaScript bundles in Goja inside a Go process and provides a curated set of server-side Web APIs. It is not a Node.js server or a drop-in deployment adapter for JavaScript metaframeworks. Direct runtime calls, email rendering, and Vite library builds are also supported for applications that fit the runtime.
 
-The `@nedpals/pbssr` npm package is published. The Go modules do not yet have tagged releases; the repository examples use the local checkout.
+The `@nedpals/pbssr` npm package and Go modules are versioned as described in [release maintenance](../reports/maintenance/releasing.md). The repository examples use the local checkout.
 
 ## Release and support status
 

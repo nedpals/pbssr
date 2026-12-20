@@ -1,6 +1,6 @@
 # Release maintenance
 
-The `@nedpals/pbssr` npm package has been published; the Go modules do not yet have tagged releases. This file owns the release and version process. Future publication requires maintainer approval after candidate verification and external installation checks.
+The `@nedpals/pbssr` npm package and four Go modules follow the release process below. Future publication requires maintainer approval after candidate verification and external installation checks.
 
 [SECURITY.md](../../SECURITY.md) owns vulnerability reporting and supported-version security-fix policy. The [security model](../verification/security-model.md) owns security guarantees. The [compatibility guide](../../guides/compatibility.md) distinguishes declared peer ranges, tested combinations and upstream support.
 
