@@ -4,7 +4,7 @@ Use Vitest for fast JavaScript unit tests in Node or `jsdom`, `pbssr-check` to s
 
 ## Vitest unit tests
 
-Vitest runs JavaScript helpers in Node. Add `// @vitest-environment jsdom` for `pbssr/client` mounting and `pbssr/react` hydration tests; keep `pbssr/server` and `pbssr/email` tests in Node unless they touch DOM APIs. From the repository root, `pnpm test` runs the repository's own Vitest suite covering document assembly, escaping, React hydration, email rendering, and Vite builds.
+Vitest runs JavaScript helpers in Node. Add `// @vitest-environment jsdom` for `@nedpals/pbssr/client` mounting and `@nedpals/pbssr/react` hydration tests; keep `@nedpals/pbssr/server` and `@nedpals/pbssr/email` tests in Node unless they touch DOM APIs. From the repository root, `pnpm test` runs the repository's own Vitest suite covering document assembly, escaping, React hydration, email rendering, and Vite builds.
 
 Example consumer test for the server document and client mount seam:
 
@@ -12,8 +12,8 @@ Example consumer test for the server document and client mount seam:
 // src/document.test.ts
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { renderDocument } from 'pbssr/server';
-import { mountDocument } from 'pbssr/client';
+import { renderDocument } from '@nedpals/pbssr/server';
+import { mountDocument } from '@nedpals/pbssr/client';
 
 afterEach(() => {
   document.head.innerHTML = '';

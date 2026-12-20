@@ -2,7 +2,7 @@
 
 This recipe adds shared route definitions, per-route server loaders, dynamic document titles, HTTP `404` responses, and client navigation to a React 19 + Vite app hosted by `pbssr.NewSite`. The runnable project is in [examples/routing](../../examples/routing/README.md).
 
-**Prerequisites:** Complete [Get started with SSR](../getting-started.md) or have a Go 1.27+, Node 20+, pnpm 11.9.0 project with `pbssr/vite`.
+**Prerequisites:** Complete [Get started with SSR](../getting-started.md) or have a Go 1.27+, Node 20+, pnpm 11.9.0 project with `@nedpals/pbssr/vite`.
 
 | URL | Data source | Document title |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ The loaders call root-relative `/api/...` URLs. During SSR, PBSSR dispatches tho
 
 ```tsx
 // web/src/entry-server.tsx
-import { defineReactServer } from 'pbssr/react-server';
+import { defineReactServer } from '@nedpals/pbssr/react-server';
 import { App } from './App';
 import { loadRoute, type RouteData } from './routes';
 
@@ -113,7 +113,7 @@ export default defineReactServer<unknown, RouteData, RouteData>({
 
 ```tsx
 // web/src/main.tsx
-import { mountReact } from 'pbssr/react';
+import { mountReact } from '@nedpals/pbssr/react';
 import { App } from './App';
 import { parseRouteData, type RouteData } from './routes';
 

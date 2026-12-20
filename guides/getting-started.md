@@ -23,17 +23,17 @@ myapp/
         └── main.tsx
 ```
 
-Install the frontend packages in `web/`: `pbssr`, `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, and `typescript`. The starter's [`package.json`](../examples/react-vite/web/package.json) and [`tsconfig.json`](../examples/react-vite/web/tsconfig.json) provide a working setup.
+Install the frontend packages in `web/`: `@nedpals/pbssr`, `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, and `typescript`. The starter's [`package.json`](../examples/react-vite/web/package.json) and [`tsconfig.json`](../examples/react-vite/web/tsconfig.json) provide a working setup.
 
 ## 2. Configure Vite
 
-Add `pbssr()` from `pbssr/vite` alongside the React plugin:
+Add `pbssr()` from `@nedpals/pbssr/vite` alongside the React plugin:
 
 ```ts
 // web/vite.config.ts
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [react(), pbssr()],
@@ -84,7 +84,7 @@ The server entry calls the Go API through a root-relative `fetch()` URL and retu
 
 ```tsx
 // web/src/entry-server.tsx
-import { defineReactServer } from 'pbssr/react-server';
+import { defineReactServer } from '@nedpals/pbssr/react-server';
 import { App } from './App';
 
 interface HelloData {
@@ -119,7 +119,7 @@ export function App({ message }: { message: string }) {
 
 ```tsx
 // web/src/main.tsx
-import { mountReact } from 'pbssr/react';
+import { mountReact } from '@nedpals/pbssr/react';
 import { App } from './App';
 
 mountReact<{ message: string }>((data) => (
@@ -131,13 +131,13 @@ mountReact<{ message: string }>((data) => (
 
 ## Optional: skip manual entry files with `reactAdapter`
 
-The explicit `entry-server.tsx` and `main.tsx` files above are the canonical path and keep every request and hydration detail visible. For a simple fragment app, `pbssr/vite` also exports `reactAdapter`, which generates thin virtual entries around `defineReactServer` and `mountReact`:
+The explicit `entry-server.tsx` and `main.tsx` files above are the canonical path and keep every request and hydration detail visible. For a simple fragment app, `@nedpals/pbssr/vite` also exports `reactAdapter`, which generates thin virtual entries around `defineReactServer` and `mountReact`:
 
 ```ts
 // web/vite.config.ts
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { pbssr, reactAdapter } from 'pbssr/vite';
+import { pbssr, reactAdapter } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [

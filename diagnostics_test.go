@@ -29,7 +29,7 @@ func TestActionableDiagnostics(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error")
 		}
-		for _, want := range []string{"__MY_SSR__", "IIFE", "pbssr/vite"} {
+		for _, want := range []string{"__MY_SSR__", "IIFE", "@nedpals/pbssr/vite"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("err=%q missing %q", err.Error(), want)
 			}

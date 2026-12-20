@@ -1,4 +1,4 @@
-import { mountReact } from 'pbssr/react';
+import { mountReact } from '@nedpals/pbssr/react';
 import { App } from './App';
 import { parseRouteData, type RouteData } from './routes';
 

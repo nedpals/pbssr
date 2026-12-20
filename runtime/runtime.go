@@ -483,7 +483,7 @@ func wrapBundleExecError(err error) error {
 	if strings.Contains(msg, "ReferenceError:") {
 		for _, g := range browserOnlyGlobals {
 			if strings.Contains(msg, g+" is not defined") {
-				return fmt.Errorf("pbssr: execute bundle (%s is browser-only; configure clientOnlyPackages/clientStubs in pbssr/vite or guard with typeof window !== 'undefined'): %w", g, err)
+				return fmt.Errorf("pbssr: execute bundle (%s is browser-only; configure clientOnlyPackages/clientStubs in @nedpals/pbssr/vite or guard with typeof window !== 'undefined'): %w", g, err)
 			}
 		}
 	}
@@ -871,7 +871,7 @@ func (r *Runtime) initVM(v *VM, prog *goja.Program) error {
 
 	globalObj := gojaVM.Get(r.cfg.GlobalName)
 	if globalObj == nil || goja.IsUndefined(globalObj) || goja.IsNull(globalObj) {
-		return fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
+		return fmt.Errorf("pbssr: global %q not found after executing bundle (verify the bundle was built as an IIFE exposing %q, e.g. via the @nedpals/pbssr/vite plugin)", r.cfg.GlobalName, r.cfg.GlobalName)
 	}
 	v.entry = globalObj.ToObject(gojaVM)
 	v.phase = vmPhaseIdle

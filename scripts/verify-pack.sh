@@ -99,7 +99,7 @@ EOF
 
 cat > "$consumer/vite.config.ts" << 'EOF'
 import { defineConfig } from 'vite';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [pbssr()],
@@ -118,15 +118,15 @@ cat > "$consumer/index.html" << 'EOF'
 EOF
 
 cat > "$consumer/src/entry-server.tsx" << 'EOF'
-import { createRequestHandler } from 'pbssr/server';
-import { renderReactPage } from 'pbssr/react-server';
+import { createRequestHandler } from '@nedpals/pbssr/server';
+import { renderReactPage } from '@nedpals/pbssr/react-server';
 
 export default createRequestHandler(() => renderReactPage(<main>hello from pack</main>));
 EOF
 
 cat > "$consumer/src/main.tsx" << 'EOF'
-import { mountReact } from 'pbssr/react';
-import { mountDocument } from 'pbssr/client';
+import { mountReact } from '@nedpals/pbssr/react';
+import { mountDocument } from '@nedpals/pbssr/client';
 
 export const keepClientImport = mountDocument;
 void mountReact((bootstrap: { ok?: boolean } | undefined) => (

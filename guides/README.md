@@ -24,8 +24,8 @@ PBSSR renders trusted JavaScript web apps inside a Go or PocketBase binary using
 ## Build the frontend
 
 - [Add multi-page routing](frontend/routing.md) builds shared route definitions, per-route loaders, 404 responses, and client navigation.
-- [Document rendering, streaming, and hydration](frontend/rendering-and-hydration.md) documents `pbssr/server`, `pbssr/client`, `pbssr/react`, `pbssr/react-server`, selective SSR/PWA modes, and deterministic hydration.
-- [Vite plugin and build targets](frontend/vite.md) documents `pbssr/vite`, `ssr`/`email`/`library` targets, `reactAdapter`, boundaries and stubs, and Node dev mode versus native Goja dev mode.
+- [Document rendering, streaming, and hydration](frontend/rendering-and-hydration.md) documents `@nedpals/pbssr/server`, `@nedpals/pbssr/client`, `@nedpals/pbssr/react`, `@nedpals/pbssr/react-server`, selective SSR/PWA modes, and deterministic hydration.
+- [Vite plugin and build targets](frontend/vite.md) documents `@nedpals/pbssr/vite`, `ssr`/`email`/`library` targets, `reactAdapter`, boundaries and stubs, and Node dev mode versus native Goja dev mode.
 - [Use TanStack Router and Query](frontend/tanstack-router.md) walks through the tested full-document integration and its limits.
 
 ## Test, secure, and deploy

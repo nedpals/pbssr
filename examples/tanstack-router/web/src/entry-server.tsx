@@ -1,4 +1,4 @@
-import { extractTemplateAssets } from "pbssr/server";
+import { extractTemplateAssets } from "@nedpals/pbssr/server";
 import {
   createRequestHandler,
   defaultRenderHandler,

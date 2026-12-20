@@ -42,10 +42,10 @@ const NATIVE_DEV_MISSING_PREFIX = '\0pbssr-native-dev-missing:';
 
 const INTERNAL_DEV_PREFIX = /^\/(?:api\/|_\/|@|src\/|node_modules\/|__vite|__emails(?:\/|$))/;
 const CLIENT_FORBIDDEN_MODULES = new Set([
-  'pbssr/server',
-  'pbssr/react-server',
-  'pbssr/vite',
-  'pbssr/email',
+  '@nedpals/pbssr/server',
+  '@nedpals/pbssr/react-server',
+  '@nedpals/pbssr/vite',
+  '@nedpals/pbssr/email',
   'server-only',
 ]);
 const NODE_BUILTINS = new Set(
@@ -384,7 +384,7 @@ function nodeBuiltinFixes(cleanId: string, bareId: string): string[] {
   const fixes: string[] = [];
   if (bareId === 'stream') {
     fixes.push(
-      'For unused node:stream barrel imports, spread nodeStreamStubs() from "pbssr/vite" into ssr.clientStubs. If Node streams execute at runtime, alias "node:stream" to "readable-stream" via ssr.polyfills.',
+      'For unused node:stream barrel imports, spread nodeStreamStubs() from "@nedpals/pbssr/vite" into ssr.clientStubs. If Node streams execute at runtime, alias "node:stream" to "readable-stream" via ssr.polyfills.',
     );
   } else if (NODEJS_POLYFILL_MODULES.has(bareId)) {
     fixes.push(`Use "pbssr/nodejs" instead of "${cleanId}" for buffer, util, or url support.`);

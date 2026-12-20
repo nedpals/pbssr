@@ -1,4 +1,4 @@
-import { mountReact } from 'pbssr/react';
+import { mountReact } from '@nedpals/pbssr/react';
 import './styles.css';
 import { App, type Post } from './App';
 

@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [react(), pbssr()],

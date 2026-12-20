@@ -168,15 +168,15 @@ describe('createBoundaryGuardPlugin', () => {
       opts?: { ssr?: boolean },
     ) => string | null;
 
-    for (const specifier of ['pbssr/server', 'pbssr/react-server', 'pbssr/vite', 'server-only']) {
+    for (const specifier of ['@nedpals/pbssr/server', '@nedpals/pbssr/react-server', '@nedpals/pbssr/vite', 'server-only']) {
       expect(() => resolveId(specifier, '/app/src/client.ts', { ssr: false })).toThrow(
         new RegExp(`cannot import server-only module "${specifier}".*imported from /app/src/client\\.ts`),
       );
       expect(resolveId(specifier, '/app/src/entry-server.ts', { ssr: true })).toBeNull();
     }
 
-    expect(resolveId('pbssr/client', '/app/src/client.ts', { ssr: false })).toBeNull();
-    expect(resolveId('pbssr/react', '/app/src/client.ts', { ssr: false })).toBeNull();
+    expect(resolveId('@nedpals/pbssr/client', '/app/src/client.ts', { ssr: false })).toBeNull();
+    expect(resolveId('@nedpals/pbssr/react', '/app/src/client.ts', { ssr: false })).toBeNull();
     expect(resolveId('pbssr/nodejs', '/app/src/client.ts', { ssr: false })).toBeNull();
   });
 
@@ -817,7 +817,7 @@ export default () =>
     }
   }, 120_000);
 
-  it.each(['pbssr/server', 'pbssr/react-server', 'server-only'])(
+  it.each(['@nedpals/pbssr/server', '@nedpals/pbssr/react-server', 'server-only'])(
     'fails client build with actionable error when importing %s',
     async (specifier) => {
       const root = makeTempDir();
@@ -948,14 +948,14 @@ export default () =>
     expect(fs.existsSync(path.join(root, 'dist/server/ssr/entry-server.cjs'))).toBe(true);
   }, 120_000);
 
-  it('rejects pbssr/server in client code even when pbssr is resolvable in node_modules', async () => {
+  it('rejects @nedpals/pbssr/server in client code even when pbssr is resolvable in node_modules', async () => {
     const root = makeTempDir();
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-    fs.mkdirSync(path.join(root, 'node_modules/pbssr'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'node_modules/@nedpals/pbssr'), { recursive: true });
     fs.writeFileSync(
-      path.join(root, 'node_modules/pbssr/package.json'),
+      path.join(root, 'node_modules/@nedpals/pbssr/package.json'),
       JSON.stringify({
-        name: 'pbssr',
+        name: '@nedpals/pbssr',
         type: 'module',
         exports: {
           './server': './server.js',
@@ -963,7 +963,7 @@ export default () =>
       }),
     );
     fs.writeFileSync(
-      path.join(root, 'node_modules/pbssr/server.js'),
+      path.join(root, 'node_modules/@nedpals/pbssr/server.js'),
       'export const createRequestHandler = (fn) => fn;\n',
     );
     fs.writeFileSync(
@@ -972,7 +972,7 @@ export default () =>
     );
     fs.writeFileSync(
       path.join(root, 'src/entry-client.ts'),
-      `import { createRequestHandler } from 'pbssr/server'; console.log(createRequestHandler);\n`,
+      `import { createRequestHandler } from '@nedpals/pbssr/server'; console.log(createRequestHandler);\n`,
     );
     fs.writeFileSync(
       path.join(root, 'src/entry-server.ts'),
@@ -986,7 +986,7 @@ export default () =>
         logLevel: 'silent',
         plugins: [pbssr({ enableInTest: true })],
       }),
-    ).rejects.toThrow(/cannot import server-only module "pbssr\/server".*entry-client\.ts/);
+    ).rejects.toThrow(/cannot import server-only module "@nedpals\/pbssr\/server".*entry-client\.ts/);
   }, 120_000);
 
   it('skips the client boundary guard under Vitest unless enableInTest is true', () => {
@@ -1164,7 +1164,7 @@ export default () =>
 });
 
 describe('consolidated fail-fast node:stream compatibility helpers', () => {
-  it('exports fail-fast classes and functions from pbssr/node-stream-stub with actionable errors', () => {
+  it('exports fail-fast classes and functions from @nedpals/pbssr/node-stream-stub with actionable errors', () => {
     expect(Readable.prototype).toBeInstanceOf(Stream);
     expect(Writable.prototype).toBeInstanceOf(Stream);
     expect(Duplex.prototype).toBeInstanceOf(Stream);

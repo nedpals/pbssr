@@ -2,7 +2,7 @@
 
 Ship your Go or PocketBase server and prebuilt Vite frontend as a single `CGO_ENABLED=0` binary or minimal `scratch` container with zero Node.js process at runtime. This guide covers verifying a built bundle before packaging, embedding `dist/` in a static Go binary, building a multi-stage Docker image, cross-compiling for Linux ARM/AMD64, serving multiple frontends, and managing v2 artifact rollouts, rollbacks, and private generation pruning.
 
-**Prerequisites:** A frontend built with `pbssr/vite` producing `dist/client/` and `dist/server/<target>/` as described in [Get started with SSR](getting-started.md). For production limits, origin rules, and security boundaries, see [limits and deadlines](runtime/limits-and-errors.md), [canonical origins](hosting/fetch-and-origins.md#canonical-origin-and-trusted-proxies), and the [security guide](security.md).
+**Prerequisites:** A frontend built with `@nedpals/pbssr/vite` producing `dist/client/` and `dist/server/<target>/` as described in [Get started with SSR](getting-started.md). For production limits, origin rules, and security boundaries, see [limits and deadlines](runtime/limits-and-errors.md), [canonical origins](hosting/fetch-and-origins.md#canonical-origin-and-trusted-proxies), and the [security guide](security.md).
 
 ## 1. Smoke-test the bundle before packaging
 
@@ -177,7 +177,7 @@ Each `pbssr.Site` owns one frontend build, renderer, and cache. Mount multiple f
 // console/vite.config.ts
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   base: '/console/',
@@ -233,11 +233,11 @@ Enabled Vite targets share one collision-checked `dist/` tree with independent s
 
 | ABI surface | Writer | Reader | Compatibility rules |
 | --- | --- | --- | --- |
-| Manifest schema v2 | `pbssr/vite` publisher | `pbssr.LoadTargetManifest`, `LoadBuildManifest` (SSR), `Site`, `email.New`, `pbssr-check` | Only `version: 2` is accepted. Unknown versions, invalid kinds, traversal, client overlap, and target-kind mismatches fail with structured errors; there is no fallback across targets. |
-| Target manifest paths | `pbssr/vite` | `pbssr.Site` / PocketBase (`server/ssr/pbssr-manifest.json`), `email.New` (`server/email/pbssr-manifest.json`), `pbssr-check -target` | Canonical per target. Library callers can read `server/library/pbssr-manifest.json` or point directly at the stable bundle. |
-| Immutable generations | `pbssr/vite` atomic publisher | Generation-aware Go readers (`EffectiveEntry`, `EffectiveMap`, `EffectiveTemplate`, Site dev pins) | Every generation path is a portable relative path under `server/`. Publication commits by atomically replacing the manifest; old generations stay on disk for pinned readers. |
-| Stable compatibility files | `pbssr/vite` | Direct `runtime.BundleFile`/`BundleFS` callers and email readers using the fallback path | Replaced atomically after manifest commit and linked to their immutable generation source map. Convenience path, not the revision pointer. |
-| Capability declarations (`requires`) | `pbssr/vite` target options | `Site`, `email.New`, `pbssr-check` | Checked against the configured runtime; never grant runtime permissions or Fetch access. |
+| Manifest schema v2 | `@nedpals/pbssr/vite` publisher | `pbssr.LoadTargetManifest`, `LoadBuildManifest` (SSR), `Site`, `email.New`, `pbssr-check` | Only `version: 2` is accepted. Unknown versions, invalid kinds, traversal, client overlap, and target-kind mismatches fail with structured errors; there is no fallback across targets. |
+| Target manifest paths | `@nedpals/pbssr/vite` | `pbssr.Site` / PocketBase (`server/ssr/pbssr-manifest.json`), `email.New` (`server/email/pbssr-manifest.json`), `pbssr-check -target` | Canonical per target. Library callers can read `server/library/pbssr-manifest.json` or point directly at the stable bundle. |
+| Immutable generations | `@nedpals/pbssr/vite` atomic publisher | Generation-aware Go readers (`EffectiveEntry`, `EffectiveMap`, `EffectiveTemplate`, Site dev pins) | Every generation path is a portable relative path under `server/`. Publication commits by atomically replacing the manifest; old generations stay on disk for pinned readers. |
+| Stable compatibility files | `@nedpals/pbssr/vite` | Direct `runtime.BundleFile`/`BundleFS` callers and email readers using the fallback path | Replaced atomically after manifest commit and linked to their immutable generation source map. Convenience path, not the revision pointer. |
+| Capability declarations (`requires`) | `@nedpals/pbssr/vite` target options | `Site`, `email.New`, `pbssr-check` | Checked against the configured runtime; never grant runtime permissions or Fetch access. |
 | Client asset names | Vite client build | Browser HTML from current or pinned generations | Hashed assets under `client/` are additive (`emptyOutDir: false` by default) so older HTML continues loading during rolling deploys. |
 
 ## 7. Rollout, rollback, and safe private-generation pruning

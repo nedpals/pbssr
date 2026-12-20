@@ -1,13 +1,13 @@
 # Document rendering, streaming, and hydration
 
-The `pbssr` npm package exports framework-neutral server and client helpers (`pbssr/server`, `pbssr/client`) alongside optional React subpaths (`pbssr/react-server`, `pbssr/react`). React is an optional peer dependency, so Preact, Vue, Svelte, Solid, and plain JavaScript apps do not need React installed.
+The `@nedpals/pbssr` npm package exports framework-neutral server and client helpers (`@nedpals/pbssr/server`, `@nedpals/pbssr/client`) alongside optional React subpaths (`@nedpals/pbssr/react-server`, `@nedpals/pbssr/react`). React is an optional peer dependency, so Preact, Vue, Svelte, Solid, and plain JavaScript apps do not need React installed.
 
-## Server document assembly (`pbssr/server`)
+## Server document assembly (`@nedpals/pbssr/server`)
 
 For fragment apps, use an `index.html` template containing `<div id="root"></div>` (or `<div id="root"><!--ssr-outlet--></div>`). Wrap static fallback head tags in `<!--pbssr-head-->...<!--/pbssr-head-->` so SSR replaces them cleanly; if no head marker is present and `headHtml` is non-empty, `renderDocument` inserts `headHtml` right before `</head>`.
 
 ```ts
-import { extractHoistedHeadTags, renderDocument } from 'pbssr/server';
+import { extractHoistedHeadTags, renderDocument } from '@nedpals/pbssr/server';
 
 export default {
   async fetch(request: Request, context: { template: string }) {
@@ -23,7 +23,7 @@ export default {
 };
 ```
 
-Exports in `pbssr/server`:
+Exports in `@nedpals/pbssr/server`:
 
 - **`createRequestHandler(render, options?)`:** Wraps a function returning a raw `Response`, a `DocumentPage` (`{ html, headHtml?, bootstrap?, status?, headers?, nonce? }`), or a `StreamDocumentPage` (`{ stream, headHtml?, bootstrap?, status?, headers?, nonce? }`). Raw `Response` objects pass through unchanged. A per-page `nonce` overrides any handler-level CSP nonce for that request's bootstrap script.
 - **`renderDocument(template, page, options?)`:** Injects `html` into the root/outlet, replaces or inserts `headHtml`, and serializes `bootstrap` into `<script id="__PB_SSR_DATA__" type="application/json">` via `createBootstrapScript`. Rejects missing or duplicate roots/markers, escapes generated IDs for HTML attributes, and preserves literal `$` replacement sequences in content. `rootId`, `bootstrapId`, `outlet`, and `headMarker` are configurable.
@@ -47,7 +47,7 @@ The caller owns these checks:
 - Validate JSON and size before embedding. Script-context escaping does not validate content or enforce bounds.
 
 ```ts
-import { createBootstrapScript, createRawBootstrapScript } from 'pbssr/server';
+import { createBootstrapScript, createRawBootstrapScript } from '@nedpals/pbssr/server';
 
 const scriptOptions = { id: '__PB_SSR_DATA__', nonce };
 const bootstrap = rawSnapshotJson !== undefined
@@ -59,20 +59,20 @@ A paginated or projected page produces a new snapshot, so `rawSnapshotJson` is u
 
 **Output ownership:** PBSSR escapes generated IDs and serializes bootstrap JSON for the `application/json` script context. Include only data the visitor is authorized to see. Your application owns `template`, `html`, `headHtml`, streamed HTML chunks, URL validation, sanitization of untrusted HTML, and CSP headers. Fallback metadata in `index.html` is static and must not contain credentials, private data, or hardcoded deployment origins.
 
-## React server rendering (`pbssr/react-server`)
+## React server rendering (`@nedpals/pbssr/react-server`)
 
-Keep React's server renderer out of browser bundles by importing server helpers from `pbssr/react-server`:
+Keep React's server renderer out of browser bundles by importing server helpers from `@nedpals/pbssr/react-server`:
 
 - **`defineReactServer(options)`:** Recommended entry for fragment React apps. `load(request, context)` returns loaded data or a raw `Response` (redirect, 404, 503) that short-circuits rendering. `render(data, request, context)` returns the React tree. `bootstrap(data, request, context)` is explicit opt-in projection; when omitted or returning `undefined`, no `__PB_SSR_DATA__` script is emitted. `response(data, request, context)` sets optional `{ status, headers, headHtml, nonce }`. Set `stream: true` to use `renderReactPageStream` instead of buffered `renderReactPage`.
 - **`renderReactPage(app, options?)`:** Runs `renderToString` and extracts React 19's hoisted `<title>`, `<meta>`, and `<link>` tags into `headHtml` (marked with `data-pbssr-head`). React 18 does not hoist head tags; pass `headHtml` explicitly or return a full-document `Response`.
 - **`renderReactPageStream(app, options?)`:** Runs `renderToReadableStream` and returns a `StreamDocumentPage` so React 19 `<Suspense>` streams directly into Vite's `index.html` through `createRequestHandler`.
 - **`renderReactStream(app, options?)`:** Runs `renderToReadableStream` and returns a raw streaming `Response` for full-document `<html>` React trees.
-- **`DocumentHeadAssets` and `DocumentBodyAssets`** (also exported from `pbssr/react`): Render `TemplateAssets` from `extractTemplateAssets(context.template)` in template order with optional CSP `nonce` inside full-document JSX layouts.
+- **`DocumentHeadAssets` and `DocumentBodyAssets`** (also exported from `@nedpals/pbssr/react`): Render `TemplateAssets` from `extractTemplateAssets(context.template)` in template order with optional CSP `nonce` inside full-document JSX layouts.
 
 ```tsx
 // Streaming React 19 <Suspense> into Vite's index.html
-import { createRequestHandler } from 'pbssr/server';
-import { renderReactPageStream } from 'pbssr/react-server';
+import { createRequestHandler } from '@nedpals/pbssr/server';
+import { renderReactPageStream } from '@nedpals/pbssr/react-server';
 import { App } from './App';
 
 export default createRequestHandler(async () => ({
@@ -81,7 +81,7 @@ export default createRequestHandler(async () => ({
 }));
 ```
 
-## Client mounting and hydration (`pbssr/react` and `pbssr/client`)
+## Client mounting and hydration (`@nedpals/pbssr/react` and `@nedpals/pbssr/client`)
 
 ### Fragment React apps (`mountReact`)
 
@@ -102,7 +102,7 @@ flowchart TD
 ```
 
 ```tsx
-import { mountReact } from 'pbssr/react';
+import { mountReact } from '@nedpals/pbssr/react';
 
 await mountReact(
   (bootstrap) => <App initialState={bootstrap} />,
@@ -136,7 +136,7 @@ For apps that own the entire `<html>` document (such as TanStack Router or custo
 
 ### Other frameworks (`mountDocument`)
 
-`mountDocument` from `pbssr/client` implements the same markup detection, bootstrap parsing, `prepare`, and head handoff for Preact, Vue, Svelte, Solid, or custom renderers. Supply `hydrate(root, state)` and `render(root)` callbacks using your framework's browser APIs; `mountDocument` returns whatever your callback returns.
+`mountDocument` from `@nedpals/pbssr/client` implements the same markup detection, bootstrap parsing, `prepare`, and head handoff for Preact, Vue, Svelte, Solid, or custom renderers. Supply `hydrate(root, state)` and `render(root)` callbacks using your framework's browser APIs; `mountDocument` returns whatever your callback returns.
 
 ## Selective SSR and PWA modes
 
@@ -147,7 +147,7 @@ Applications can mix rendering modes across routes while sharing one build and s
 - **Metadata-only (`head-only`) rendering:** Emit `<title>` and `<meta>` tags with an empty root and no bootstrap payload (via `renderHeadOnlyDocument` or a full-document branch) so private or interactive views share link previews while mounting their UI on the client.
 - **Client-only SPA shells:** Call `site.ServeShell` on deliberate SPA routes to serve `index.html` with `Cache-Control: no-store`.
 - **Native HTML form actions:** Add `"POST"` to `SiteConfig.AllowMethods` so form submissions without JS reach `entry-server` and return redirects or validation HTML.
-- **Offline PWA navigation:** Use `NetworkOnly` for navigations in your service worker with an offline fallback to precached `/index.html`. Never cache private SSR HTML in a service worker. Because `pbssr/vite` places server files in `dist/server/` outside `dist/client/`, Workbox/PWA plugins do not see server artifacts.
+- **Offline PWA navigation:** Use `NetworkOnly` for navigations in your service worker with an offline fallback to precached `/index.html`. Never cache private SSR HTML in a service worker. Because `@nedpals/pbssr/vite` places server files in `dist/server/` outside `dist/client/`, Workbox/PWA plugins do not see server artifacts.
 
 ## Deterministic hydration checklist
 
@@ -160,6 +160,6 @@ To avoid hydration mismatches between Goja SSR and the browser's first render:
 
 ## Next steps
 
-- [Vite plugin and build targets](vite.md) for `pbssr/vite` options, `reactAdapter`, stubs, and dev modes.
+- [Vite plugin and build targets](vite.md) for `@nedpals/pbssr/vite` options, `reactAdapter`, stubs, and dev modes.
 - [Add multi-page routing](routing.md) or [Use TanStack Router and Query](tanstack-router.md).
 - [Test frontend code and built bundles](../testing/frontend-and-cli.md) for Vitest and browser verification.

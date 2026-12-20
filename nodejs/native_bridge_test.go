@@ -25,7 +25,7 @@ func TestViteNativeModuleBridge(t *testing.T) {
 	if distDir := os.Getenv("PBSSR_TEST_NATIVE_LIB_DIR"); distDir != "" {
 		bundle = runtime.BundleFile(filepath.Join(distDir, "server", "library", "entry-library.cjs"))
 	} else {
-		// Standalone mirror of pbssr/vite's native module bridge output.
+		// Standalone mirror of @nedpals/pbssr/vite's native module bridge output.
 		src := `var __PB_NATIVE_LIB__ = (function() {
 			var __hostRequire = typeof globalThis !== 'undefined' ? globalThis.require : undefined;
 			if (typeof __hostRequire !== 'function') {

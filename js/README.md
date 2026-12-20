@@ -7,7 +7,7 @@ Node.js server. PBSSR builds your frontend with Vite and renders compatible
 React, Preact, Vue, Svelte, Solid, and plain JavaScript apps inside your Go
 process using [Goja](https://github.com/dop251/goja).
 
-The `pbssr` npm package provides the Vite plugin, document rendering helpers,
+The `@nedpals/pbssr` npm package provides the Vite plugin, document rendering helpers,
 and client hydration helpers. Your Go or PocketBase application hosts the
 built frontend and keeps control of routing, authentication, and data access.
 
@@ -16,14 +16,14 @@ built frontend and keeps control of routing, authentication, and data access.
 Install the package alongside Vite and your frontend framework:
 
 ```sh
-npm install pbssr
+npm install @nedpals/pbssr
 ```
 
 Add `pbssr()` to your Vite configuration:
 
 ```ts
 import { defineConfig } from 'vite';
-import { pbssr } from 'pbssr/vite';
+import { pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({ plugins: [pbssr()] });
 ```
@@ -50,9 +50,9 @@ and the [security guide](https://github.com/nedpals/pbssr/blob/master/guides/sec
 
 ## Package guides
 
-- [Vite plugin and build targets](https://github.com/nedpals/pbssr/blob/master/guides/frontend/vite.md): `pbssr/vite`, build configuration, and development modes.
-- [Document rendering and hydration](https://github.com/nedpals/pbssr/blob/master/guides/frontend/rendering-and-hydration.md): `pbssr/server`, `pbssr/client`, `pbssr/react`, and `pbssr/react-server`.
-- [Render email templates](https://github.com/nedpals/pbssr/blob/master/guides/runtime/email.md): the `pbssr/email` helpers and Go email renderer.
+- [Vite plugin and build targets](https://github.com/nedpals/pbssr/blob/master/guides/frontend/vite.md): `@nedpals/pbssr/vite`, build configuration, and development modes.
+- [Document rendering and hydration](https://github.com/nedpals/pbssr/blob/master/guides/frontend/rendering-and-hydration.md): `@nedpals/pbssr/server`, `@nedpals/pbssr/client`, `@nedpals/pbssr/react`, and `@nedpals/pbssr/react-server`.
+- [Render email templates](https://github.com/nedpals/pbssr/blob/master/guides/runtime/email.md): the `@nedpals/pbssr/email` helpers and Go email renderer.
 
 For the Go host, examples, and project overview, see the
 [repository README](https://github.com/nedpals/pbssr/blob/master/README.md).

@@ -1,6 +1,6 @@
 # Vite plugin and build targets
 
-`pbssr/vite` exports the target-based `pbssr()` Vite plugin for building Goja-compatible ES2020 bundles, manifests, and private source maps across `ssr`, `email`, and `library` targets. It is tested across Vite 5, 6, 7, and 8.
+`@nedpals/pbssr/vite` exports the target-based `pbssr()` Vite plugin for building Goja-compatible ES2020 bundles, manifests, and private source maps across `ssr`, `email`, and `library` targets. It is tested across Vite 5, 6, 7, and 8.
 
 ## Target configuration (`pbssr()`)
 
@@ -10,7 +10,7 @@ All seven non-empty target combinations are supported (`ssr`, `email`, `library`
 
 ```ts
 import { defineConfig } from 'vite';
-import { nodeStreamStubs, pbssr } from 'pbssr/vite';
+import { nodeStreamStubs, pbssr } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [
@@ -71,19 +71,19 @@ Validation and inheritance rules:
 ## Stubs, polyfills, native imports, and module boundaries
 
 - **Fail-fast stubs (`clientOnlyPackages`, `clientStubs`):** Object entries (`{ exports?, reason? }`) generate stubs that throw `PBSSR_CLIENT_STUB_CALLED` if accessed, called, or constructed in Goja, rather than silently doing nothing.
-- **Dead `node:stream` imports (`nodeStreamStubs()`):** For libraries that transitively import `node:stream` from a barrel file without executing Node streams under `browser`/`worker` conditions, spread `nodeStreamStubs()` into `clientStubs` (or alias `node:stream` to `pbssr/node-stream-stub` in other bundlers). Any runtime call throws `PBSSR_NODE_STREAM_UNSUPPORTED`. When a dependency actually executes Node streams in Goja, alias `node:stream` to upstream `readable-stream` via `polyfills` instead.
+- **Dead `node:stream` imports (`nodeStreamStubs()`):** For libraries that transitively import `node:stream` from a barrel file without executing Node streams under `browser`/`worker` conditions, spread `nodeStreamStubs()` into `clientStubs` (or alias `node:stream` to `@nedpals/pbssr/node-stream-stub` in other bundlers). Any runtime call throws `PBSSR_NODE_STREAM_UNSUPPORTED`. When a dependency actually executes Node streams in Goja, alias `node:stream` to upstream `readable-stream` via `polyfills` instead.
 - **Named native imports (`nativeModules`):** Bridges declared specifiers (such as `'app:kv'`) to `globalThis.require(id)` in Goja builds (paired with `nodejs.New(nodejs.Options{ NativeModules: ... })`) and validates every declared export on bundle load. In Node dev mode (`dev.mode: 'node'`), supply `devShim` or `devShimPath`; otherwise the specifier throws `PBSSR_NATIVE_MODULE_UNAVAILABLE`. Importing native modules or `app:*` specifiers in browser code is rejected when `enforceBoundaries: true`.
 - **`.server.*` / `.client.*` boundaries (`enforceBoundaries`):** Enabled by default per target. Statically rejects `.server.*` imports entering the browser client graph and `.client.*` imports entering server, email, or library graphs, including transitive and statically analyzable dynamic imports. Compatibility errors share one diagnostic format: a `pbssr:` headline, the project-relative import chain from the entry to the offending module, why the module is unavailable in that graph, and tailored suggested fixes. This is a build-time filename guard, not a runtime sandbox.
 - **Node dev app guards (`dev.mode: 'node'`):** App-source imports of Node built-ins (`node:fs`, `fs`, `child_process`, and similar) and `.client.*` modules fail immediately with the same unified diagnostic. The guard skips Node built-in checks for importers inside `node_modules` or with no importer, so Vite-externalized packages such as `react-dom/server` keep working during Node dev SSR. Set `enforceBoundaries: false` to opt out.
 
 ## Optional `reactAdapter`
 
-For simple fragment React apps that do not need hand-written `entry-server.tsx` and `main.tsx` files, `pbssr/vite` exports `reactAdapter`:
+For simple fragment React apps that do not need hand-written `entry-server.tsx` and `main.tsx` files, `@nedpals/pbssr/vite` exports `reactAdapter`:
 
 ```ts
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { pbssr, reactAdapter } from 'pbssr/vite';
+import { pbssr, reactAdapter } from '@nedpals/pbssr/vite';
 
 export default defineConfig({
   plugins: [
@@ -100,7 +100,7 @@ export default defineConfig({
 });
 ```
 
-- **Thin virtual entries:** `reactAdapter` generates virtual entries calling `defineReactServer` (`pbssr/react-server`) and `mountReact` (`pbssr/react`). Moving to manual entries means creating `src/entry-server.tsx` and `src/main.tsx` directly.
+- **Thin virtual entries:** `reactAdapter` generates virtual entries calling `defineReactServer` (`@nedpals/pbssr/react-server`) and `mountReact` (`@nedpals/pbssr/react`). Moving to manual entries means creating `src/entry-server.tsx` and `src/main.tsx` directly.
 - **Explicit bootstrap opt-in:** `load` returns `{ data?, bootstrap?, head?, response? }` (or a short-circuit `Response`). Only an explicitly returned `bootstrap` value is serialized into HTML.
 - **Override precedence:**
   - Server entry: explicit `ssr.entry` > on-disk `src/entry-server.*` > `adapter.serverEntry`.
@@ -124,7 +124,7 @@ See [deployment](../deployment.md#6-target-layout-and-artifact-abi) for the v2 m
 
 ## Development modes (`vite dev`)
 
-`pbssr/vite` supports two SSR development modes plus an email preview server:
+`@nedpals/pbssr/vite` supports two SSR development modes plus an email preview server:
 
 - **Fast Node dev mode (`dev: { mode: 'node' }`, default):** Logs a one-line startup notice that Vite dev SSR runs in Node.js and points to `dev: { mode: 'native' }` or `pbssr-check` for production Goja verification. It intercepts HTML navigations, transforms `index.html`, runs your server entry in Node via `ssrLoadModule`, merges `dev.context(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the Vite dev origin (so `server.proxy` forwards them to Go with same-origin cookies), and marks successful SSR responses with `X-PBSSR-Runtime: node-dev`. On an SSR failure (a thrown error, a missing Fetch handler export, or a non-Response return), PBSSR logs the fixed stack trace to the Vite logger, sends Vite's error overlay event, and returns HTTP 500 with `Content-Type: text/html; charset=utf-8` and `X-PBSSR-Runtime: node-dev-error`. The self-contained error page shows the error, stack, import chain, and suggested fixes, includes `<script type="module" src="/@vite/client"></script>`, and reloads when you save a fix. Set `dev.fallbackToSpa: true` to restore SPA shell fallback; fallback responses carry `X-PBSSR-Runtime: node-dev-fallback` and `X-PBSSR-Dev-Error: 1`. `GET /index.html` continues to serve the bare SPA shell.
 - **Native Goja dev mode (`dev: { mode: 'native' }`):** Disables Node SSR middleware completely with no silent fallback to Node. Vite serves client assets and HMR while watching sources and running the production Goja ES2020 bundler and atomic generation publisher into `dev.outDir` (default `dist/`). Failed rebuilds keep the last valid generation active. Pair this with `SiteConfig{ Dev: true }` in Go so each request pins one consistent generation.
@@ -147,6 +147,6 @@ Because fast `dev.mode: 'node'` runs in V8/Node while production runs in Goja, v
 
 ## Next steps
 
-- [Document rendering, streaming, and hydration](rendering-and-hydration.md) for `pbssr/server`, `pbssr/client`, `pbssr/react`, and `pbssr/react-server`.
+- [Document rendering, streaming, and hydration](rendering-and-hydration.md) for `@nedpals/pbssr/server`, `@nedpals/pbssr/client`, `@nedpals/pbssr/react`, and `@nedpals/pbssr/react-server`.
 - [Test frontend code and built bundles](../testing/frontend-and-cli.md) to verify built bundles with `pbssr-check`.
 - [Call JavaScript without SSR](../runtime/direct-calls.md) or [Render email templates](../runtime/email.md) for non-SSR Vite targets.

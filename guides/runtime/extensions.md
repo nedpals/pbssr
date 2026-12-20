@@ -128,7 +128,7 @@ export async function nativeRead(key: string) {
 Wire this with three pieces (demonstrated in [examples/extensions/js/](../../examples/extensions/js/)):
 
 1. **Ambient TypeScript declaration (`app-kv.d.ts`):** Declare `declare module 'app:kv'` without a top-level `export {}` so TypeScript treats it as an ambient module declaration.
-2. **Bundler bridge (`pbssr/vite` `nativeModules` or custom build plugin):** In Vite, configure `nativeModules: { 'app:kv': { exports: ['get', 'has'], devShimPath: './src/dev-kv.ts' } }` on the target (see [Vite plugin reference](../frontend/vite.md#stubs-polyfills-native-imports-and-module-boundaries)). In custom esbuild/Rollup builds, resolve the specifier to a virtual bridge calling `globalThis.require("app:kv")` and checking required exports upfront:
+2. **Bundler bridge (`@nedpals/pbssr/vite` `nativeModules` or custom build plugin):** In Vite, configure `nativeModules: { 'app:kv': { exports: ['get', 'has'], devShimPath: './src/dev-kv.ts' } }` on the target (see [Vite plugin reference](../frontend/vite.md#stubs-polyfills-native-imports-and-module-boundaries)). In custom esbuild/Rollup builds, resolve the specifier to a virtual bridge calling `globalThis.require("app:kv")` and checking required exports upfront:
 
    ```js
    const __hostRequire = typeof globalThis !== 'undefined' ? globalThis.require : undefined;

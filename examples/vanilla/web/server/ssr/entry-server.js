@@ -1,5 +1,5 @@
 // No bundler is needed for this dependency-free entry. Framework entries can
-// export the same fetch method and use pbssr/vite to create this global.
+// export the same fetch method and use @nedpals/pbssr/vite to create this global.
 globalThis.__PB_SSR__ = {
   async fetch(request, context) {
     const url = new URL(request.url);

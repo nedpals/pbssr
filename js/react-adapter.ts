@@ -57,7 +57,7 @@ function resolveModuleSpecifier(root: string, spec: string): string {
  * Create a thin, replaceable React adapter for `pbssr({ ssr: { adapter: reactAdapter(...) } })`.
  *
  * Generates virtual server and client entries that compose only `defineReactServer`
- * (`pbssr/react-server`) and `mountReact` (`pbssr/react`) — with zero implicit
+ * (`@nedpals/pbssr/react-server`) and `mountReact` (`@nedpals/pbssr/react`) — with zero implicit
  * server data exposure and strict `.server.*` isolation from the browser bundle.
  */
 export function reactAdapter(options: ReactAdapterOptions): PbSsrAdapter {
@@ -92,7 +92,7 @@ export function reactAdapter(options: ReactAdapterOptions): PbSsrAdapter {
         strictMode
           ? "import { createElement, StrictMode } from 'react';"
           : "import { createElement } from 'react';",
-        "import { defineReactServer } from 'pbssr/react-server';",
+        "import { defineReactServer } from '@nedpals/pbssr/react-server';",
         `import * as AppModule from ${JSON.stringify(resolvedApp)};`,
       ];
       if (resolvedLoad !== undefined) {
@@ -166,7 +166,7 @@ export function reactAdapter(options: ReactAdapterOptions): PbSsrAdapter {
         strictMode
           ? "import { createElement, StrictMode } from 'react';"
           : "import { createElement } from 'react';",
-        "import { mountReact } from 'pbssr/react';",
+        "import { mountReact } from '@nedpals/pbssr/react';",
         `import * as AppModule from ${JSON.stringify(resolvedApp)};`,
         '',
         'const App = AppModule.default ?? AppModule.App;',

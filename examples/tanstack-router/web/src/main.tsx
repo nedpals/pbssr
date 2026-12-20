@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { RouterProvider } from "@tanstack/react-router";
 import { RouterClient } from "@tanstack/react-router/ssr/client";
-import { mountReactDocument } from "pbssr/react";
+import { mountReactDocument } from "@nedpals/pbssr/react";
 import { createAppRouter } from "./router";
 import { restoreNotes } from "./cache";
 import "./style.css";
