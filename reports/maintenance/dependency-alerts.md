@@ -35,3 +35,11 @@ The SSR fixture's development-only `@babel/core` dependency was updated from
 [GHSA-4x5r-pxfx-6jf8](https://github.com/advisories/GHSA-4x5r-pxfx-6jf8).
 The locked fixture dependencies install and its frontend bundles build with
 the update. The npm package has no production dependency on Babel.
+
+## Retracted mimetype version
+
+The clean PocketBase consumer check reported that
+`github.com/gabriel-vasile/mimetype` v1.4.15 was retracted because specially
+crafted CDF files can cause quadratic processing time. The PocketBase adapter
+and its examples now select v1.4.17, which includes the upstream CDF changes;
+see the [v1.4.17 release notes](https://github.com/gabriel-vasile/mimetype/releases/tag/v1.4.17).
