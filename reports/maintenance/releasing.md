@@ -1,17 +1,36 @@
 # Release maintenance
 
-PBSSR is pre-release. This document records the work required for a future release; it does not approve repository creation, Go module publication, an npm release, or a specific version. The `0.1.0` currently present in package metadata is not evidence that the package was published. The release policy and supported-version policy remain unresolved; see [history reconciliation](history-reconciliation.md) and [release verification](release-verification.md).
+PBSSR is pre-release. This file owns the release and version process; it does not authorize Go module publication, an npm release, or public installation. The `0.1.0` currently present in package metadata is a candidate version, not evidence that the package was published. Publication requires separate maintainer approval after candidate verification and external installation checks.
+
+[SECURITY.md](../../SECURITY.md) owns vulnerability reporting and supported-version security-fix policy. The [security model](../verification/security-model.md) owns security guarantees. The [compatibility guide](../../guides/compatibility.md) distinguishes declared peer ranges, tested combinations and upstream support.
+
+## Version and maintenance policy
+
+- Use coordinated versions across the four Go modules (core, `nodejs`, `pocketbase`, `cache/redis`) and the `pbssr` npm package. Module paths are `github.com/nedpals/pbssr`, `github.com/nedpals/pbssr/nodejs`, `github.com/nedpals/pbssr/pocketbase` and `github.com/nedpals/pbssr/cache/redis`. A release may use tags `v0.x.y`, `nodejs/v0.x.y`, `pocketbase/v0.x.y`, `cache/redis/v0.x.y` and npm `0.x.y`.
+- Reserve pre-1.0 minor releases for breaking interface changes and include migration notes. Keep patch releases compatible where possible.
+- Follow the supported-version and security-fix policy in [SECURITY.md](../../SECURITY.md).
+- Track host artifact schema and generation layout changes separately through the documented [artifact ABI contract](../architecture/architecture.md#artifact-abi-compatibility), not through package semver alone. Builders emit manifest `version: 2`; readers reject unknown versions and mismatched target kinds.
+- Make no 1.0 stability or permanent backwards-compatibility promise. Do not promise deprecation windows.
+
+## Candidate verification and publication
+
+Candidate verification ends with executed #140 evidence on the exact final commit. The candidate gate includes #284 Redis correctness and empirical real Redis tests, reviewed #148/#247/#141 claims, and selected performance work #275, #276, #278 and #279. #278 records the matched Goja/Node baseline and before/after comparison on the unchanged implementation before optimization. #275 and #276 are evidence-driven research that merge only reproducible gains and have no fixed numeric targets. An adequately evidenced negative prototype result satisfies #275. #277 and #144 remain deferred.
+
+Candidate evidence must include the full consumer suite, live container/staging/reverse-proxy checks, and equivalent CI or local platform coverage. Do not wait on hosted GitHub Actions while the quota is exhausted; record missing hosted evidence and executed local results in #140. The available OrbStack environment may supply container and Redis checks. Candidate acceptance does not establish public-release readiness.
+
+Before public publication (#142), verify all four Go modules and the npm tarball from clean external consumers without local replaces or workspaces. Confirm GitHub private vulnerability reporting remains enabled in this repository, and run published distribution smoke checks against the published artifacts. Publication requires explicit maintainer authorization after those checks.
 
 ## Before preparing a release
 
 1. Obtain an explicit release decision and confirm the target repository, Go module paths, package ownership, version, and publication destinations. Do not infer those decisions from package metadata or old checklists.
-2. Review the current compatibility scope, security model, open release gates, dependency state, and user-facing claims. Record any accepted limitations and who approved them.
-3. Confirm the proposed release's module graph and package contents. Verify that the core module declares `github.com/nedpals/pbssr`, the adapters declare `github.com/nedpals/pbssr/nodejs` and `github.com/nedpals/pbssr/pocketbase`, imports use those paths, and release module files contain no local `replace` directives.
-4. Update release notes and compatibility documentation to the exact version and evidence being approved. Do not promise backports, stability, or deprecation periods unless the release decision establishes them.
+2. Review the current compatibility scope (including accepted WPT expected failures and the optional Node subset), the [security model contract](../verification/security-model.md), open release gates, dependency state, and user-facing claims. Record any accepted limitations and who approved them. Final claims audit and residual-risk disposition remain #140/#141 work.
+3. Confirm the proposed release's module graph and package contents. This repository has four Go modules: core, `nodejs`, `pocketbase` and `cache/redis`. Module declarations, imports and package metadata must use the canonical `github.com/nedpals/pbssr` paths; release module files must contain no local `replace` directives. Keep optional dependencies isolated: core `pbssr` has no PocketBase, Redis or third-party mailer SDK dependency.
+4. Maintain GitHub private vulnerability reporting in this repository and accurate [SECURITY.md](../../SECURITY.md) instructions. Preserve the approved triage policy without a response-time SLA. A verified candidate does not replace publication checks.
+5. Update release notes, changelog, migration notes and compatibility documentation to the exact version and evidence being approved. Pre-1.0 breaking interface changes belong in minor releases with migration notes; record any artifact ABI changes separately.
 
 ## Local verification
 
-Run from the standalone `pbssr/` checkout using the toolchain versions listed in the [compatibility guide](../../guides/compatibility.md):
+Run from the repository root using the toolchain versions listed in the [compatibility guide](../../guides/compatibility.md):
 
 ```sh
 ./scripts/check.sh
@@ -21,11 +40,11 @@ Run from the standalone `pbssr/` checkout using the toolchain versions listed in
 
 `check.sh` runs the repository's Go, npm, and built frontend fixture checks. `verify-pack.sh` verifies the npm tarball and a temporary external consumer, exercises the resulting Vite bundle through Goja, and checks the offline email examples. `verify-go-module-zip.sh` inspects a committed Git revision and confirms required embedded assets and license files survive Go module ZIP creation. Run the ZIP check against the exact commit intended for tagging, rather than an uncommitted worktree.
 
-Review hosted CI and platform coverage as well. A local macOS pass does not stand in for Linux, Windows, browser, or scheduled fuzz jobs. The dated [release verification record](release-verification.md) distinguishes completed checks from open gates; carry its current release blockers forward into each review.
+Real Redis integration tests use `PBSSR_REQUIRE_REDIS=1` and belong in candidate and release evidence after #284. A skipped Redis test is not evidence. Review hosted CI and platform coverage as well. A local macOS pass does not stand in for Linux, Windows, browser, scheduled fuzz, consumer or live deployment checks. Equivalent CI or local platform evidence, including checks on the available OrbStack environment, is acceptable when executed results and missing hosted evidence are recorded. The dated [release verification record](release-verification.md) distinguishes completed checks from open gates; carry its current release gates into each review.
 
 ## Go module distribution
 
-Before any Go tags are created, confirm the module paths, version, and corresponding nested-module tag names with the release owner. For example, a version selected by the owner might use `v0.x.y` for the core module and `nodejs/v0.x.y` and `pocketbase/v0.x.y` for the submodules. Update module declarations and imports together, remove local `replace` directives, and update cross-module versions. Then run the full checks above and verify the selected Git revision with `verify-go-module-zip.sh`. Publish only after the explicitly approved tags exist and the external module download/build check succeeds.
+Before any Go tags are created, confirm the module paths, version, and corresponding nested-module tag names with the release owner. A selected release might use `v0.x.y` for the core module and `nodejs/v0.x.y`, `pocketbase/v0.x.y` and `cache/redis/v0.x.y` for the submodules. Update module declarations and imports together, remove local `replace` directives, and update cross-module versions. Then run the full checks above, verify the selected Git revision with `verify-go-module-zip.sh`, and inspect the module ZIP contents and license attribution for all four modules. Publish only after the explicitly approved tags exist and the external module download and build checks succeed.
 
 ## npm distribution
 

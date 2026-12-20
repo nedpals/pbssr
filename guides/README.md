@@ -12,7 +12,7 @@ PBSSR renders trusted JavaScript web apps inside a Go or PocketBase binary using
 
 - [Get started with SSR](getting-started.md) walks through building and running a React 19, Vite, and Go SSR application. For a zero-Node starting point, see the [plain JavaScript starter](../examples/vanilla/README.md).
 - [Choose an SSR approach](alternatives.md) compares PBSSR with other Go SSR tools, JavaScript metaframeworks, and Inertia adapters. Checked 2026-12-16.
-- [Compatibility and limits](compatibility.md) lists tested toolchains, framework fixtures, and runtime boundaries.
+- [Compatibility and limits](compatibility.md) covers declared peer ranges, tested toolchains, upstream support, framework fixtures, version policy, and runtime boundaries.
 
 ## Host in Go
 
@@ -32,7 +32,7 @@ PBSSR renders trusted JavaScript web apps inside a Go or PocketBase binary using
 
 - [Test Go applications and fixtures](testing/go-tests.md) picks test boundaries and shows `httptest`, `pbssrtest`, `fetchtest`, and `emailtest` examples.
 - [Test frontend code and built bundles](testing/frontend-and-cli.md) covers Vitest unit tests, the `pbssr-check` Goja CLI, JSON fixtures, and browser checks.
-- [Security guide](security.md) defines the trust model, VM isolation boundary, capability grants, and host responsibilities.
+- [Security guide](security.md) defines the trust model, VM isolation boundary, capability grants, independent cache privacy, and host responsibilities. The [security policy](../SECURITY.md) records reporting and supported versions.
 - [Deploy a PBSSR application](deployment.md) covers `//go:embed`, multi-stage Docker images, cross-compilation, multiple mounts, the v2 artifact ABI, rollouts, and generation pruning.
 
 ## Advanced runtime and other targets

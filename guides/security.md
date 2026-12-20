@@ -2,7 +2,7 @@
 
 PBSSR executes trusted first-party JavaScript bundles and extensions inside your Go process. Incoming requests and remote responses can contain hostile data, so the Go host owns authentication, authorization, privacy classification, capability grants, and deployment hardening.
 
-**Trust boundary:** A fresh Goja VM isolates JavaScript heap state for one execution, while Go memory, native resources, and host services remain shared. Goja is not a sandbox for untrusted code; run user-submitted JavaScript in a separately isolated process or sandbox.
+**Trust boundary:** A fresh Goja VM isolates JavaScript heap state for one execution, while Go memory, native resources, and host services remain shared. Fresh and pooled execution share equivalent request, result, cancellation and capability contracts. Their VM lifecycle differs: pooled VMs run `OnReset` hooks and can retain VM/native resources between runs until recycle or `OnDispose`; fresh VMs dispose after each execution. Retained closures and host/native resources can persist across pooled runs. Goja is not a sandbox for untrusted code; run user-submitted JavaScript in a separately isolated process or sandbox.
 
 ## 1. Start with three questions
 
@@ -10,7 +10,7 @@ PBSSR executes trusted first-party JavaScript bundles and extensions inside your
 2. **What capabilities does the bundle need?** Start with zero Fetch grants. Allow only specific in-process routes or outbound destinations, and configure credential forwarding separately. Your Go handlers still authorize every caller.
 3. **Could the output be private?** Check access before rendering or looking up a cached page. A signed-out visitor may have a password-reset link.
 
-HTTP rendering, email rendering, and direct runtime calls all use fresh VMs by default. Keep sensitive executions fresh.
+HTTP rendering, email rendering, and direct runtime calls all use fresh VMs by default. Explicit pooling and `Auto` classification are host decisions. Keep sensitive executions fresh.
 
 | Workload | Recommended starting posture |
 | --- | --- |
@@ -36,16 +36,17 @@ func newRenderer(assets fs.FS, api http.Handler) (*pbssr.Renderer, error) {
 }
 ```
 
-A route grant controls dispatch only (and ignores query strings unless wrapped with your own query check). Your API handler still enforces auth, tenant checks, and CSRF protection. Native Go modules, custom `http.RoundTripper` transports, and `OnInitVM` hooks run with full host privileges and can perform I/O outside `pbssr/fetch`; review their access explicitly.
+A route grant controls dispatch only (and ignores query strings unless wrapped with your own query check). Your API handler still enforces auth, tenant checks, and CSRF protection. Native Go modules, custom `http.RoundTripper` transports, and `OnInitVM` hooks run with full host privileges and can perform I/O outside `pbssr/fetch`; review their access explicitly. Fresh and pooled VMs receive the same configured capabilities, so pooling does not widen grants.
 
 Use [`EffectiveConfig()` and `Capabilities()`](runtime/lifecycle-and-bundles.md#effective-configuration-and-capability-probes) to inspect configured flags and installed API subsets without running JavaScript.
 
 ## 3. Understand VM isolation, privacy, and caching
 
-- **VM reuse.** HTTP, direct calls and email default to a fresh JavaScript heap per execution. Go state remains shared. Audit closures, dependencies and mutations to existing objects before pooling. Cleanup cannot reset the heap.
-- **Request classification.** Explicit `Pooled()` applies even to credentialed requests. `pbssr.Auto()` pools anonymous GET and HEAD requests by default, including sensitive links without credentials. A custom `Classify` replaces the built-in checks.
-- **Shared responses.** Restrict `ResponseCache` to verified public pages. Credentials always bypass it. A bypass leaves VM selection unchanged. Verify access before lookup, since a hit skips JavaScript.
+- **VM reuse.** HTTP, direct calls and email default to a fresh JavaScript heap per execution. Go memory, native resources and host application services remain shared. Fresh and pooled VMs enforce equivalent request, result, cancellation and capability contracts. Pooled VMs reset and retain VM/native resources until recycle or disposal. Audit closures, dependencies and mutations to existing objects before pooling; keep request-dependent application state in objects created per request. Cleanup can remove new enumerable globals but cannot reset the heap. See the [security model](../reports/verification/security-model.md) for the lifecycle contract.
+- **Request classification.** Explicit `Pooled()` applies even to credentialed requests. `pbssr.Auto()` selects `Private` (fresh by default) for known credentials, PocketBase auth and methods other than GET and HEAD, and `Public` (pooled by default) for anonymous GET and HEAD. A custom `AutoConfig.Classify` owns the entire classification test, replacing the built-in credential and method checks. Each branch keeps its configured execution mode, and classification selects a VM only.
+- **Shared responses.** Restrict `ResponseCache` to verified public pages. `ResponseCache` independently enforces mandatory request and response sharing restrictions; a classification result or explicit pooled execution grants no permission to share. Credentials always bypass it. A bypass leaves VM selection unchanged. Verify access before lookup, since a hit skips JavaScript.
 - **Downstream caches.** PBSSR defaults an unset `Cache-Control` to `private, no-store`. An explicit `public` policy can reach a proxy even on authenticated requests. Check both host and JavaScript headers.
+- **Optional Redis storage.** The candidate includes the independent `pbssr/cache/redis` module behind `CacheStore`. Stale-generation invalidation after metadata loss and conditional corrupt-record recovery remain pending correctness work. Do not rely on a verified cross-replica Redis guarantee in the v0.1.0 candidate.
 - **`AsyncLocalStorage` is not an isolation boundary:** `pbssr/asynccontext` propagates context within a single run; it does not separate tenant state on a pooled VM.
 
 See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md) for route selection, cache partitions and bypass reasons.
@@ -58,13 +59,13 @@ See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md) for r
 | In-process Fetch | Grant only intended methods and paths via `AllowFetch` / `AllowRoutes`. Host middleware owns auth, tenant isolation, and CSRF checks. |
 | Outbound Fetch | Grant exact destinations via `AllowOutboundFetch`. Built-in transport checks redirects and resolved IP addresses at dial time; custom transports own equivalent connection-level checks. |
 | Go modules and hooks | Treat `runtime.Module`, `OnInitVM`, `pbssr/nodejs` registries/`FS`/`Env`, custom loaders, and observers as trusted host code. Follow least privilege. |
-| Cache and browser output | Share only verified public responses. Application owns data minimization, raw HTML sanitization, URL validation, CSP, and keeping secrets out of bootstrap JSON. PBSSR escapes generated IDs and serializes `__PB_SSR_DATA__` for the `application/json` script context. |
+| Cache and browser output | Share only verified public responses. `ResponseCache` enforces its own mandatory restrictions. Application owns data minimization, raw HTML sanitization, URL validation, CSP, and keeping secrets out of bootstrap JSON. PBSSR escapes generated IDs and serializes `__PB_SSR_DATA__` for the `application/json` script context. |
 | Email | Application validates recipients, subjects, and headers (rejecting CR/LF/NUL) and owns SMTP/provider delivery. |
 | Build and deployment | Control write access to bundles, dependencies, manifests, templates, and build trees. Keep `dist/server/`, source maps, `/__emails` previews, and `Dev: true` out of production. |
 
 ## 5. Resource limits and operational hardening
 
-PBSSR bounds supported render durations, concurrency, Fetch attempts/bytes, HTTP header/body sizes, timers, async workers, and 16 MiB bundle reads. These limits do not impose a hard per-VM Go heap or CPU quota, and native Go work must cooperate with `context.Context` cancellation.
+PBSSR bounds supported render durations, concurrency, Fetch attempts/bytes, HTTP header/body sizes, timers, async workers, and 16 MiB bundle reads for both fresh and pooled execution. These limits do not impose a hard per-VM Go heap or CPU quota, and native Go work must cooperate with `context.Context` cancellation.
 
 Before deploying:
 
@@ -76,4 +77,6 @@ Before deploying:
 
 PBSSR cannot automatically detect every private URL, loader result, tenant identifier, or invitation token. It does not provide built-in authentication, authorization, CSRF protection, general HTML sanitization, or transactional consistency between database writes and cache invalidation.
 
-For implementation records, proposal history, and test-to-invariant mapping, see the [maintainer security report](../reports/verification/security-model.md) and [security traceability matrix](../reports/verification/security-traceability.md). Report vulnerabilities according to [SECURITY.md](../SECURITY.md).
+The [security policy](../SECURITY.md) explains how to report vulnerabilities through GitHub private vulnerability reporting in this repository and how security fixes are supported. No response-time SLA is promised. See [compatibility and limits](compatibility.md) for declared peer ranges, verified combinations and upstream support.
+
+For implementation records, approved decisions, and test-to-invariant mapping, see the [security model](../reports/verification/security-model.md) and [security traceability matrix](../reports/verification/security-traceability.md).

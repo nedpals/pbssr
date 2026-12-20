@@ -2,19 +2,28 @@
 
 PBSSR renders trusted JavaScript bundles in Goja inside a Go process and provides a curated set of server-side Web APIs. It is not a Node.js server or a drop-in deployment adapter for JavaScript metaframeworks. Direct runtime calls, email rendering, and Vite library builds are also supported for applications that fit the runtime.
 
-The versions below reflect this repository's declared toolchains and fixtures as of 2026-12-16. PBSSR is pre-release, has no published Go module or npm release yet, and makes no public support or backport promise. Pin and verify the exact versions your application deploys.
+PBSSR is pre-release; no Go module or npm release has been published yet.
 
-## Toolchains exercised
+## Release and support status
 
-| Tool | Declared or pinned version | Verification scope |
-| --- | --- | --- |
-| Go | Go 1.27.0 in module declarations | Repository CI reads the module toolchain; see maintainer reports for specific recorded Go patch versions. |
-| Node.js | `>=20` for build tooling | CI runs Node 24. Production Go binaries with prebuilt bundles do not require Node at runtime. |
-| pnpm | `11.9.0` in `packageManager` | Repository JavaScript builds use frozen lockfiles. |
-| Vite | `>=5.0.0 <9.0.0` peer range | CI matrix exercises Vite 5, 6, 7, and 8. |
-| React / React DOM | Optional peer range `>=18.0.0 <20.0.0` | Repository fixtures exercise React 19. |
-| PocketBase | `v0.40.4` in `github.com/nedpals/pbssr/pocketbase` | Adapter and mailer tests exercise PocketBase `v0.40.4`. |
-| React Email | Optional peer range `>=5.0.0` | Email fixtures pin React Email `6.11.19`. |
+See [SECURITY.md](../SECURITY.md) for vulnerability reporting through GitHub private vulnerability reporting in this repository and security-fix support. [Release maintenance](../reports/maintenance/releasing.md) records coordinated Go/npm versioning, pre-1.0 breaking-change and migration expectations, and artifact ABI ownership. No response-time or disclosure SLA is promised. Host artifact manifests (`version: 2`) follow the versioned [artifact ABI contract](../reports/architecture/architecture.md#artifact-abi-compatibility); see [Deploy a PBSSR application](deployment.md) for operator procedures.
+
+## Toolchains and support
+
+Declared ranges are package metadata. Repository evidence is what the fixtures exercised. Upstream support is the vendor's policy on 2026-12-20. A declared range does not mean every version in it is tested or still receives upstream security fixes.
+
+| Tool | Declared or peer range | Repository evidence | Upstream support check (2026-12-20) |
+| --- | --- | --- | --- |
+| Go | `go 1.27.0` in module declarations | Recorded verification with Go 1.27.4 and 1.27.5; CGO-free builds across modules. | Go supports each major release until two newer majors exist; Go 1.26 and 1.27 are supported. |
+| Node.js | npm engine `>=20` | Build and tooling checks recorded on Node 24.18.0. Production Go binaries with prebuilt bundles do not require Node. | Active or Maintenance LTS lines are 22, 24 and 26. Node 20 is EOL upstream, so the declared range includes EOL lines and versions earlier than the tested release. |
+| pnpm | `11.9.0` in `packageManager` | Frozen-lockfile JavaScript builds and tests recorded with pnpm 11.9.0. | Build tooling declared by this repository. |
+| Vite | Peer range `>=5.0.0 <9.0.0` | Verified Vite 5.4.21, 6.4.6, 7.3.8 and 8.4.4 (160 JavaScript tests each) in the December 19 baseline. | Vite releases regular patches for 8.4 and backports important or security fixes to 7.3, 8.2, 8.3 and 6.4. Earlier lines, including Vite 5, are unsupported upstream. The peer range includes versions that are neither tested nor upstream supported. |
+| React / React DOM | Optional peer range `>=18.0.0 <20.0.0` | Fixtures exercise React 19.3.x with real Goja and Chromium hydration. React 18 is declared but not exercised. | React's versioning policy uses major releases for breaking changes and backports security fixes to affected major versions. Only React 19 is verified here. |
+| PocketBase | `v0.40.4` in `github.com/nedpals/pbssr/pocketbase` | Adapter, mailer and JSVM tests exercise PocketBase v0.40.4. | Pinned dependency; check PocketBase release notes for upstream support. |
+| React Email | Optional peer range `>=5.0.0` | Fixtures pin React Email 6.11.19. | The lower bound is not separately verified. |
+| `pbssr/cache/redis` | Independent module using `github.com/redis/go-redis/v9 v9.10.0` | Module is present in the candidate; #284 correctness work and real Redis verification are pending. | No verified cross-replica Redis guarantee is claimed for this candidate. |
+
+Upstream checks: [Go release policy](https://go.dev/doc/devel/release), [Node.js releases](https://nodejs.org/en/about/previous-releases), [Vite releases](https://vite.dev/releases), [React versioning policy](https://react.dev/community/versioning-policy).
 
 ## Framework and runtime coverage
 
@@ -28,21 +37,25 @@ These rows describe what repository fixtures exercise, not blanket compatibility
 | Svelte 5 async SSR with `pbssr/asynccontext` | Experimental | Requires the opt-in `AsyncLocalStorage` subset. |
 | Solid async and streaming SSR | Experimental | SolidStart is not included. |
 | TanStack Router SSR | Experimental | TanStack Start is not included; progressive streaming with cancellation remains experimental. |
-| PocketBase adapter and JSVM hooks | Tested / experimental | JSVM hooks (`BindJSVM`/`RegisterJSVM`) require a custom Go executable, not the stock PocketBase binary. |
+| PocketBase adapter and JSVM hooks | Tested / experimental | Adapter and mailer are tested; JSVM hooks (`BindJSVM`/`RegisterJSVM`) are experimental and require a custom Go executable, not the stock PocketBase binary. |
 | React Email rendering | Tested | Rendering returns `email.Message`; delivery and recipients stay in your app. |
 | Vite SSR, email, and library targets | Tested | Vite builds bundles in Node; Goja executes them at runtime. Node dev mode differs from Goja. |
+| Optional `pbssr/nodejs` and `pbssr/asynccontext` | Experimental | Selected APIs only; neither provides full Node parity or an isolation boundary. |
+| Optional `pbssr/cache/redis` adapter | Candidate, verification pending | Independent Go module; core `pbssr` has no Redis dependency. Stale-generation invalidation after metadata loss and conditional corrupt-record recovery are pending correctness work; no verified cross-replica guarantee yet. |
+| Server-side Web Platform APIs | Partial, accepted v0.1 scope | Pinned URL, Streams, Abort, Fetch, Headers, Request and Response suites executed 1,883 cases (1,843 passed, 40 pinned expected failures, 0 skipped) in the December 19 baseline at `235e7617`. Expected failures are not passes. Final candidate rerun is pending. |
 | Nuxt, SvelteKit, SolidStart, Astro deployment adapters | Unsupported | No deployment adapters are included. |
 | React Server Components | Unsupported | No RSC runtime or fixture is included. |
 
 ## Runtime limits
 
-- **Web Platform and `Intl`:** PBSSR implements selected server-side Fetch, URL, Streams, Abort, encoding, crypto, and Go-backed `Intl` surfaces exercised by pinned Web Platform Tests and Node differential suites. It does not claim full browser or ECMA-402/CLDR parity; verify locale-sensitive formatting in target browsers.
+- **Web Platform and `Intl`:** PBSSR implements selected server-side Fetch, URL, Streams, Abort, encoding, crypto, and Go-backed `Intl` surfaces exercised by pinned Web Platform Tests and Node differential suites. The v0.1.0 compatibility scope accepts the 40 pinned expected failures (2 runtime, 38 fetch), intentional exclusions and the documented optional Node subset. It does not claim full browser or ECMA-402/CLDR parity; verify locale-sensitive formatting in target browsers.
 - **Optional Node subset:** `github.com/nedpals/pbssr/nodejs` provides selected `Buffer`, `util`, `url`, restricted `require()`, and opt-in `AsyncLocalStorage.run`/`getStore`. It is not a full Node runtime, blocks filesystem loading by default, and omits the rest of `node:async_hooks`.
 - **Trust and memory boundaries:** Goja is not an untrusted-code sandbox. Fresh VMs isolate JavaScript heap state for one call while Go memory, native resources, and host services stay shared. Native Go code must honor `context.Context` cancellation. Resource bounds limit configured work and I/O rather than enforcing a hard per-VM Go heap or CPU quota.
+- **Optional Redis cache:** `pbssr/cache/redis` is an optional `CacheStore` adapter in the candidate. Candidate acceptance for active-primary invalidation, stale-generation rejection and corrupt-record recovery remains pending #284 and empirical verification. No real Redis verification is recorded yet. Asynchronous replication, failover and restore can lose generation metadata; keep cross-replica caching out of v0.1.0 deployment claims until that work completes.
 
 ## Policy and resource defaults
 
-- **Privacy and reuse defaults.** HTTP renders start with fresh VMs and shared caching disabled. Configure [VM reuse and response caching](hosting/caching-and-isolation.md) independently.
+- **Privacy and reuse defaults.** Fresh VMs are the default for HTTP, direct runtime calls and email. Fresh and pooled execution share request, result, cancellation and capability contracts. Audited pooled bundles must keep request-dependent application state request-local. `ResponseCache` enforces mandatory request and response sharing restrictions independently of VM selection. Configure [VM reuse and response caching](hosting/caching-and-isolation.md) independently.
 - **Configured defaults:** Authoritative default values for timeouts, concurrency, Fetch budgets, HTTP header/body caps, pool sizing, and timers live in GoDoc for [`pbssr.Config`](https://pkg.go.dev/github.com/nedpals/pbssr#Config), [`runtime.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/runtime#Config), and [`fetch.Config`](https://pkg.go.dev/github.com/nedpals/pbssr/fetch#Config). See [limits, deadlines, and HTTP errors](runtime/limits-and-errors.md) for cross-layer sentinel rules and server timeout sizing.
 
-For exact fixture versions and verification runs, see the [maintainer compatibility evidence](../reports/verification/compatibility.md). For dated Goja render latency and memory measurements under specific machine and bundle conditions, see the [runtime baseline](../reports/performance/runtime-baseline.md) and [1,000-item profile](../reports/performance/profiling-1000-items.md).
+For fixture versions, status classifications, dated evidence and remaining release gates, see the [maintainer compatibility evidence](../reports/verification/compatibility.md) and [release verification report](../reports/maintenance/release-verification.md). For dated Goja render latency and memory measurements under specific machine and bundle conditions, see the [runtime baseline](../reports/performance/runtime-baseline.md) and [1,000-item profile](../reports/performance/profiling-1000-items.md). For contract ownership and stability classes, see the [contract map](../reports/architecture/architecture.md#contract-map-ownership-and-stability).

@@ -102,7 +102,7 @@ All four call helpers JSON-encode Go arguments, call the named export once (pass
 
 ### Fresh vs pooled calls
 
-`Run`, `Call`, `Invoke`, and `CallBytes` use a fresh single-use VM by default so JavaScript state cannot carry over between calls.
+`Run`, `Call`, `Invoke`, and `CallBytes` use a fresh single-use VM by default so JavaScript state cannot carry over between calls. Fresh and pooled execution share request, result, cancellation and capability contracts. Pooled VMs run reset hooks and may retain VM/native resources and module state until disposal. See the [security guide](../security.md#3-understand-vm-isolation-privacy-and-caching) and [security model](../../reports/verification/security-model.md). Audited pooled bundles must keep request-dependent state request-local.
 
 The sealed `runtime.Execution` interface applies to every run and call on a runtime. Leave `Config.Execution` unset or use `runtime.Fresh()` for single-use VMs. For an audited bundle, choose `runtime.Pooled()` for default limits or configure a pool explicitly.
 

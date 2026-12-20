@@ -1,7 +1,7 @@
 # Issue and PR history reconciliation
 
 > **Historical provenance:** Issue and pull-request numbers in this report refer
-> to the original private development monorepo and are not publicly accessible
+> to an earlier private development repository and are not publicly accessible
 > from this repository.
 
 This record compares design issues and merged PR descriptions with the local
@@ -15,6 +15,20 @@ Status terms: **current** is present in the local base implementation;
 **proposed** is a design or requirement without implementation evidence;
 **superseded** was replaced by a later API or decision; **unverified** is
 reported by a later PR or requires an environment check not run here.
+
+## Post-base update (2026-12-20)
+
+The rows below preserve the state reconciled at base `235e7617`. After that
+base, #282 and #283 merged the pluggable `CacheStore` seam and independent
+`pbssr/cache/redis` module. #284 remains open for stale-generation
+invalidation and conditional corrupt-record recovery, and no cross-replica
+Redis verification is claimed. Maintainers approved the normative security
+model (#148) and the coordinated version/maintenance policy (#247); see the
+[security model contract](../verification/security-model.md),
+[SECURITY.md](../../SECURITY.md) and [release maintenance](releasing.md).
+The remaining #141 claims audit and #140 candidate evidence are still pending,
+including the selected performance work #275/#276/#278/#279 and equivalent
+CI/platform evidence rather than waiting on hosted Actions.
 
 ## Relevant issue decisions
 

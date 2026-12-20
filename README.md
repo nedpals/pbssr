@@ -16,7 +16,7 @@ Bundles must fit Goja and the host capabilities you configure. Projects that dep
 
 ## Try it (zero Node, zero bundler)
 
-Requirements: Go 1.27 or later. PBSSR is pre-release and currently installed from a repository checkout (there is no published Go module or npm release yet). From a checkout root:
+Requirements: Go 1.27 or later. PBSSR is pre-release; no Go module or npm release has been published yet. From a checkout root:
 
 ```sh
 cd examples/vanilla
@@ -81,7 +81,8 @@ See [Host with `net/http`](https://github.com/nedpals/pbssr/blob/main/guides/hos
 
 - **Run trusted code.** PBSSR runs application bundles and extensions inside the Go process. Use a separate isolation boundary for untrusted code.
 - **Grant access explicitly.** Both in-process and outbound `fetch()` start denied; grant only the routes and destinations your bundle needs. Your Go handlers still authorize every caller.
-- **Start with fresh VMs.** HTTP and email renders use a fresh VM by default. Audit shared JavaScript state before enabling pooling. Explicit pooling includes authenticated requests.
+- **Start with fresh VMs.** HTTP, direct runtime calls and email use a fresh VM by default. Fresh and pooled execution share request, result, cancellation and capability contracts, but pooled VMs reset and can retain host/native resources and closures until disposal. Audit shared JavaScript state and keep request-dependent application state request-local before enabling pooling. Explicit pooling includes authenticated requests.
+- **Keep cache sharing independent.** `ResponseCache` enforces mandatory request and response sharing restrictions independently of VM selection; classification or pooling grants no permission to share. Credentials always bypass shared caching.
 - **Keep host controls in Go.** PBSSR bounds supported execution and I/O (not a hard Go heap quota). The host owns authorization, data exposure, and server/process limits.
 
 See the [security guide](https://github.com/nedpals/pbssr/blob/main/guides/security.md) and [SECURITY.md](https://github.com/nedpals/pbssr/blob/main/SECURITY.md).
@@ -92,7 +93,7 @@ See the [security guide](https://github.com/nedpals/pbssr/blob/main/guides/secur
 - **In-process and outbound `fetch()`:** Concurrent Go goroutine dispatch with explicit route allowlists (`fetch.AllowRoutes`) and dial-time address filtering on the built-in outbound transport.
 - **Server-side Web Platform APIs:** `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`, Web Streams (`ReadableStream`, `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), `crypto.subtle`, execution-scoped timers, and Go-backed `Intl` with IANA timezones.
 - **Streaming SSR:** Incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` for React 19 `<Suspense>`.
-- **Response caching:** Opt into in-memory `ResponseCache` with singleflight, stale-while-revalidate, and PocketBase collection invalidation. Set `Cache.Allow` for Site catch-all routes. Credentialed requests bypass the cache.
+- **Response caching:** Opt into in-memory `ResponseCache` with singleflight, stale-while-revalidate, and PocketBase collection invalidation. Set `Cache.Allow` for Site catch-all routes. Credentialed requests bypass the cache. The candidate also includes an optional `CacheStore` seam and independent `pbssr/cache/redis` module; Redis correctness and verification remain pending.
 - **Vite plugin and Goja CLI:** One `pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to smoke-test built bundles directly in Goja before deploying.
 
 ## Origin and use
@@ -112,7 +113,8 @@ Yes. `pbssr/runtime` calls exported JavaScript functions from Go without HTML te
 ## Documentation
 
 - [Guides index](https://github.com/nedpals/pbssr/blob/main/guides/README.md): getting started, Go and PocketBase hosting, frontend integration, testing, deployment, and advanced runtime APIs.
-- [Compatibility and limits](https://github.com/nedpals/pbssr/blob/main/guides/compatibility.md): tested toolchains, framework fixtures, and runtime boundaries.
+- [Compatibility and limits](https://github.com/nedpals/pbssr/blob/main/guides/compatibility.md): declared peer ranges, tested toolchains, upstream support, framework fixtures, and runtime boundaries.
+- [Security policy](https://github.com/nedpals/pbssr/blob/main/SECURITY.md): vulnerability reporting and security-fix support policy.
 - [Contributing](https://github.com/nedpals/pbssr/blob/main/CONTRIBUTING.md) and [MIT License](https://github.com/nedpals/pbssr/blob/main/LICENSE).
 
 ---

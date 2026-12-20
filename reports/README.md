@@ -6,8 +6,8 @@ contributors changing PBSSR itself. Application developers and extension authors
 should start with the [consumer guides](../guides/).
 
 Issue numbers, pull-request numbers, and consumer-application paths in these
-reports are historical provenance from the original private development
-monorepo. They are not publicly accessible from this repository, and consumer
+reports are historical provenance from an earlier private development
+repository. They are not publicly accessible from this repository, and consumer
 checks do not run in the PBSSR checkout.
 
 Reports describe the state and evidence at the date or revision named in each
@@ -29,10 +29,11 @@ not checks rerun against this checkout.
 
 - [Compatibility evidence](verification/compatibility.md) records fixture
   versions, status classifications, and current repository evidence.
-- [Security model and evidence](verification/security-model.md) separates
-  implemented controls from proposal history.
+- [Security model contract](verification/security-model.md) records the
+  normative v0.1.0 security invariants, defaults, host decisions and release
+  policy.
 - [Security traceability](verification/security-traceability.md) maps security
-  invariants to test evidence and remaining blockers.
+  invariants to test evidence and remaining candidate or publication gates.
 - [Runtime performance baseline](performance/runtime-baseline.md) and
   [1,000-item profile](performance/profiling-1000-items.md) preserve separate
   workloads, dates, and measurement methods.
@@ -47,6 +48,8 @@ not checks rerun against this checkout.
 
 - [Documentation migration map](maintenance/documentation-map.md) accounts for
   the old files and sections.
+- [Release maintenance](maintenance/releasing.md) records the version and
+  maintenance policy, verification steps and publication gates.
 - [History reconciliation](maintenance/history-reconciliation.md) records
   issue and PR decisions, implementation status, and evidence provenance.
 - [Release verification](maintenance/release-verification.md) retains dated
