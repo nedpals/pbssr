@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 )
 
 const (

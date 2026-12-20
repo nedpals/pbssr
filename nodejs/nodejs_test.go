@@ -2,8 +2,8 @@ package nodejs_test
 
 import (
 	"fmt"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,8 +21,8 @@ import (
 	// require("process") and require("node:process") against host os.Environ().
 	_ "github.com/dop251/goja_nodejs/process"
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/nodejs"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/nodejs"
 )
 
 func fetchBody(t *testing.T, r *pbssr.Renderer, target string) string {

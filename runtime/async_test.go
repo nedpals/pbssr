@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func expectRefusal(t *testing.T, v *runtime.VM, want error) {

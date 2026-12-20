@@ -38,7 +38,7 @@ import (
 	"maps"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // storageID uniquely identifies one JS AsyncLocalStorage instance within a VM

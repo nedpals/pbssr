@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 	xhtml "golang.org/x/net/html"
 )
 

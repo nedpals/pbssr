@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/matched"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/matched"
 )
 
 func variantNames(variants []matched.Variant) string {

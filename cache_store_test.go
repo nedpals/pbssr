@@ -16,8 +16,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 type fakeStoreEntry struct {

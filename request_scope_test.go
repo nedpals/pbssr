@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/asynccontext"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/asynccontext"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // scopeProbe records real-VM identity and run generations through lifecycle

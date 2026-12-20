@@ -6,8 +6,8 @@ import (
 	"log"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/email"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/email"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func ExampleNew() {

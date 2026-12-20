@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 	goredis "github.com/redis/go-redis/v9"
 )
 

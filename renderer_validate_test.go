@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestRendererValidateEntries(t *testing.T) {

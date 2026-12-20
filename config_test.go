@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestConfigStartup(t *testing.T) {

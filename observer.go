@@ -3,7 +3,7 @@ package pbssr
 import (
 	"log/slog"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // DecisionEventKind identifies the policy or lifecycle domain of a DecisionEvent.

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/nodejs"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/nodejs"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestNodeJSCapabilityDeclarations(t *testing.T) {

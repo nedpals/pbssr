@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr/email"
-	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/nedpals/pbssr/email"
+	pbadapter "github.com/nedpals/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 	"github.com/pocketbase/pocketbase/tools/mailer"

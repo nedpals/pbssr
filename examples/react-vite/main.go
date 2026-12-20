@@ -16,8 +16,8 @@ import (
 	"os/signal"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/fetch"
 )
 
 //go:embed all:web/dist

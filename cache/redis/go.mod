@@ -1,9 +1,9 @@
-module github.com/nedpals/playground/pbssr/cache/redis
+module github.com/nedpals/pbssr/cache/redis
 
 go 1.27.0
 
 require (
-	github.com/nedpals/playground/pbssr v0.0.0
+	github.com/nedpals/pbssr v0.1.0
 	github.com/redis/go-redis/v9 v9.10.0
 )
 
@@ -18,5 +18,3 @@ require (
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
-
-replace github.com/nedpals/playground/pbssr => ../..

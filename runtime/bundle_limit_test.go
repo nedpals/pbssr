@@ -12,7 +12,7 @@ import (
 	"testing/fstest"
 	"testing/iotest"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 const bundleLimit = 16 << 20

@@ -1,8 +1,8 @@
 package pocketbase_test
 
 import (
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/pocketbase"
 	pb "github.com/pocketbase/pocketbase"
 )
 

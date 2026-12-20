@@ -22,8 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nedpals/playground/pbssr/internal/httpcontract"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/internal/httpcontract"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 const defaultSiteAcquireTimeout = 2 * time.Second

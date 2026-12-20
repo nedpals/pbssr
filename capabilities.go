@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // CapabilitySupport classifies how a runtime, extension module, or renderer

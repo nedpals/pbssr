@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
-	"github.com/nedpals/playground/pbssr/runtime/runtimetest"
+	"github.com/nedpals/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime/runtimetest"
 )
 
 // fakeTB wraps a real testing.TB to intercept Cleanup and failure calls so

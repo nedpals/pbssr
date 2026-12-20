@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr/email"
-	"github.com/nedpals/playground/pbssr/email/emailtest"
-	emaildelivery "github.com/nedpals/playground/pbssr/examples/email-delivery"
+	"github.com/nedpals/pbssr/email"
+	"github.com/nedpals/pbssr/email/emailtest"
+	emaildelivery "github.com/nedpals/pbssr/examples/email-delivery"
 	"github.com/resend/resend-go/v3"
 )
 

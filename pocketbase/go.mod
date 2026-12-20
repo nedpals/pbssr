@@ -1,10 +1,10 @@
-module github.com/nedpals/playground/pbssr/pocketbase
+module github.com/nedpals/pbssr/pocketbase
 
 go 1.27.0
 
 require (
 	github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd
-	github.com/nedpals/playground/pbssr v0.0.0
+	github.com/nedpals/pbssr v0.1.0
 	github.com/pocketbase/pocketbase v0.40.4
 )
 
@@ -48,5 +48,3 @@ require (
 	modernc.org/memory v1.12.0 // indirect
 	modernc.org/sqlite v1.57.0 // indirect
 )
-
-replace github.com/nedpals/playground/pbssr => ..

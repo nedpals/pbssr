@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/benchfixture"
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/gotemplatefixture"
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/matched"
-	"github.com/nedpals/playground/pbssr/fetch"
-	pbruntime "github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/benchfixture"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/gotemplatefixture"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/matched"
+	"github.com/nedpals/pbssr/fetch"
+	pbruntime "github.com/nedpals/pbssr/runtime"
 )
 
 var matchedFixtureAPI = benchfixture.NewAPIHandler()

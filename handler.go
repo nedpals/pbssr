@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/nedpals/playground/pbssr/internal/httpcontract"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/internal/httpcontract"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // HandlerOptions adapts a Renderer to net/http without a framework dependency.

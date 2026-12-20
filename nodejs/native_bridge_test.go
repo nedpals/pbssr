@@ -8,8 +8,8 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/nedpals/playground/pbssr/nodejs"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/nodejs"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // TestViteNativeModuleBridge exercises a Vite-built Goja bundle that bridges

@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 	"github.com/redis/go-redis/v9"
 )
 

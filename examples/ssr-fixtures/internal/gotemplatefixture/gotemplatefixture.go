@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/benchfixture"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/benchfixture"
 )
 
 type pageView struct {

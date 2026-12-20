@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/pbssr/fetch"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/pbssrtest"
-	pbssrruntime "github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/pbssrtest"
+	pbssrruntime "github.com/nedpals/pbssr/runtime"
 	"golang.org/x/net/html"
 )
 

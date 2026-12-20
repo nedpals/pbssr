@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/nedpals/playground/pbssr/internal/execution"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/internal/execution"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // Execution selects how the renderer acquires VMs. The default is Fresh().

@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
-	"github.com/nedpals/playground/pbssr/runtime/runtimetest"
+	"github.com/nedpals/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime/runtimetest"
 )
 
 // fakeKVStore is a small thread-safe in-memory Go store demonstrating how

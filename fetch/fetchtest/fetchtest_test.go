@@ -17,7 +17,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/fetch/fetchtest"
+	"github.com/nedpals/pbssr/fetch/fetchtest"
 )
 
 type fakeTB struct {

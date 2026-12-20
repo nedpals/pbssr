@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/pbssrtest"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/pbssrtest"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // fakeTB wraps a real testing.TB to intercept Cleanup and failure calls so

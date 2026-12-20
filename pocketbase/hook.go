@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 	"github.com/pocketbase/pocketbase/core"
 )
 

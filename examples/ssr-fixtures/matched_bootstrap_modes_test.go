@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/benchfixture"
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/matched"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/benchfixture"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/matched"
 )
 
 func matchedBootstrapRequest(variant string, page matched.PageCase, charset, mode string) *http.Request {

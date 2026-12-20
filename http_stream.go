@@ -8,7 +8,7 @@ import (
 	"reflect"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // streamChunkFlushThreshold is the buffered byte threshold for coalescing

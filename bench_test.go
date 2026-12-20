@@ -3,7 +3,7 @@ package pbssr
 import (
 	"context"
 	"fmt"
-	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/pbssr/fetch"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func BenchmarkRenderWarmPool(b *testing.B) {

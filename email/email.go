@@ -12,9 +12,9 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/internal/entry"
-	"github.com/nedpals/playground/pbssr/internal/manifest"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/internal/entry"
+	"github.com/nedpals/pbssr/internal/manifest"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 const (

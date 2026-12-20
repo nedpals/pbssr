@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 type safeBuffer struct {

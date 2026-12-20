@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // The wrapper owns a slot while collecting the body. After DispatchAsync

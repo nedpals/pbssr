@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/asynccontext"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/asynccontext"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestDuplicateProviderRejected(t *testing.T) {

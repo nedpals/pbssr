@@ -1,9 +1,9 @@
-module github.com/nedpals/playground/pbssr/examples/ssr-fixtures
+module github.com/nedpals/pbssr/examples/ssr-fixtures
 
 go 1.27.0
 
 require (
-	github.com/nedpals/playground/pbssr v0.0.0
+	github.com/nedpals/pbssr v0.1.0
 	golang.org/x/net v0.64.0
 )
 
@@ -16,4 +16,4 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 )
 
-replace github.com/nedpals/playground/pbssr => ../..
+replace github.com/nedpals/pbssr => ../..
