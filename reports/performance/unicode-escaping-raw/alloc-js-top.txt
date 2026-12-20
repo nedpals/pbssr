@@ -1,0 +1,32 @@
+File: unicodeescaping.test
+Type: alloc_space
+Time: 2026-12-20 09:48:11 PST
+Showing nodes accounting for 4562.46MB, 96.45% of 4730.29MB total
+Dropped 301 nodes (cum <= 23.65MB)
+Showing top 25 nodes out of 120
+      flat  flat%   sum%        cum   cum%
+ 1321.18MB 27.93% 27.93%  1321.18MB 27.93%  unicode/utf16.decode
+  583.32MB 12.33% 40.26%   583.32MB 12.33%  github.com/dop251/goja.(*regexp2Wrapper).findAllSubmatchIndexUTF16.func1
+  418.60MB  8.85% 49.11%   418.60MB  8.85%  github.com/dop251/goja.(*unicodeStringBuilder).writeUnicodeString (inline)
+  373.62MB  7.90% 57.01%   380.62MB  8.05%  github.com/dop251/goja.(*StringBuilder).WriteSubstring
+  302.27MB  6.39% 63.40%   302.27MB  6.39%  github.com/dop251/goja.(*unicodeStringBuilder).Grow
+  242.75MB  5.13% 68.53%   242.75MB  5.13%  github.com/dop251/goja.unicodeString.utf16Runes
+  213.16MB  4.51% 73.04%   213.16MB  4.51%  io.ReadAll
+  170.01MB  3.59% 76.63%   729.80MB 15.43%  github.com/dop251/goja.(*Runtime).stringReplace
+  151.80MB  3.21% 79.84%   151.80MB  3.21%  bytes.Clone
+  108.12MB  2.29% 82.13%  1429.30MB 30.22%  github.com/dop251/goja.unicodeString.String
+  105.77MB  2.24% 84.36%  1535.06MB 32.45%  github.com/nedpals/playground/pbssr/runtime.installEncoding.func1.1
+   78.92MB  1.67% 86.03%    78.92MB  1.67%  github.com/dop251/goja/unistring.Scan
+   67.01MB  1.42% 87.45%    89.01MB  1.88%  github.com/dop251/goja.(*Runtime).newArrowFunc
+      56MB  1.18% 88.63%       56MB  1.18%  github.com/dop251/goja.unicodeString.Substring
+   55.17MB  1.17% 89.80%    55.17MB  1.17%  github.com/dop251/goja.(*unicodeStringBuilder).writeASCIIString (inline)
+   49.06MB  1.04% 90.83%    49.06MB  1.04%  bytes.growSlice
+      46MB  0.97% 91.81%       46MB  0.97%  github.com/dop251/goja.asciiString.toString
+   44.85MB  0.95% 92.76%    44.85MB  0.95%  github.com/dop251/goja.allocByteSlice
+   44.01MB  0.93% 93.69%    83.01MB  1.75%  encoding/json/jsontext.Token.String (inline)
+   43.42MB  0.92% 94.60%    43.42MB  0.92%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+   42.44MB   0.9% 95.50%    42.44MB   0.9%  internal/bytealg.MakeNoZero
+      23MB  0.49% 95.99%   106.51MB  2.25%  encoding/json.(*Decoder).Token
+      10MB  0.21% 96.20%  1501.90MB 31.75%  github.com/dop251/goja.(*Runtime).stringproto_replace
+    6.50MB  0.14% 96.34%       35MB  0.74%  github.com/dop251/goja.newStringValue
+    5.50MB  0.12% 96.45%   756.09MB 15.98%  github.com/dop251/goja.(*regexp2Wrapper).findAllSubmatchIndex

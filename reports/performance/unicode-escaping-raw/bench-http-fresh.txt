@@ -1,0 +1,46 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/nedpals/playground/pbssr/experiments/unicodeescaping
+cpu: Apple M3
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-clean-4         	     123	   5052268 ns/op	    578923 page-B	 9743429 B/op	   70973 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-clean-4         	      87	   6492760 ns/op	    578923 page-B	 9742475 B/op	   70963 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-clean-4         	     100	   5176638 ns/op	    578923 page-B	 9745067 B/op	   70987 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-clean-4         	     126	   5070037 ns/op	    578923 page-B	 9744756 B/op	   70983 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-clean-4         	     122	   4851748 ns/op	    578923 page-B	 9745148 B/op	   70988 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-escape-4        	      45	  13063006 ns/op	    700289 page-B	24834462 B/op	  237798 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-escape-4        	      46	  13070975 ns/op	    700289 page-B	24834567 B/op	  237799 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-escape-4        	      45	  13018852 ns/op	    700289 page-B	24834257 B/op	  237798 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-escape-4        	      44	  13045706 ns/op	    700289 page-B	24834362 B/op	  237798 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/ascii-escape-4        	      45	  13282578 ns/op	    700289 page-B	24834690 B/op	  237799 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-clean-4       	      50	  13530586 ns/op	    990817 page-B	28257994 B/op	   77035 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-clean-4       	      48	  12070438 ns/op	    990817 page-B	28258247 B/op	   77037 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-clean-4       	      50	  11942379 ns/op	    990817 page-B	28257609 B/op	   77034 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-clean-4       	      48	  11923862 ns/op	    990817 page-B	28258094 B/op	   77035 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-clean-4       	      49	  12233889 ns/op	    990817 page-B	28257641 B/op	   77033 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-escape-4      	      25	  21634547 ns/op	   1070719 page-B	49004551 B/op	  244188 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-escape-4      	      26	  29061670 ns/op	   1070719 page-B	49003157 B/op	  244184 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-escape-4      	      24	  22334321 ns/op	   1070719 page-B	49004584 B/op	  244188 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-escape-4      	      27	  22082949 ns/op	   1070719 page-B	49003898 B/op	  244186 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/js/unicode-escape-4      	      26	  21822127 ns/op	   1070719 page-B	49004719 B/op	  244188 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-clean-4     	     136	   4474894 ns/op	    578923 page-B	 8092487 B/op	   64961 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-clean-4     	     136	   4341466 ns/op	    578923 page-B	 8092114 B/op	   64961 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-clean-4     	     132	   4390221 ns/op	    578923 page-B	 8092161 B/op	   64961 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-clean-4     	     140	   4336463 ns/op	    578923 page-B	 8091935 B/op	   64959 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-clean-4     	     139	   4268853 ns/op	    578923 page-B	 8092040 B/op	   64961 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-escape-4    	     100	   6156892 ns/op	    700289 page-B	 9981518 B/op	   73962 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-escape-4    	     100	   6941878 ns/op	    700289 page-B	 9981613 B/op	   73962 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-escape-4    	      80	   6632047 ns/op	    700289 page-B	 9981492 B/op	   73960 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-escape-4    	      99	   6556235 ns/op	    700289 page-B	 9981664 B/op	   73962 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/ascii-escape-4    	     100	   6312113 ns/op	    700289 page-B	 9981299 B/op	   73959 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-clean-4   	      52	  11641978 ns/op	    990817 page-B	26580343 B/op	   71008 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-clean-4   	      54	  11513604 ns/op	    990817 page-B	26580091 B/op	   71007 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-clean-4   	      51	  11883051 ns/op	    990817 page-B	26580467 B/op	   71008 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-clean-4   	      48	  11505185 ns/op	    990817 page-B	26580415 B/op	   71008 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-clean-4   	      54	  11420309 ns/op	    990817 page-B	26580379 B/op	   71009 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-escape-4  	      42	  14215947 ns/op	   1070719 page-B	32172756 B/op	   77021 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-escape-4  	      43	  14182855 ns/op	   1070719 page-B	32173779 B/op	   77025 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-escape-4  	      43	  13946691 ns/op	   1070719 page-B	32173231 B/op	   77021 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-escape-4  	      42	  14263205 ns/op	   1070719 page-B	32172864 B/op	   77021 allocs/op
+BenchmarkControlledHTTPFetchFresh/fresh/native/unicode-escape-4  	      40	  14088333 ns/op	   1070719 page-B	32173600 B/op	   77023 allocs/op
+PASS
+ok  	github.com/nedpals/playground/pbssr/experiments/unicodeescaping	30.762s

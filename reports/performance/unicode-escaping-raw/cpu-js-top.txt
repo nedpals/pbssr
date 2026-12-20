@@ -1,0 +1,33 @@
+File: unicodeescaping.test
+Type: cpu
+Time: 2026-12-20 09:48:09 PST
+Duration: 2.32s, Total samples = 2.55s (110.09%)
+Showing nodes accounting for 2.24s, 87.84% of 2.55s total
+Dropped 112 nodes (cum <= 0.01s)
+Showing top 25 nodes out of 172
+      flat  flat%   sum%        cum   cum%
+     0.83s 32.55% 32.55%      0.83s 32.55%  runtime.madvise
+     0.31s 12.16% 44.71%      0.31s 12.16%  runtime.pthread_cond_wait
+     0.30s 11.76% 56.47%      0.30s 11.76%  runtime.pthread_cond_signal
+     0.27s 10.59% 67.06%      0.27s 10.59%  runtime.kevent
+     0.06s  2.35% 69.41%      0.06s  2.35%  runtime.encoderune
+     0.06s  2.35% 71.76%      0.06s  2.35%  runtime.usleep
+     0.05s  1.96% 73.73%      0.05s  1.96%  internal/runtime/atomic.(*UnsafePointer).Load (inline)
+     0.05s  1.96% 75.69%      0.11s  4.31%  runtime.slicerunetostring
+     0.04s  1.57% 77.25%      0.66s 25.88%  github.com/dop251/goja.(*vm).run
+     0.04s  1.57% 78.82%      0.04s  1.57%  runtime.decoderune
+     0.03s  1.18% 80.00%      0.03s  1.18%  runtime.pthread_kill
+     0.02s  0.78% 80.78%      0.06s  2.35%  github.com/dop251/goja.(*regexp2Wrapper).findAllSubmatchIndexUTF16.func1
+     0.02s  0.78% 81.57%      0.02s  0.78%  runtime.asyncPreempt
+     0.02s  0.78% 82.35%      0.02s  0.78%  runtime.convTstring
+     0.02s  0.78% 83.14%      0.02s  0.78%  runtime.tryDeferToSpanScan
+     0.02s  0.78% 83.92%      0.02s  0.78%  slices.Index[go.shape.[]int32,go.shape.int32] (inline)
+     0.02s  0.78% 84.71%      0.02s  0.78%  unicode/utf8.decodeRuneSlow
+     0.01s  0.39% 85.10%      0.02s  0.78%  encoding/json/internal/jsonwire.AppendUnquote
+     0.01s  0.39% 85.49%      0.11s  4.31%  github.com/dlclark/regexp2/v2.(*Regexp).FindRunesMatches
+     0.01s  0.39% 85.88%      0.03s  1.18%  github.com/dop251/goja.(*StringBuilder).WriteSubstring
+     0.01s  0.39% 86.27%      0.02s  0.78%  github.com/dop251/goja.(*tinyObject)._addProp
+     0.01s  0.39% 86.67%      0.02s  0.78%  github.com/dop251/goja.concatStrings.exec
+     0.01s  0.39% 87.06%      0.05s  1.96%  github.com/dop251/goja/unistring.Scan
+     0.01s  0.39% 87.45%      0.02s  0.78%  strings.(*Builder).WriteRune
+     0.01s  0.39% 87.84%      0.03s  1.18%  unicode/utf8.DecodeRune (partial-inline)

@@ -40,6 +40,9 @@ not checks rerun against this checkout.
 - [Compiled SSR and Go runtime tuning](performance/compiled-ssr-and-tuning.md)
   records the 2026-12-18 Goja rebaseline, compiled framework and
   escaping-heavy payload benchmarks, and PGO/GOGC/GOMEMLIMIT measurements.
+- [Controlled Unicode escaping profile](performance/unicode-escaping.md)
+  records the 2026-12-20 ASCII/Unicode and clean/escape grid, stage and
+  profile evidence, and the test-only native escaping prototype evaluation.
 - [Node.js SSR sidecar vs PBSSR](performance/node-vs-goja.md) records the
   reproducible benchmark harness, local measurements, and trade-offs for
   PBSSR against a Node.js HTTP SSR sidecar.

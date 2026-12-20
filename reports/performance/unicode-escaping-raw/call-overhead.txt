@@ -1,0 +1,36 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/nedpals/playground/pbssr/experiments/unicodeescaping
+cpu: Apple M3
+BenchmarkNativeEscapeCallOverhead/js/identity-4         	     555	   1084362 ns/op	       102.6 js-ns/call	       108.4 ns/call	   82215 B/op	    9324 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/identity-4         	     559	   1275302 ns/op	       104.9 js-ns/call	       127.5 ns/call	   82137 B/op	    9324 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/identity-4         	     566	   1053748 ns/op	       101.8 js-ns/call	       105.4 ns/call	   82171 B/op	    9324 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/identity-4         	     566	   1057633 ns/op	       100.6 js-ns/call	       105.8 ns/call	   82209 B/op	    9324 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/identity-4         	     572	   1134742 ns/op	       101.2 js-ns/call	       113.5 ns/call	   82179 B/op	    9324 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/html-4             	     223	   2601130 ns/op	       273.3 js-ns/call	       260.1 ns/call	  884244 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/html-4             	     235	   2559913 ns/op	       245.2 js-ns/call	       256.0 ns/call	  884320 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/html-4             	     234	   2557199 ns/op	       241.0 js-ns/call	       255.7 ns/call	  884220 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/html-4             	     232	   2562163 ns/op	       242.6 js-ns/call	       256.2 ns/call	  884155 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/html-4             	     232	   2585168 ns/op	       254.3 js-ns/call	       258.5 ns/call	  884080 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/bootstrap-4        	     177	   3205435 ns/op	       304.4 js-ns/call	       320.5 ns/call	  884163 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/bootstrap-4        	     187	   3188939 ns/op	       311.4 js-ns/call	       318.9 ns/call	  884247 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/bootstrap-4        	     183	   3200919 ns/op	       335.2 js-ns/call	       320.1 ns/call	  884179 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/bootstrap-4        	     187	   3175698 ns/op	       304.6 js-ns/call	       317.6 ns/call	  884137 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/js/bootstrap-4        	     187	   3205551 ns/op	       315.6 js-ns/call	       320.6 ns/call	  884177 B/op	   29329 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/identity-4     	     609	    988311 ns/op	        98.96 js-ns/call	        98.83 ns/call	   81960 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/identity-4     	     612	    978097 ns/op	        98.65 js-ns/call	        97.81 ns/call	   81907 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/identity-4     	     616	    995954 ns/op	        94.60 js-ns/call	        99.60 ns/call	   81890 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/identity-4     	     616	    973602 ns/op	        95.23 js-ns/call	        97.36 ns/call	   81915 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/identity-4     	     614	    973049 ns/op	        96.00 js-ns/call	        97.30 ns/call	   81855 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/html-4         	     307	   1938010 ns/op	       189.4 js-ns/call	       193.8 ns/call	   81916 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/html-4         	     306	   2157825 ns/op	       192.7 js-ns/call	       215.8 ns/call	   81883 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/html-4         	     308	   1944281 ns/op	       202.0 js-ns/call	       194.4 ns/call	   81915 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/html-4         	     309	   1934067 ns/op	       191.4 js-ns/call	       193.4 ns/call	   81932 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/html-4         	     308	   1952124 ns/op	       199.5 js-ns/call	       195.2 ns/call	   81933 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/bootstrap-4    	     303	   1945554 ns/op	       195.3 js-ns/call	       194.6 ns/call	   81849 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/bootstrap-4    	     306	   1934662 ns/op	       190.5 js-ns/call	       193.5 ns/call	   81918 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/bootstrap-4    	     309	   1940305 ns/op	       191.6 js-ns/call	       194.0 ns/call	   81932 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/bootstrap-4    	     308	   1937884 ns/op	       188.5 js-ns/call	       193.8 ns/call	   81918 B/op	    9320 allocs/op
+BenchmarkNativeEscapeCallOverhead/native/bootstrap-4    	     308	   1936777 ns/op	       190.9 js-ns/call	       193.7 ns/call	   81864 B/op	    9320 allocs/op
+PASS
+ok  	github.com/nedpals/playground/pbssr/experiments/unicodeescaping	24.298s

@@ -1,0 +1,32 @@
+File: unicodeescaping.test
+Type: alloc_objects
+Time: 2026-12-20 09:48:11 PST
+Showing nodes accounting for 21696248, 94.62% of 22930817 total
+Dropped 311 nodes (cum <= 114654)
+Showing top 25 nodes out of 110
+      flat  flat%   sum%        cum   cum%
+   3495306 15.24% 15.24%    3495306 15.24%  github.com/dop251/goja.unicodeString.Substring
+   3014700 13.15% 28.39%    3014700 13.15%  github.com/dop251/goja.asciiString.toString
+   2785446 12.15% 40.54%   11371286 49.59%  github.com/dop251/goja.(*Runtime).stringReplace
+   2245716  9.79% 50.33%    2245716  9.79%  github.com/dop251/goja.(*regexp2Wrapper).findAllSubmatchIndexUTF16.func1
+   1507349  6.57% 56.90%    2588942 11.29%  encoding/json.(*Decoder).Token
+   1004903  4.38% 61.29%    1004903  4.38%  github.com/dop251/goja.unicodeString.toString
+    771151  3.36% 64.65%    1081081  4.71%  encoding/json/jsontext.Token.String (inline)
+    681532  2.97% 67.62%     681532  2.97%  github.com/dop251/goja.(*unicodeStringBuilder).writeASCIIString (inline)
+    659240  2.87% 70.50%     659240  2.87%  github.com/dop251/goja.unicodeString.utf16Runes
+    480870  2.10% 72.59%     835862  3.65%  github.com/dop251/goja.(*StringBuilder).WriteSubstring
+    454748  1.98% 74.58%     454748  1.98%  github.com/dop251/goja.(*unicodeStringBuilder).Grow
+    425990  1.86% 76.43%     425990  1.86%  github.com/dop251/goja.intToValue (inline)
+    393227  1.71% 78.15%     393227  1.71%  github.com/dop251/goja.(*Runtime).initBaseJsFunction
+    393223  1.71% 79.86%     393223  1.71%  github.com/dop251/goja.(*unicodeStringBuilder).String (inline)
+    393221  1.71% 81.58%     393221  1.71%  github.com/dop251/goja.(*regexp2Wrapper).findSubmatchIndexUTF16.func1
+    360453  1.57% 83.15%     360453  1.57%  github.com/dop251/goja.(*baseJsFuncObject).init (inline)
+    327689  1.43% 84.58%   14784352 64.47%  github.com/dop251/goja.(*Runtime).stringproto_replace
+    313703  1.37% 85.95%    1362299  5.94%  github.com/dop251/goja.(*Runtime).newArrowFunc
+    309973  1.35% 87.30%     309973  1.35%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+    303122  1.32% 88.62%     314745  1.37%  github.com/dop251/goja.(*tinyObject)._addProp
+    294916  1.29% 89.91%     655369  2.86%  github.com/dop251/goja.(*arrowFuncObject).init
+    283995  1.24% 91.15%     555366  2.42%  github.com/dop251/goja.newStringValue
+    271476  1.18% 92.33%     271476  1.18%  github.com/dop251/goja/unistring.Scan
+    262152  1.14% 93.47%     262152  1.14%  github.com/dop251/goja.(*Runtime).newTinyObject
+    262147  1.14% 94.62%     262147  1.14%  github.com/dop251/goja.floatToValue

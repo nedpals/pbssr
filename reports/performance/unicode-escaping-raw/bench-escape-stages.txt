@@ -1,0 +1,46 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/nedpals/playground/pbssr/experiments/unicodeescaping
+cpu: Apple M3
+BenchmarkControlledEscapeStages/js/ascii-clean-4         	     105	   5768971 ns/op	      3001 escape-calls	 5254890 B/op	   78412 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-clean-4         	     108	   6461735 ns/op	      3001 escape-calls	 5254935 B/op	   78411 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-clean-4         	     100	   5831211 ns/op	      3001 escape-calls	 5254739 B/op	   78411 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-clean-4         	     100	   5342897 ns/op	      3001 escape-calls	 5254796 B/op	   78411 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-clean-4         	     100	   5324823 ns/op	      3001 escape-calls	 5254229 B/op	   78410 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-escape-4        	      38	  16595239 ns/op	      3001 escape-calls	23924700 B/op	  286338 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-escape-4        	      34	  15201110 ns/op	      3001 escape-calls	23927343 B/op	  286337 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-escape-4        	      34	  15624897 ns/op	      3001 escape-calls	23927870 B/op	  286339 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-escape-4        	      34	  15624901 ns/op	      3001 escape-calls	23927055 B/op	  286337 allocs/op
+BenchmarkControlledEscapeStages/js/ascii-escape-4        	      37	  15755717 ns/op	      3001 escape-calls	23924412 B/op	  286335 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-clean-4       	      63	  10493983 ns/op	      3001 escape-calls	 8207818 B/op	   84430 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-clean-4       	      63	   9189258 ns/op	      3001 escape-calls	 8207966 B/op	   84431 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-clean-4       	      66	   9393057 ns/op	      3001 escape-calls	 8207573 B/op	   84430 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-clean-4       	      66	  10017542 ns/op	      3001 escape-calls	 8207767 B/op	   84430 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-clean-4       	      64	   9106106 ns/op	      3001 escape-calls	 8207730 B/op	   84430 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-escape-4      	      27	  19426306 ns/op	      3001 escape-calls	30827194 B/op	  292680 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-escape-4      	      27	  19854270 ns/op	      3001 escape-calls	30827379 B/op	  292680 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-escape-4      	      28	  19457722 ns/op	      3001 escape-calls	30825783 B/op	  292679 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-escape-4      	      30	  19571750 ns/op	      3001 escape-calls	30822572 B/op	  292676 allocs/op
+BenchmarkControlledEscapeStages/js/unicode-escape-4      	      28	  19798051 ns/op	      3001 escape-calls	30824812 B/op	  292676 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-clean-4     	     123	   4800404 ns/op	      3001 escape-calls	 2629384 B/op	   72390 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-clean-4     	     100	   5621680 ns/op	      3001 escape-calls	 2629388 B/op	   72390 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-clean-4     	     122	   4815360 ns/op	      3001 escape-calls	 2629002 B/op	   72389 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-clean-4     	     126	   4770680 ns/op	      3001 escape-calls	 2629538 B/op	   72390 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-clean-4     	     124	   4743468 ns/op	      3001 escape-calls	 2629311 B/op	   72390 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-escape-4    	      88	   6750953 ns/op	      3001 escape-calls	 3745141 B/op	   81496 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-escape-4    	      90	   7277476 ns/op	      3001 escape-calls	 3744958 B/op	   81494 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-escape-4    	      85	   7148889 ns/op	      3001 escape-calls	 3745307 B/op	   81496 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-escape-4    	      86	   7719273 ns/op	      3001 escape-calls	 3745203 B/op	   81495 allocs/op
+BenchmarkControlledEscapeStages/native/ascii-escape-4    	      85	   7427214 ns/op	      3001 escape-calls	 3745464 B/op	   81497 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-clean-4   	      66	   9217995 ns/op	      3001 escape-calls	 5556903 B/op	   78405 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-clean-4   	      68	   9365236 ns/op	      3001 escape-calls	 5557484 B/op	   78407 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-clean-4   	      69	   9789342 ns/op	      3001 escape-calls	 5557132 B/op	   78406 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-clean-4   	      70	   8317207 ns/op	      3001 escape-calls	 5557269 B/op	   78406 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-clean-4   	      69	   8264133 ns/op	      3001 escape-calls	 5557032 B/op	   78406 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-escape-4  	      56	  10321841 ns/op	      3001 escape-calls	 7254153 B/op	   84514 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-escape-4  	      57	  10366213 ns/op	      3001 escape-calls	 7253622 B/op	   84512 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-escape-4  	      56	  10424987 ns/op	      3001 escape-calls	 7254364 B/op	   84515 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-escape-4  	      56	  10428296 ns/op	      3001 escape-calls	 7254613 B/op	   84515 allocs/op
+BenchmarkControlledEscapeStages/native/unicode-escape-4  	      56	  10406302 ns/op	      3001 escape-calls	 7253381 B/op	   84511 allocs/op
+PASS
+ok  	github.com/nedpals/playground/pbssr/experiments/unicodeescaping	27.868s

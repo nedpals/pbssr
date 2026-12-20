@@ -1,0 +1,33 @@
+File: unicodeescaping.test
+Type: cpu
+Time: 2026-12-20 09:48:15 PST
+Duration: 3.93s, Total samples = 4.41s (112.29%)
+Showing nodes accounting for 3.92s, 88.89% of 4.41s total
+Dropped 160 nodes (cum <= 0.02s)
+Showing top 25 nodes out of 154
+      flat  flat%   sum%        cum   cum%
+     1.01s 22.90% 22.90%      1.01s 22.90%  runtime.madvise
+     0.64s 14.51% 37.41%      0.64s 14.51%  runtime.kevent
+     0.57s 12.93% 50.34%      0.57s 12.93%  runtime.pthread_cond_wait
+     0.51s 11.56% 61.90%      0.51s 11.56%  runtime.pthread_cond_signal
+     0.17s  3.85% 65.76%      0.17s  3.85%  runtime.usleep
+     0.14s  3.17% 68.93%      0.14s  3.17%  runtime.decoderune
+     0.11s  2.49% 71.43%      0.21s  4.76%  runtime.slicerunetostring
+     0.11s  2.49% 73.92%      0.11s  2.49%  unicode/utf8.decodeRuneSlow
+     0.10s  2.27% 76.19%      0.10s  2.27%  runtime.encoderune
+     0.06s  1.36% 77.55%      0.07s  1.59%  github.com/dop251/goja.(*unicodeStringBuilder).writeString
+     0.06s  1.36% 78.91%      0.11s  2.49%  github.com/nedpals/playground/pbssr/experiments/unicodeescaping.nativeEscapeHTML
+     0.06s  1.36% 80.27%      0.06s  1.36%  internal/runtime/atomic.(*UnsafePointer).Load (inline)
+     0.06s  1.36% 81.63%      0.06s  1.36%  runtime.pthread_kill
+     0.05s  1.13% 82.77%      0.05s  1.13%  runtime.memmove
+     0.04s  0.91% 83.67%      0.20s  4.54%  github.com/nedpals/playground/pbssr/experiments/unicodeescaping.nativeEscapeBootstrapJSON
+     0.04s  0.91% 84.58%      0.04s  0.91%  runtime.tryDeferToSpanScan
+     0.03s  0.68% 85.26%      0.09s  2.04%  encoding/json/internal/jsonwire.AppendUnquote
+     0.03s  0.68% 85.94%      0.11s  2.49%  github.com/dop251/goja.(*importedString).ensureScanned (inline)
+     0.03s  0.68% 86.62%      0.03s  0.68%  github.com/dop251/goja.(*unicodeStringBuilder).writeASCIIString (inline)
+     0.02s  0.45% 87.07%      0.12s  2.72%  encoding/json/jsontext.(*decoderState).ReadToken
+     0.02s  0.45% 87.53%      1.28s 29.02%  github.com/dop251/goja.(*vm).run
+     0.02s  0.45% 87.98%      0.06s  1.36%  github.com/nedpals/playground/pbssr/runtime.newTextDecoderCtor.func1.1
+     0.02s  0.45% 88.44%      0.04s  0.91%  strings.(*Builder).WriteRune
+     0.01s  0.23% 88.66%      0.30s  6.80%  encoding/json.(*Decoder).Token
+     0.01s  0.23% 88.89%      0.09s  2.04%  encoding/json/jsontext.(*decoderState).consumeString

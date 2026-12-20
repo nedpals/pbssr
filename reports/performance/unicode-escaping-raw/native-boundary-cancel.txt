@@ -1,0 +1,5 @@
+=== RUN   TestNativeEscapePrototypeBoundaryAndCancellation
+    native_escape_test.go:541: native 8MiB escape timeout elapsed=5.807625ms
+--- PASS: TestNativeEscapePrototypeBoundaryAndCancellation (0.06s)
+PASS
+ok  	github.com/nedpals/playground/pbssr/experiments/unicodeescaping	0.322s

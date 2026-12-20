@@ -1,0 +1,32 @@
+File: unicodeescaping.test
+Type: alloc_objects
+Time: 2026-12-20 09:48:19 PST
+Showing nodes accounting for 15976107, 96.37% of 16577796 total
+Dropped 329 nodes (cum <= 82888)
+Showing top 25 nodes out of 117
+      flat  flat%   sum%        cum   cum%
+   3211311 19.37% 19.37%    6114681 36.88%  encoding/json.(*Decoder).Token
+   1985709 11.98% 31.35%    2900424 17.50%  encoding/json/jsontext.Token.String (inline)
+   1288902  7.77% 39.12%    1288902  7.77%  github.com/dop251/goja.unicodeString.toString
+   1249346  7.54% 46.66%    1347650  8.13%  github.com/dop251/goja.(*tinyObject)._addProp
+   1136704  6.86% 53.52%    1136704  6.86%  github.com/dop251/goja.(*unicodeStringBuilder).Grow
+   1135982  6.85% 60.37%    1135982  6.85%  github.com/dop251/goja.(*unicodeStringBuilder).String (inline)
+    914723  5.52% 65.89%     914723  5.52%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+    855481  5.16% 71.05%     855481  5.16%  github.com/dop251/goja/unistring.Scan
+    851987  5.14% 76.19%    1707195 10.30%  github.com/dop251/goja.newStringValue (inline)
+    688137  4.15% 80.34%     688137  4.15%  github.com/dop251/goja.asciiString.toString
+    638999  3.85% 84.19%     638999  3.85%  github.com/dop251/goja.(*Runtime).newTinyObject (inline)
+    524295  3.16% 87.36%     524295  3.16%  github.com/dop251/goja.valueInt.toString
+    491527  2.96% 90.32%     720906  4.35%  github.com/dop251/goja.(*Runtime).numberproto_toFixed
+    295176  1.78% 92.10%    5482862 33.07%  github.com/dop251/goja.(*Runtime).arrayproto_map
+    229379  1.38% 93.48%     229379  1.38%  github.com/dop251/goja.fToStr (inline)
+    229379  1.38% 94.87%     229379  1.38%  github.com/dop251/goja.floatToValue
+     98304  0.59% 95.46%      98304  0.59%  weak.runtime_registerWeakPointer
+     81922  0.49% 95.96%     114690  0.69%  github.com/dop251/goja.(*Runtime).newNativeFunc
+     65537   0.4% 96.35%     131073  0.79%  github.com/dop251/goja.(*enumerableIter).next
+      2265 0.014% 96.36%    9909097 59.77%  github.com/dop251/goja.(*Runtime).builtinJSON_decodeArray
+      1024 0.0062% 96.37%     149938   0.9%  github.com/dop251/goja.(*Object).Keys
+        18 0.00011% 96.37%      85754  0.52%  github.com/nedpals/playground/pbssr/experiments/unicodeescaping.controlledCases.func1
+         0     0% 96.37%     914715  5.52%  encoding/json/internal/jsonwire.AppendUnquote
+         0     0% 96.37%     914715  5.52%  encoding/json/internal/jsonwire.UnquoteMayCopy (inline)
+         0     0% 96.37%     914715  5.52%  encoding/json/jsontext.Token.string

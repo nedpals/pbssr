@@ -1,0 +1,7 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/nedpals/playground/pbssr/experiments/unicodeescaping
+cpu: Apple M3
+BenchmarkControlledHTTPFetchPooled/pooled/native/unicode-escape-4         	     168	  13389598 ns/op	   1070719 page-B	31640066 B/op	   68295 allocs/op
+PASS
+ok  	github.com/nedpals/playground/pbssr/experiments/unicodeescaping	4.127s
