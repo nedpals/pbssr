@@ -16,7 +16,7 @@ Bundles must fit Goja and the host capabilities you configure. Projects that dep
 
 ## Try it (zero Node, zero bundler)
 
-Requirements: Go 1.27 or later. PBSSR is pre-release; no Go module or npm release has been published yet. From a checkout root:
+Requirements: Go 1.27 or later. PBSSR is pre-1.0 and its interfaces may change. Go modules have not yet been released. From a checkout root:
 
 ```sh
 cd examples/vanilla
