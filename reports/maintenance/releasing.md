@@ -50,6 +50,10 @@ Before any Go tags are created, confirm the module paths, version, and correspon
 
 Confirm the npm package owner, access, name, version, and release contents before publishing. `verify-pack.sh` exercises `npm pack` output without publishing it. Review the generated tarball, package metadata, README links, and declarations from a clean external consumer. Create a provenance or access configuration only if it is part of the approved release process. Run `npm publish` only after release approval and all required checks are complete.
 
+For an approved unstable preview, use a distinct SemVer prerelease version such as `0.1.0-beta.1` and publish with `npm publish --tag next`. npm otherwise assigns `latest`, including to prereleases; `npm install pbssr` follows that tag. Consumers must explicitly opt into `pbssr@next` or a specific preview version. Reserve `latest` for an approved general release; promote a verified version deliberately with `npm dist-tag add pbssr@<version> latest`. Record the tag and exact published version in the release record. Do not reuse a published version.
+
+Dependabot proposes weekly updates for the root npm workspace and GitHub Actions. Review the lockfile and compatibility impact and require CI before merging; check its runs for pnpm compatibility and handle failures manually. Independently locked example projects need separate maintenance.
+
 ## Release record
 
 For each approved release, record the exact commit, Go/Node/pnpm versions, Go module tags, npm version, commands and results, hosted CI links, compatibility and security limitations, and any release-owner approvals. Keep this record separate from consumer guidance and do not turn unverified proposals into support guarantees.
