@@ -95,7 +95,7 @@ CGO_ENABLED=0 go build -tags timetzdata -trimpath -ldflags='-s -w' -o app .
 
 All core PBSSR modules, `pbssr/pocketbase`, `pbssr/nodejs`, and `pbssr/cache/redis` are pure Go. Run `./app` from a directory without `web/dist` to confirm assets are embedded.
 
-For multi-replica deployments (for example Kubernetes), attach `pbssr/cache/redis` to `SiteConfig.Cache.Store` with an explicit `Namespace`. Replicas with identical builds share cached public pages across pods, while rolling upgrades isolate old and new builds automatically via `Site`'s computed `ArtifactIdentity` and bundle digest. See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis).
+For multi-replica deployments (for example Kubernetes), attach `pbssr/cache/redis` to `SiteConfig.Cache.Store` with an explicit `Namespace`. Replicas with identical builds share cached public pages across pods, while rolling upgrades isolate old and new builds automatically via `Site`'s computed `ArtifactIdentity` and bundle digest. Invalidation is acknowledged on the active primary only; asynchronous replication, failover and restore can lose rotations. See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis) for rollout and recovery limits.
 
 ## 3. Docker multi-stage build
 
@@ -236,7 +236,7 @@ Enabled Vite targets share one collision-checked `dist/` tree with independent s
 | Manifest schema v2 | `pbssr/vite` publisher | `pbssr.LoadTargetManifest`, `LoadBuildManifest` (SSR), `Site`, `email.New`, `pbssr-check` | Only `version: 2` is accepted. Unknown versions, invalid kinds, traversal, client overlap, and target-kind mismatches fail with structured errors; there is no fallback across targets. |
 | Target manifest paths | `pbssr/vite` | `pbssr.Site` / PocketBase (`server/ssr/pbssr-manifest.json`), `email.New` (`server/email/pbssr-manifest.json`), `pbssr-check -target` | Canonical per target. Library callers can read `server/library/pbssr-manifest.json` or point directly at the stable bundle. |
 | Immutable generations | `pbssr/vite` atomic publisher | Generation-aware Go readers (`EffectiveEntry`, `EffectiveMap`, `EffectiveTemplate`, Site dev pins) | Every generation path is a portable relative path under `server/`. Publication commits by atomically replacing the manifest; old generations stay on disk for pinned readers. |
-| Stable compatibility files | `pbssr/vite` | Direct `BundleFile`/`BundleFS` and email `BundlePath` callers | Replaced atomically after manifest commit and linked to their immutable generation source map. Convenience path, not the revision pointer. |
+| Stable compatibility files | `pbssr/vite` | Direct `runtime.BundleFile`/`BundleFS` callers and email readers using the fallback path | Replaced atomically after manifest commit and linked to their immutable generation source map. Convenience path, not the revision pointer. |
 | Capability declarations (`requires`) | `pbssr/vite` target options | `Site`, `email.New`, `pbssr-check` | Checked against the configured runtime; never grant runtime permissions or Fetch access. |
 | Client asset names | Vite client build | Browser HTML from current or pinned generations | Hashed assets under `client/` are additive (`emptyOutDir: false` by default) so older HTML continues loading during rolling deploys. |
 

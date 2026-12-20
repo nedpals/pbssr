@@ -1,6 +1,6 @@
 # Plain JavaScript + Go starter
 
-From this directory:
+From the repository root:
 
 ```sh
 go run -C examples/vanilla . -dev

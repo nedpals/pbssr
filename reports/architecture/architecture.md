@@ -1,5 +1,10 @@
 # Architecture and reliability evaluation
 
+> **Historical provenance:** Issue, pull-request, and consumer-app references
+> in this report come from an earlier private development repository. They are
+> not publicly accessible from this repository, and consumer checks do not run
+> in the PBSSR checkout.
+
 ## Audit of the original `place-app` implementation
 
 The prototype in `place-app/server/pbssr` proved that a React 19 + TanStack Router + TanStack Query bundle can render inside Goja with in-process PocketBase subrequests, context cancellation (`vm.Interrupt`), and escaped bootstrap JSON for its script context. Several assumptions held for `place-app` specifically but broke down as a general SSR runtime:
@@ -35,7 +40,7 @@ HTTP, direct calls and email default to fresh VMs. Fresh and pooled execution sh
 
 `Runtime.OnInitVM` runs after Web API installation and before bundle execution so hosts can inject custom Go helpers or PocketBase's `jsvm` bindings.
 
-`NewResponseCache` borrows a renderer and shares eligible buffered responses across callers. It enforces mandatory request and response sharing restrictions independently of VM selection. A Site owns its cache and requires `Cache.Allow` for catch-all routes. After checking access, a host can opt in one render with `ServeCachedPage`. External storage uses the `CacheStore` seam. `pbssr/cache/redis` is an independent module with zero Redis dependencies in core `pbssr`; it is present in the candidate, but stale-generation rejection after metadata loss and conditional corrupt-record recovery are pending #284, and no cross-replica Redis guarantee is verified yet.
+`NewResponseCache` borrows a renderer and shares eligible buffered responses across callers. It enforces mandatory request and response sharing restrictions independently of VM selection. A Site owns its cache and requires `Cache.Allow` for catch-all routes. After checking access, a host can opt in one render with `ServeCachedPage`. External storage uses the `CacheStore` seam. `pbssr/cache/redis` is an independent module with zero Redis dependencies in core `pbssr`. #288 implements active-primary generation rotation, stale-token rejection after metadata loss and conditional corrupt-record recovery, with tests listed in the [traceability matrix](../verification/security-traceability.md). Final candidate verification is still pending in #140. The invalidation guarantee covers the active primary only and does not extend to asynchronous replication, replica reads, failover or restore.
 
 ### Ownership and lifetime layers
 
@@ -45,7 +50,7 @@ Keep these six lifetimes separate; sharing one must not imply sharing another:
 2. **VM and build generation.** Each published revision can retain idle VMs in up to two pools. Cleanup clears execution timers, tasks and storage. Module closures can survive. When a new revision replaces the old one, active owners finish on their original revision and dispose of their VMs.
 3. **Request / app instance:** every actual render prepares independent, bounded, JSON-compatible inputs and creates its own application objects inside `fetch()` (for example `createApp(initial)` creating a store, router and query client). The request scope covers the VM run, active/sub contexts, lazy response stream pulls, execution-scoped timers/async tasks and optional ALS propagation until response consumption finishes or the request cancels. A cache hit skips VM acquisition and app construction completely.
 4. **Backend / data cache:** databases, PocketBase records, remote APIs and application caches owned by the host. PBSSR does not discover dependencies or invalidate them automatically; the host changes/forwards data and explicitly invalidates response cache keys, partitions or prefixes when public data changes.
-5. **Shared response cache.** Entries, in-flight work and background refreshes use the runtime revision, method, resolved origin, request URI, `CachePartition`, `KeyFunc` variant and `Accept-Encoding` values. Hits skip VM acquisition. Misses and refreshes use the same prepared input snapshot as lookup. The host must limit sharing to public routes. Optional external storage fills the same seam through `CacheStore`; core `ResponseCache` keeps mandatory privacy and response checks in both cases. The optional `pbssr/cache/redis` adapter's active-primary invalidation, stale-generation rejection after metadata loss and conditional corrupt-record recovery are candidate acceptance items pending #284 and #140, not established current guarantees. Asynchronous replication, failover and restore can lose generation metadata; the host owns the Redis client and recovery guidance.
+5. **Shared response cache.** Entries, in-flight work and background refreshes use the runtime revision, method, resolved origin, request URI, `CachePartition`, `KeyFunc` variant and `Accept-Encoding` values. Hits skip VM acquisition. Misses and refreshes use the same prepared input snapshot as lookup. The host must limit sharing to public routes. Optional external storage fills the same seam through `CacheStore`; core `ResponseCache` keeps mandatory privacy and response checks in both cases. The optional `pbssr/cache/redis` adapter implements active-primary invalidation, stale-generation rejection after metadata loss and conditional corrupt-record recovery (#288). Final candidate verification is still pending in #140. Asynchronous replication, replica reads, failover or promotion and restore can lose generation metadata or rotations; the host owns the Redis client and recovery guidance in the adapter GoDoc and [caching guide](../../guides/hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis).
 6. **Browser state:** the client has its own JavaScript heap and may keep its own app instance, stores and router. Host-only `FetchOptions.Context` is the second argument to the JavaScript `fetch(request, context)` entry and is never automatically injected into HTML or browser bootstrap. Applications explicitly choose what becomes browser-visible bootstrap data.
 
 ### Prepared request inputs and request-owned stream scope
@@ -255,7 +260,7 @@ This section is the canonical map for module ownership, safe defaults and public
 | Request-local app construction and selected state transfer | Application plus optional JS helpers (`pbssr/server`, `pbssr/react`, `pbssr/client`, `pbssr/asynccontext`) | Construct request state per request; ALS propagates context only; browser bootstrap is explicit and host-owned. |
 | Versioned executable artifacts | Vite build descriptor (`pbssr/vite`, manifest v2) | Writers emit v2 per target; readers reject unknown versions and target kinds; private artifacts stay out of client output. |
 | Static hosting, caching, fallback | `pbssr` (`Site`, `Handler`, `ResponseCache`), `pbssr/pocketbase` | Shared caching disabled by default; mandatory privacy checks independent of VM selection; `CacheStore` optional and host-owned. |
-| Optional shared cache adapter | `pbssr/cache/redis` | Independent module; #284 correctness work and real Redis verification pending; no verified cross-replica guarantee in the candidate. |
+| Optional shared cache adapter | `pbssr/cache/redis` | Independent module; #288 implements active-primary generation checks and conditional repair, with tests in the traceability matrix. Final candidate verification is still pending in #140; failover and restore can lose rotations. |
 | Routing, authorization, product logic, persistent jobs | Host application | Application-owned; PBSSR does not provide authentication, CSRF protection or general HTML sanitization. |
 
 Fresh VMs are the default for HTTP rendering, direct runtime calls and email. In-process and outbound Fetch start denied, and automatic credential forwarding is off. Shared caching requires explicit composition, and streaming bypasses sharing. Library-generated errors carry `private, no-store`, production diagnostics are redacted, and there is no implicit shell fallback. See the [security model](../verification/security-model.md) for the normative contract.
@@ -273,7 +278,7 @@ Interface stability is separate from optional-module readiness. `runtime.Module`
 | --- | --- | --- |
 | `pbssr/nodejs` | Advanced integration | Partial Node compatibility subset only; no full Node parity, filesystem loading blocked by default, and classified experimental in the compatibility matrix. |
 | `pbssr/asynccontext` | Advanced integration | Minimal `AsyncLocalStorage.run`/`getStore` subset; context propagation only, not an isolation boundary; experimental in the compatibility matrix. |
-| `pbssr/cache/redis` | Advanced integration | Adapter present; #284 correctness work and #140 real Redis verification pending; no established cross-replica guarantee. |
+| `pbssr/cache/redis` | Advanced integration | Adapter present; #288 implements active-primary generation checks and conditional repair, with tests in the traceability matrix. Final candidate verification is still pending in #140; nothing beyond the active-primary scope is guaranteed. |
 
 The exported Go API audit (#234) retained adapter seams and pruned internal helpers; GoDoc and compiling examples define exact identifiers. This map classifies surfaces rather than every symbol. Pre-1.0 version and release process are in [release maintenance](../maintenance/releasing.md); vulnerability reporting and security-fix support are in [SECURITY.md](../../SECURITY.md).
 
@@ -326,7 +331,7 @@ Both reference consumers now sit cleanly on the canonical `pbssr` Go and JS pack
 - **No hidden authority:** Capabilities are descriptive only, Fetch and in-process dispatch require explicit grants, and authentication, origin resolution, response headers and browser bootstrap stay with the host or documented owner.
 - **Fewer consumer-specific integration decisions:** Shared document, stream, routing, email and test helpers are adopted by both consumers; the LOC table above records retained app-specific logic.
 - **Replacement escape hatches:** `runtime.Module`, `nodejs.New`, custom transports, filesystem and registry options, `CacheStore`, and adapter seams allow replacement without reorganizing an application.
-- **Adoption rule:** Add abstractions only when they reduce net complexity and are demonstrated in actual consumers. The optional Redis adapter remains pending #284 verification and is not treated as a candidate guarantee.
+- **Adoption rule:** Add abstractions only when they reduce net complexity and are demonstrated in actual consumers. The optional Redis adapter's active-primary behavior is from #288; final candidate verification is still pending in #140, and it is not treated as a cross-replica guarantee beyond that scope.
 
 ### Go API audit decisions & deferrals (#234)
 

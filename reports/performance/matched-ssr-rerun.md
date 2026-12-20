@@ -269,8 +269,8 @@ The follow-up measurements above cover the baseline gaps: the native Go
 `html/template` reference, shared-document cache allocation split, raw chunked
 streaming verification, and Node per-request fresh VM. Remaining limits are the
 shared host, synthetic pre-serialized API inputs, browser-platform Node bundles,
-and sub-millisecond timing noise in cache cells. Issue #278 remains open for
-maintainer review of these before/after results.
+and sub-millisecond timing noise in cache cells. Issue #278 was reviewed and
+closed after these before/after results were recorded.
 
 ## Reproducing
 

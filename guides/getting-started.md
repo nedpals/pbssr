@@ -239,16 +239,16 @@ func main() {
 
 ## 5. Build and run
 
-The complete [React + Vite starter](../examples/react-vite/README.md) wraps the build in a Makefile. From `examples/react-vite`:
+The complete [React + Vite starter](../examples/react-vite/README.md) wraps the build in a Makefile. From the repository root:
 
 ```sh
-make dev         # Go server + Vite dev in Node SSR mode
-make dev-native  # Go server + Vite watcher publishing Goja builds
-make check       # smoke-test web/dist in Goja against fixtures.json
-make build       # typecheck/build web, run the Goja check, build the embedded binary
+make -C examples/react-vite dev         # Go server + Vite dev in Node SSR mode
+make -C examples/react-vite dev-native  # Go server + Vite watcher publishing Goja builds
+make -C examples/react-vite check       # smoke-test web/dist in Goja against fixtures.json
+make -C examples/react-vite build       # typecheck/build web, run the Goja check, build the embedded binary
 ```
 
-`make build` runs the frontend typecheck and build, verifies the built bundle with `pbssr-check`, then compiles a CGO-free `react-vite` binary with `web/dist` embedded. Copy the binary anywhere and run it without Node or a `web/dist` folder on disk:
+`make -C examples/react-vite build` runs the frontend typecheck and build, verifies the built bundle with `pbssr-check`, then compiles a CGO-free `react-vite` binary with `web/dist` embedded. Copy the binary anywhere and run it without Node or a `web/dist` folder on disk:
 
 ```sh
 cp examples/react-vite/react-vite /tmp/react-vite
@@ -260,7 +260,7 @@ Open <http://localhost:8080>. Pass `-dev` when you want the Go server to reload 
 
 If you are following the minimal walkthrough above without the starter Makefile, build the frontend with `cd web && pnpm install && pnpm run build`, then run the Go server from the project directory with `go run .`. To embed the build in production, pass an `fs.Sub` tree over `//go:embed all:web/dist` as `PublicFS` instead of `PublicDir`; see [Deploy a PBSSR application](deployment.md#2-embed-dist-in-a-static-go-binary) for the embedding pattern.
 
-For live development with Vite HMR, `make dev` runs Vite's Node SSR middleware with an `/api` proxy, while `make dev-native` rebuilds the Goja bundle on save with `dev: { mode: 'native' }`. See [Node dev mode vs production Goja](frontend/vite.md#node-dev-mode-vs-production-goja) for capability differences between the two modes.
+For live development with Vite HMR, `make -C examples/react-vite dev` runs Vite's Node SSR middleware with an `/api` proxy, while `make -C examples/react-vite dev-native` rebuilds the Goja bundle on save with `dev: { mode: 'native' }`. See [Node dev mode vs production Goja](frontend/vite.md#node-dev-mode-vs-production-goja) for capability differences between the two modes.
 
 `NewSite` does not add authentication or CSRF protection to your API; keep those in your Go middleware.
 

@@ -2,9 +2,9 @@
 
 ## Reporting a vulnerability
 
-PBSSR is a pre-release v0.1.0 candidate. Report vulnerabilities privately through GitHub private vulnerability reporting in this repository's Security tab. Do not include exploit details, credentials, or personal data in a public issue or pull request.
+PBSSR is a pre-release v0.1.0 candidate. Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/nedpals/pbssr/security/advisories/new) in the `pbssr` repository. Do not include exploit details, credentials, or personal data in a public issue or pull request.
 
-Maintainers will acknowledge reports, triage them, and coordinate disclosure according to impact. No response-time or disclosure SLA is promised.
+Maintainers will acknowledge reports, triage them, and coordinate disclosure with the reporter according to impact. No response-time or disclosure SLA is promised.
 
 ## Supported versions
 

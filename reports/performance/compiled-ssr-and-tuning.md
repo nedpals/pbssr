@@ -120,7 +120,9 @@ load test. The existing
 `TestProfileItems1000` report is supplementary only: it records sequential
 wall p50/p95 (including cached hits) and two post-forced-GC `HeapAlloc`
 snapshots, not sustained concurrent p95 or heap. Matched concurrent Goja/Node
-p95, throughput, and RSS measurements belong to #278.
+p95, throughput, and RSS measurements are recorded in
+[matched-ssr-baseline.md](matched-ssr-baseline.md) and
+[matched-ssr-rerun.md](matched-ssr-rerun.md).
 
 ## Goja PR #925 and streaming coalescing rebaseline
 
@@ -391,7 +393,9 @@ RSS, and periodic Go runtime metrics such as `/gc/heap/live:bytes` and
 load test. The sequential
 [`profile-1000-items`](profiling-1000-items.md) report is supplementary only:
 it records p50/p95 and two post-forced-GC `HeapAlloc` snapshots. Matched
-concurrent p95, throughput, and RSS measurements belong to #278. The tuning
+concurrent p95, throughput, and RSS measurements are recorded in
+[matched-ssr-baseline.md](matched-ssr-baseline.md) and
+[matched-ssr-rerun.md](matched-ssr-rerun.md). The tuning
 script covers only the fixture's four render slots at `-cpu=4`.
 
 | Config | `GOGC` | `GOMEMLIMIT` | Median ns/op (ms) | Renders/s | `B/op` | `allocs/op` | Peak RSS (MiB) |
@@ -563,7 +567,9 @@ Commands (from the repository root):
    RSS, sustained heap, and periodic Go runtime metrics such as
    `/gc/heap/live:bytes` and `/memory/classes/heap/objects:bytes` under
    representative load before changing defaults; matched concurrent
-   p95/throughput/RSS measurements belong to #278. See the
+   p95/throughput/RSS measurements are recorded in
+   [matched-ssr-baseline.md](matched-ssr-baseline.md) and
+   [matched-ssr-rerun.md](matched-ssr-rerun.md). See the
    [GC guide](https://go.dev/doc/gc-guide#Memory_limit).
 
 ## Limitations
@@ -594,9 +600,11 @@ Commands (from the repository root):
   only and did not record Go runtime memory (`Sys - HeapReleased`) or GC
   limiter activity, so limit binding is unknown. The historical GOGC table
   did not record p95 latency or sustained heap; use production telemetry,
-  periodic Go runtime metrics, or #278's matched concurrent measurements for
-  those under representative concurrency and memory budget. The sequential
-  `profile-1000-items` report is supplementary only.
+  periodic Go runtime metrics, or the matched concurrent measurements in
+  [matched-ssr-baseline.md](matched-ssr-baseline.md) and
+  [matched-ssr-rerun.md](matched-ssr-rerun.md) for those under representative
+  concurrency and memory budget. The sequential `profile-1000-items` report is
+  supplementary only.
 - The original cached-hit section above measured the fixture before PR #282
   (issue #274) separated immutable production bundles from `WithDevReload()`;
   see "Revision-check isolation and streaming-digest fix (#274, merged as

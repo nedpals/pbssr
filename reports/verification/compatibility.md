@@ -1,12 +1,19 @@
 # Compatibility evidence
 
-This report preserves fixture versions and status classifications for the PBSSR
-v0.1.0 candidate. The latest independent verification pass ran on
-2026-12-19 at `235e7617`. The current candidate base is `bb9ba6b6` (2026-12-20,
-including #282 and #283), and final candidate verification remains pending in
-#140. The optional `pbssr/cache/redis` module exists in the current candidate,
-but #284 correctness work and real Redis tests are pending. Consumer-facing
-boundaries are in the [compatibility guide](../../guides/compatibility.md).
+> **Historical provenance:** Issue, pull-request, and consumer-app references
+> in this report come from an earlier private development repository. They are
+> not publicly accessible from this repository, and consumer checks do not run
+> in the PBSSR checkout.
+
+This report records fixture versions and status classifications for the PBSSR
+v0.1.0 candidate. The latest independent verification pass ran on 2026-12-19 at
+`235e7617`. The current merged candidate is `f5f0e9ef` (2026-12-20, including
+#285 through #292); final candidate verification is still pending in #140.
+#288 adds generation rotation, stale-token rejection and conditional
+corrupt-record repair to `pbssr/cache/redis`, with real Redis tests recorded on
+the PR; final candidate Redis verification is also still pending in #140.
+Consumer-facing boundaries are in the
+[compatibility guide](../../guides/compatibility.md).
 
 ## Toolchain declarations, recorded evidence and upstream support
 
@@ -28,7 +35,7 @@ repository or consumers. Upstream support is the vendor's policy checked on
 | Solid | solid-js 1.9.21; vite-plugin-solid 2.11.10 | Sync fixture tested; async and streaming fixture paths are experimental. | Check Solid release notes for upstream support of pinned versions. |
 | React Email | Optional peer range `>=5.0.0`; fixture 6.11.19 | Email rendering and build fixtures are present. | Lower bound not separately verified. |
 | PocketBase | `v0.40.4` | Adapter, mailer and JSVM examples exercise this version. | Pinned dependency; check PocketBase release notes. |
-| `pbssr/cache/redis` | Independent module using `go-redis/v9 v9.10.0` | Module present after #283; adapter tests exist, but #284 stale-generation and corrupt-record recovery work and `PBSSR_REQUIRE_REDIS=1` verification are pending. | No cross-replica Redis guarantee is verified in this candidate. |
+| `pbssr/cache/redis` | Independent module using `go-redis/v9 v9.10.0` | Module present after #283. #288 adds real Redis regression tests for generation loss, corrupt-record recovery and replay safety; the PR also recorded passing Redis, race and CGO-free checks. Final candidate verification is still pending in #140. | Invalidation is acknowledged on the active primary only; asynchronous replication, failover and restore can lose rotations. |
 
 These values distinguish declared ranges, executable evidence and upstream
 support. A declared range does not establish that every version in it is tested
@@ -50,7 +57,7 @@ application-owned responsibilities.
 | PocketBase adapter | Tested | PocketBase 0.40.4 adapter tests and delivery example. |
 | PocketBase JSVM hooks | Experimental | Requires a custom Go executable; JSVM queries are synchronous. |
 | Optional `pbssr/nodejs` and `pbssr/asynccontext` | Experimental | Selected APIs only; neither provides full Node parity or an isolation boundary. |
-| Optional `pbssr/cache/redis` | Candidate, verification pending | Independent Go module; #284 correctness fixes and real Redis verification are pending. No verified cross-replica guarantee. |
+| Optional `pbssr/cache/redis` | Candidate; final verification pending | Independent Go module; #288 adds generation checks, stale-token rejection after metadata loss and conditional corrupt-record repair; final candidate verification is still pending in #140. Failover and restore can lose rotations. |
 | Web Platform APIs | Partial, accepted v0.1 scope | Pinned URL, Streams, Abort, Fetch, Headers, Request and Response suites include 40 pinned expected failures (2 runtime, 38 fetch) and intentional exclusions. The December 19 baseline executed 1,883 cases with 1,843 passed and 0 skipped. Expected failures are not passes. |
 | Nuxt, SvelteKit, SolidStart, Astro deployment adapters | Unsupported | No adapters are present. |
 | React Server Components | Unsupported | No implementation or fixture is present. |
@@ -69,16 +76,19 @@ application-owned responsibilities.
   [release verification](../maintenance/release-verification.md) and the
   [security traceability evidence record](security-traceability.md#evidence-run-record).
 - The 2026-12-16 PR #259 report records earlier Vite 8.4.3 and PR #258
-  deployment/fuzz checks. It is historical PR-reported evidence, not a rerun on
-  the current candidate.
+  deployment/fuzz checks. Those are historical results from the PRs, not a
+  rerun on the current candidate.
 - Earlier 2026-12-15 records preserve the original WPT expansion, dependency
   remediation, cross-compilation, and race/fuzz baselines.
-- The current `bb9ba6b6` candidate adds #282 and #283. Tests recorded on
-  2026-12-19 are pre-#283 historical evidence. Core `CacheStore` tests and Redis
-  adapter tests arrived with #283, while #284 owns actual new regressions for
-  generation loss and conditional corrupt-record repair. This documentation
-  update claims no new verification run. #140 owns the final candidate rerun,
-  including `PBSSR_REQUIRE_REDIS=1` tests and real Redis verification.
+- The merged candidate `f5f0e9ef` includes #282, #283 and #285 through #292.
+  Tests recorded on 2026-12-19 are pre-#283 historical evidence. Core
+  `CacheStore` tests and the initial Redis adapter suite arrived with #283;
+  #288 adds regressions for generation loss, script replay and conditional
+  corrupt-record repair, and its PR records passing real Redis, race and
+  CGO-free checks. #285 wires the required Redis check into CI and the local
+  candidate command. This report adds no new test run; final candidate
+  verification is still pending in #140, including `PBSSR_REQUIRE_REDIS=1`
+  tests and real Redis evidence on the exact final commit.
 
 The pinned WPT inventory, expected failures, exclusions, and differential
 scope are maintained in

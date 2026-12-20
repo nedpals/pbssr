@@ -19,16 +19,23 @@ reported by a later PR or requires an environment check not run here.
 ## Post-base update (2026-12-20)
 
 The rows below preserve the state reconciled at base `235e7617`. After that
-base, #282 and #283 merged the pluggable `CacheStore` seam and independent
-`pbssr/cache/redis` module. #284 remains open for stale-generation
-invalidation and conditional corrupt-record recovery, and no cross-replica
-Redis verification is claimed. Maintainers approved the normative security
-model (#148) and the coordinated version/maintenance policy (#247); see the
+base, #282 and #283 added the pluggable `CacheStore` seam and independent
+`pbssr/cache/redis` module. #285 wired the required Redis and CGO-free checks
+into CI and the local candidate command; #286 recorded the approved security,
+maintenance and compatibility contracts (#247 closed); #287 added GC/PGO
+tuning evidence; #288 fixed Redis generation resurrection and conditional
+corrupt-record recovery (#284 closed); and #289 through #292 recorded the
+controlled Unicode experiment, shared bootstrap helpers, matched Goja/Node
+baseline and rerun, and four-mode bootstrap results (#275, #276, #278 and #279
+closed). Maintainers approved the security model (#148) and the coordinated
+version and maintenance policy (#247); see the
 [security model contract](../verification/security-model.md),
 [SECURITY.md](../../SECURITY.md) and [release maintenance](releasing.md).
-The remaining #141 claims audit and #140 candidate evidence are still pending,
-including the selected performance work #275/#276/#278/#279 and equivalent
-CI/platform evidence rather than waiting on hosted Actions.
+The #141 claims audit is still in progress. Final candidate evidence in #140 is
+still pending, including the integrated rerun and equivalent CI or local
+platform evidence while hosted Actions remains unavailable. The #288 Redis
+adapter checks passed on the PR branch; the final candidate Redis check is still
+pending in #140.
 
 ## Relevant issue decisions
 
