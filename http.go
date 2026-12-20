@@ -11,9 +11,9 @@ import (
 	"net/url"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/internal/httpcontract"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/internal/httpcontract"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // FetchOptions controls what the bundle can see and fetch for one document request.

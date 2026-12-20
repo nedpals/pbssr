@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/internal/httpcontract"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/internal/httpcontract"
+	"github.com/nedpals/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/hook"

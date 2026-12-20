@@ -11,9 +11,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestCapabilitiesReportAndImmutability(t *testing.T) {

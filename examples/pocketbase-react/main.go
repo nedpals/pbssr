@@ -10,9 +10,9 @@ import (
 	"log"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/fetch"
-	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/fetch"
+	pbadapter "github.com/nedpals/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"

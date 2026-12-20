@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	whatwg "github.com/nationallibraryofnorway/whatwg-url/url"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/internal/httpcontract"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/internal/httpcontract"
 )
 
 // ErrInvalidProxyOrigin indicates missing, malformed, or unapproved origin

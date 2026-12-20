@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/gotemplatefixture"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/gotemplatefixture"
 )
 
 func main() {

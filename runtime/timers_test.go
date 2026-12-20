@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestExpiredTimers(t *testing.T) {

@@ -1,4 +1,4 @@
-module github.com/nedpals/playground/pbssr
+module github.com/nedpals/pbssr
 
 go 1.27.0
 

@@ -10,9 +10,9 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/nodejs"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/nodejs"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestNewModuleInRuntimeAndRenderer(t *testing.T) {

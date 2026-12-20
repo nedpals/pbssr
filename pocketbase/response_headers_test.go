@@ -2,7 +2,7 @@ package pocketbase_test
 
 import (
 	"errors"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,8 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nedpals/playground/pbssr"
-	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/nedpals/pbssr"
+	pbadapter "github.com/nedpals/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 )

@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // ErrNotFound is returned when a key does not exist in the Store.

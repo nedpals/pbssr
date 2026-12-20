@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/benchfixture"
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/matched"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/benchfixture"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/matched"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 type rendererEntry struct {

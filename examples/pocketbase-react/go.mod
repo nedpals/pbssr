@@ -1,10 +1,10 @@
-module github.com/nedpals/playground/pbssr/examples/pocketbase-react
+module github.com/nedpals/pbssr/examples/pocketbase-react
 
 go 1.27.0
 
 require (
-	github.com/nedpals/playground/pbssr v0.0.0
-	github.com/nedpals/playground/pbssr/pocketbase v0.0.0
+	github.com/nedpals/pbssr v0.1.0
+	github.com/nedpals/pbssr/pocketbase v0.1.0
 	github.com/pocketbase/pocketbase v0.40.4
 )
 
@@ -50,6 +50,6 @@ require (
 )
 
 replace (
-	github.com/nedpals/playground/pbssr => ../..
-	github.com/nedpals/playground/pbssr/pocketbase => ../../pocketbase
+	github.com/nedpals/pbssr => ../..
+	github.com/nedpals/pbssr/pocketbase => ../../pocketbase
 )

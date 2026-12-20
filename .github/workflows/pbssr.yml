@@ -1,0 +1,283 @@
+name: PBSSR
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ['.', 'nodejs', 'pocketbase', 'cache/redis', 'examples/vanilla', 'examples/extensions', 'examples/email-delivery']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-node@v4
+        if: matrix.module == '.' || matrix.module == 'nodejs'
+        with:
+          node-version: 24
+      - run: ${{ github.workspace }}/scripts/with-workspace.sh "${{ matrix.module }}" go vet ./...
+      - run: ${{ github.workspace }}/scripts/with-workspace.sh "${{ matrix.module }}" go test -race ./...
+
+  redis:
+    name: Redis cache module
+    runs-on: ubuntu-latest
+    env:
+      PBSSR_REQUIRE_REDIS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cache/redis/go.mod
+          cache-dependency-path: cache/redis/go.sum
+      - name: Install redis-server
+        run: |
+          if ! command -v redis-server >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y redis-server
+          fi
+          redis-server --version
+      - run: ${{ github.workspace }}/scripts/with-workspace.sh cache/redis go vet ./...
+      - run: ${{ github.workspace }}/scripts/with-workspace.sh cache/redis go test -race -count=1 ./...
+
+  go-cgo-free:
+    name: CGO-free build (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ['.', 'nodejs', 'pocketbase', 'cache/redis']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pocketbase/go.mod
+          cache-dependency-path: '**/go.sum'
+      - run: CGO_ENABLED=0 ${{ github.workspace }}/scripts/with-workspace.sh "${{ matrix.module }}" go build ./...
+
+  go-native:
+    name: Core Go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            cgo: '1'
+          - os: windows-latest
+            cgo: '0'
+    env:
+      CGO_ENABLED: ${{ matrix.cgo }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: go vet ./...
+      - name: Run core tests with the race detector
+        if: runner.os == 'macOS'
+        run: go test -race -count=1 -v ./...
+      - name: Run CGO-free core tests
+        if: runner.os == 'Windows'
+        run: go test -count=1 -v ./...
+
+  frameworks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/ssr-fixtures/go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/ssr-fixtures/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: pnpm install --frozen-lockfile
+        working-directory: examples/ssr-fixtures
+      - run: pnpm run build
+        working-directory: examples/ssr-fixtures
+      - run: go test -race ./...
+        working-directory: examples/ssr-fixtures
+        env:
+          PBSSR_REQUIRE_FIXTURES: '1'
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: examples/ssr-fixtures
+      - run: go test -race -run '^(TestDocumentBrowser|TestSvelteSolidBrowser)$' -v ./...
+        working-directory: examples/ssr-fixtures
+        env:
+          PBSSR_REQUIRE_FIXTURES: '1'
+          PBSSR_VERIFY_BROWSER: '1'
+
+  react-vite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/react-vite/go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/react-vite/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: make install && make build
+        working-directory: examples/react-vite
+      - run: go test -race ./...
+        working-directory: examples/react-vite
+        env:
+          PBSSR_REQUIRE_FIXTURES: '1'
+      - name: Verify embedded Node-free React/Vite binary
+        run: PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 . -run '^TestDeploymentReactViteNodeFreeNoCGOSingleBinary$'
+      - run: go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json && go run ../../cmd/pbssr-check -dir ./web/dist -compile-only
+        working-directory: examples/react-vite
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: examples/react-vite/web
+      - run: pnpm run e2e && pnpm run e2e:dev
+        working-directory: examples/react-vite/web
+
+  routing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/routing/go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/routing/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: make install && make build
+        working-directory: examples/routing
+      - run: go test -race ./...
+        working-directory: examples/routing
+        env:
+          PBSSR_REQUIRE_FIXTURES: '1'
+      - run: make check
+        working-directory: examples/routing
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: examples/routing/web
+      - run: pnpm run e2e
+        working-directory: examples/routing/web
+
+  tanstack-router:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/tanstack-router/go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/tanstack-router/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: pnpm install --frozen-lockfile && pnpm run build
+      - run: pnpm install --frozen-lockfile && pnpm run build
+        working-directory: examples/tanstack-router/web
+      - run: go vet ./... && go test -race ./...
+        working-directory: examples/tanstack-router
+        env:
+          PBSSR_REQUIRE_FIXTURES: '1'
+      - run: go run ../../cmd/pbssr-check -dir ./web/dist -fixture ./fixtures.json -url http://example.test/notes/1
+        working-directory: examples/tanstack-router
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: examples/tanstack-router/web
+      - run: pnpm e2e
+        working-directory: examples/tanstack-router/web
+
+  pocketbase-react:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/pocketbase-react/go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: make install
+        working-directory: examples/pocketbase-react
+      - run: make build
+        working-directory: examples/pocketbase-react
+      - run: make test
+        working-directory: examples/pocketbase-react
+
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: pnpm install --frozen-lockfile
+      - run: ./scripts/verify-pack.sh
+      - run: ./scripts/verify-go-module-zip.sh HEAD
+      - run: ./scripts/verify-standalone.sh HEAD
+
+  vite:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['5', '6', '7', '8']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm add --save-dev "vite@$VITE_VERSION"
+        env:
+          VITE_VERSION: ${{ matrix.version }}
+      - run: pnpm run typecheck && pnpm run build
+      - run: ./scripts/with-workspace.sh nodejs bash -c 'cd "$1" && pnpm test' _ "$PWD"

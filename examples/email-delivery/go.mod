@@ -1,10 +1,10 @@
-module github.com/nedpals/playground/pbssr/examples/email-delivery
+module github.com/nedpals/pbssr/examples/email-delivery
 
 go 1.27.0
 
 require (
-	github.com/nedpals/playground/pbssr v0.0.0
-	github.com/nedpals/playground/pbssr/pocketbase v0.0.0
+	github.com/nedpals/pbssr v0.1.0
+	github.com/nedpals/pbssr/pocketbase v0.1.0
 	github.com/pocketbase/pocketbase v0.40.4
 	github.com/resend/resend-go/v3 v3.17.0
 	github.com/wneessen/go-mail v0.8.2
@@ -52,6 +52,6 @@ require (
 )
 
 replace (
-	github.com/nedpals/playground/pbssr => ../..
-	github.com/nedpals/playground/pbssr/pocketbase => ../../pocketbase
+	github.com/nedpals/pbssr => ../..
+	github.com/nedpals/pbssr/pocketbase => ../../pocketbase
 )

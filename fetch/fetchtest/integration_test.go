@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/fetch/fetchtest"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/fetch/fetchtest"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func newTestRenderer(t *testing.T, cfg pbssr.Config) *pbssr.Renderer {

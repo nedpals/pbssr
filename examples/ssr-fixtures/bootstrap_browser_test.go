@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 )
 
 const bootstrapBrowserNonce = "pbssr-bootstrap-browser"

@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/nedpals/playground/pbssr/internal/fixture"
+	"github.com/nedpals/pbssr/internal/fixture"
 )
 
 // Response describes a deterministic static HTTP response served by a Handler

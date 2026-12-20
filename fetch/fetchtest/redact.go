@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/nedpals/playground/pbssr/internal/fixture"
+	"github.com/nedpals/pbssr/internal/fixture"
 )
 
 // RedactHeaders returns a cloned http.Header with sensitive credential headers

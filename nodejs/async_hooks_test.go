@@ -19,11 +19,11 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/asynccontext"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/nodejs"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/asynccontext"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/nodejs"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func TestNodeJSAsyncHooksOptInAndDifferentialParity(t *testing.T) {

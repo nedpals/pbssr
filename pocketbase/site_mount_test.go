@@ -2,15 +2,15 @@ package pocketbase_test
 
 import (
 	"fmt"
-	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/pbssr/fetch"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
 
-	"github.com/nedpals/playground/pbssr"
-	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	"github.com/nedpals/pbssr"
+	pbadapter "github.com/nedpals/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"

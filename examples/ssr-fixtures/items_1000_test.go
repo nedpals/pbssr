@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/nedpals/playground/pbssr/fetch"
-	pbruntime "github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/fetch"
+	pbruntime "github.com/nedpals/pbssr/runtime"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 )
 
 const (

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/fetch"
-	"github.com/nedpals/playground/pbssr/pbssrtest"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/fetch"
+	"github.com/nedpals/pbssr/pbssrtest"
 )
 
 // TestExamplePublicNewsletterSSRAndCache demonstrates testing a public SSR

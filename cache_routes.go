@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/nedpals/playground/pbssr/fetch"
+	"github.com/nedpals/pbssr/fetch"
 )
 
 // AllowCacheRoutes matches exact cacheable path patterns with the same segment

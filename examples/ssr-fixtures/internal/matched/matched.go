@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/benchfixture"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/benchfixture"
 	xhtml "golang.org/x/net/html"
 )
 

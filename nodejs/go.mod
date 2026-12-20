@@ -1,11 +1,11 @@
-module github.com/nedpals/playground/pbssr/nodejs
+module github.com/nedpals/pbssr/nodejs
 
 go 1.27.0
 
 require (
 	github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd
 	github.com/dop251/goja_nodejs v0.0.0-20260212111938-1f56ff5bcf14
-	github.com/nedpals/playground/pbssr v0.0.0
+	github.com/nedpals/pbssr v0.1.0
 )
 
 require (
@@ -17,5 +17,3 @@ require (
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
-
-replace github.com/nedpals/playground/pbssr => ..

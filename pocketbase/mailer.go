@@ -9,7 +9,7 @@ import (
 	"maps"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/email"
+	"github.com/nedpals/pbssr/email"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/mailer"
 )

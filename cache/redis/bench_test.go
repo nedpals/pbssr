@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	pbredis "github.com/nedpals/playground/pbssr/cache/redis"
-	"github.com/nedpals/playground/pbssr/internal/cachebench"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	pbredis "github.com/nedpals/pbssr/cache/redis"
+	"github.com/nedpals/pbssr/internal/cachebench"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func BenchmarkResponseCacheLocalHit(b *testing.B) {

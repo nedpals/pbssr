@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/fetch"
-	httpfixture "github.com/nedpals/playground/pbssr/internal/fixture"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/fetch"
+	httpfixture "github.com/nedpals/pbssr/internal/fixture"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 type checkOptions struct {

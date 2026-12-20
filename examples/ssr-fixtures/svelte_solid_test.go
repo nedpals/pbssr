@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/asynccontext"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/asynccontext"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func newFixtureSite(t *testing.T, framework string) *httptest.Server {

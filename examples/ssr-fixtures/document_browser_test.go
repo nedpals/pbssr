@@ -1,14 +1,14 @@
 package ssrfixtures_test
 
 import (
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 )
 
 func TestDocumentBrowser(t *testing.T) {

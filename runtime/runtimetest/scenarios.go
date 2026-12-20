@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 // Gate is a one-shot channel barrier for deterministic synchronization between

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr/email"
-	"github.com/nedpals/playground/pbssr/email/emailtest"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/email"
+	"github.com/nedpals/pbssr/email/emailtest"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 type welcomeProps struct {

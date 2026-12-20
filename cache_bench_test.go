@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/internal/cachebench"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/internal/cachebench"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func newBenchCacheBundle(b *testing.B, size int) string {

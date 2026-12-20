@@ -1,12 +1,12 @@
-module github.com/nedpals/playground/pbssr/examples/extensions
+module github.com/nedpals/pbssr/examples/extensions
 
 go 1.27.0
 
 require (
 	github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd
 	github.com/dop251/goja_nodejs v0.0.0-20260212111938-1f56ff5bcf14
-	github.com/nedpals/playground/pbssr v0.0.0
-	github.com/nedpals/playground/pbssr/nodejs v0.0.0
+	github.com/nedpals/pbssr v0.1.0
+	github.com/nedpals/pbssr/nodejs v0.1.0
 )
 
 require (
@@ -20,6 +20,6 @@ require (
 )
 
 replace (
-	github.com/nedpals/playground/pbssr => ../..
-	github.com/nedpals/playground/pbssr/nodejs => ../../nodejs
+	github.com/nedpals/pbssr => ../..
+	github.com/nedpals/pbssr/nodejs => ../../nodejs
 )

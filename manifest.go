@@ -3,7 +3,7 @@ package pbssr
 import (
 	"io/fs"
 
-	"github.com/nedpals/playground/pbssr/internal/manifest"
+	"github.com/nedpals/pbssr/internal/manifest"
 )
 
 // Canonical per-target manifest paths relative to the build output root.

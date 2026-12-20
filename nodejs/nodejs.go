@@ -51,8 +51,8 @@ import (
 	"github.com/dop251/goja_nodejs/require"
 	nodeurl "github.com/dop251/goja_nodejs/url"
 	"github.com/dop251/goja_nodejs/util"
-	"github.com/nedpals/playground/pbssr/asynccontext"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/asynccontext"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 var (

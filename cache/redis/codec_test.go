@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 )
 
 func TestCodecRoundTripAndDefensiveCopy(t *testing.T) {

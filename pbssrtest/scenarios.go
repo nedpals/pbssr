@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/runtime/runtimetest"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/runtime/runtimetest"
 )
 
 // Scenario identifies an explicit SSR VM execution lifecycle mode for

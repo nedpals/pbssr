@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/internal/entry"
-	"github.com/nedpals/playground/pbssr/internal/execution"
+	"github.com/nedpals/pbssr/internal/entry"
+	"github.com/nedpals/pbssr/internal/execution"
 )
 
 const defaultRenderTimeout = 3 * time.Second

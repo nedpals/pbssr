@@ -2,7 +2,7 @@ package pbssr_test
 
 import (
 	"errors"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nedpals/playground/pbssr"
+	"github.com/nedpals/pbssr"
 )
 
 const originBundle = `globalThis.__PB_SSR__ = {

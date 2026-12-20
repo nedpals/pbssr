@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/asynccontext"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/asynccontext"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func runContractInGoja(t *testing.T, contractSrc []byte) map[string]any {

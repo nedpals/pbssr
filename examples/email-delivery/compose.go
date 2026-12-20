@@ -13,7 +13,7 @@ import (
 	"net/textproto"
 	"strings"
 
-	"github.com/nedpals/playground/pbssr/email"
+	"github.com/nedpals/pbssr/email"
 	"github.com/resend/resend-go/v3"
 	gomail "github.com/wneessen/go-mail"
 )

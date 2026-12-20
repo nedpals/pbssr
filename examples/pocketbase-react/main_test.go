@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	pbadapter "github.com/nedpals/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"

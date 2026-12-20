@@ -2,7 +2,7 @@ package pbssr
 
 import (
 	"errors"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 	"net/http"
 	"net/http/httptest"
 	"strings"

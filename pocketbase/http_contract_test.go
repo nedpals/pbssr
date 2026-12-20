@@ -11,9 +11,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nedpals/playground/pbssr"
-	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	pbadapter "github.com/nedpals/pbssr/pocketbase"
+	"github.com/nedpals/pbssr/runtime"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 	"github.com/pocketbase/pocketbase/tools/router"

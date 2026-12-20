@@ -8,10 +8,10 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	"github.com/nedpals/playground/pbssr/asynccontext"
-	"github.com/nedpals/playground/pbssr/fetch"
-	pbruntime "github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/asynccontext"
+	"github.com/nedpals/pbssr/fetch"
+	pbruntime "github.com/nedpals/pbssr/runtime"
 )
 
 func TestRootConfigValidationUniformLimits(t *testing.T) {

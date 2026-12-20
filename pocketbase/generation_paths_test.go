@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	pbadapter "github.com/nedpals/playground/pbssr/pocketbase"
+	pbadapter "github.com/nedpals/pbssr/pocketbase"
 	"github.com/pocketbase/pocketbase/tests"
 )
 

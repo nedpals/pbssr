@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/internal/httpcontract"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/internal/httpcontract"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 const (

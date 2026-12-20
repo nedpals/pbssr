@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nedpals/playground/pbssr"
-	pbruntime "github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr"
+	pbruntime "github.com/nedpals/pbssr/runtime"
 	xhtml "golang.org/x/net/html"
 )
 

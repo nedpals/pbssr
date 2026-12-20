@@ -16,7 +16,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 const counterJS = `let n=0; globalThis.__PB_SSR__={fetch(){return new Response(String(++n))}}`

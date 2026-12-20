@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/matched"
+	"github.com/nedpals/pbssr/examples/ssr-fixtures/internal/matched"
 )
 
 func TestRenderMatchesFixtureSemantics(t *testing.T) {

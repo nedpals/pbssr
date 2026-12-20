@@ -8,11 +8,11 @@ import (
 	"log"
 
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/nedpals/playground/pbssr/examples/extensions/asyncmod"
-	"github.com/nedpals/playground/pbssr/examples/extensions/kvmod"
-	"github.com/nedpals/playground/pbssr/examples/extensions/syncmod"
-	"github.com/nedpals/playground/pbssr/nodejs"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/examples/extensions/asyncmod"
+	"github.com/nedpals/pbssr/examples/extensions/kvmod"
+	"github.com/nedpals/pbssr/examples/extensions/syncmod"
+	"github.com/nedpals/pbssr/nodejs"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 //go:embed js/entry.cjs

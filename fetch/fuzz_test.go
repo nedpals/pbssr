@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dop251/goja"
-	"github.com/nedpals/playground/pbssr/runtime"
+	"github.com/nedpals/pbssr/runtime"
 )
 
 func FuzzNormalizeFetchURL(f *testing.F) {
