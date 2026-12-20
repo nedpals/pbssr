@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/nedpals/playground/pbssr/cache/redis
+cpu: Apple M3
+BenchmarkResponseCacheLargeRedisReplicaHit-4   	     619	    951470 ns/op	    487677 page-B	 1971203 B/op	      82 allocs/op
+BenchmarkResponseCacheLargeRedisReplicaHit-4   	     628	    954867 ns/op	    487677 page-B	 1971192 B/op	      82 allocs/op
+BenchmarkResponseCacheLargeRedisReplicaHit-4   	     604	   1142631 ns/op	    487677 page-B	 1971237 B/op	      82 allocs/op
+BenchmarkResponseCacheLargeRedisReplicaHit-4   	     630	    968429 ns/op	    487677 page-B	 1971223 B/op	      82 allocs/op
+BenchmarkResponseCacheLargeRedisReplicaHit-4   	     622	    961744 ns/op	    487677 page-B	 1971203 B/op	      82 allocs/op
+PASS
+ok  	github.com/nedpals/playground/pbssr/cache/redis	4.409s

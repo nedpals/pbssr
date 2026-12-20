@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/nedpals/playground/pbssr
+cpu: Apple M3
+BenchmarkResponseCacheLargeLocalHit-4   	  527914	      1129 ns/op	    487677 page-B	    1240 B/op	      19 allocs/op
+BenchmarkResponseCacheLargeLocalHit-4   	  525633	      1131 ns/op	    487677 page-B	    1240 B/op	      19 allocs/op
+BenchmarkResponseCacheLargeLocalHit-4   	  527503	      1145 ns/op	    487677 page-B	    1240 B/op	      19 allocs/op
+BenchmarkResponseCacheLargeLocalHit-4   	  519669	      1129 ns/op	    487677 page-B	    1240 B/op	      19 allocs/op
+BenchmarkResponseCacheLargeLocalHit-4   	  526226	      1298 ns/op	    487677 page-B	    1240 B/op	      19 allocs/op
+PASS
+ok  	github.com/nedpals/playground/pbssr	4.346s

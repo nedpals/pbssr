@@ -175,7 +175,7 @@ func cellURL(base string, c cell) string {
 	}
 	q := u.Query()
 	q.Set("renderer", c.renderer)
-	q.Set("limit", strconv.Itoa(c.items))
+	q.Set("items", strconv.Itoa(c.items))
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -346,6 +346,7 @@ func runPBSSRMode(opts options, displayMode, serverMode string, expected map[str
 		"-addr", "127.0.0.1:0",
 		"-mode", serverMode,
 		"-bundles", filepath.Join(opts.fixturesDir, "dist"),
+		"-variants", "react,preact,plain",
 	)
 	cmd.Dir = opts.fixturesDir
 	proc, err := startProcess("pbssr-"+serverMode, cmd)
@@ -403,7 +404,12 @@ func runNodeMode(opts options, expected map[string][]byte) ([]latencyResult, mem
 	}
 	defer apiProc.stop()
 
-	nodeCmd := exec.Command(opts.nodeBin, opts.sidecarScript, "--api-url", apiProc.url, "--port", "0")
+	nodeCmd := exec.Command(opts.nodeBin, opts.sidecarScript,
+		"--api-url", apiProc.url,
+		"--port", "0",
+		"--variants", "react,preact,plain",
+	)
+	nodeCmd.Env = append(os.Environ(), "NODE_ENV=production")
 	nodeCmd.Dir = opts.fixturesDir
 	nodeProc, err := startProcess("node-sidecar", nodeCmd)
 	if err != nil {

@@ -1,6 +1,7 @@
 package benchfixture
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -57,30 +58,100 @@ func BuildPayload(count int) Payload {
 	}
 }
 
+// BuildEscapingPayload generates the deterministic escaping-heavy Unicode
+// fixture used by the SSR escaping tests.
+func BuildEscapingPayload(count int) Payload {
+	items := make([]Item, count)
+	for i := range items {
+		id := i + 1
+		items[i] = Item{
+			ID:       id,
+			Title:    fmt.Sprintf("Field <Gear> & \"Model\" 'é' %04d 🧵🚀 東京", id),
+			Category: `Outdoor & <Camp> "Gear" 'Café' 中文`,
+			Price:    float64(19+id%480) + float64(id%100)/100,
+			Rating:   float64(30+id%20) / 10,
+			Stock:    id % 37,
+			Summary:  `Lightweight <b>carry</b> & "weather" 'ready' </script><img src=x onerror=alert(1)> Café naïve 日本語 🔥`,
+		}
+	}
+	return Payload{
+		GeneratedAt: `2026-12-15T00:00:00.000Z & "<safe>" '東京'`,
+		Total:       count,
+		Items:       items,
+	}
+}
+
 // MarshalPayload returns the compact JSON encoding of payload.
 func MarshalPayload(payload Payload) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
-type apiFixture struct {
-	mu   sync.RWMutex
-	raws map[int][]byte
+// MarshalPayloadNoEscapeHTML returns compact JSON with literal HTML-sensitive
+// characters, matching the escaping-heavy fixture API payload.
+func MarshalPayloadNoEscapeHTML(payload Payload) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(payload); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// NewAPIHandler serves GET /api/items. The optional limit query selects the
-// number of items, defaulting to 1000. Known benchmark sizes are serialized
-// once at construction so the handler does not allocate per request.
-func NewAPIHandler() http.Handler {
-	known := []int{20, 1000}
-	raws := make(map[int][]byte, len(known))
-	for _, count := range known {
-		raw, err := MarshalPayload(BuildPayload(count))
-		if err != nil {
-			panic(err)
+type payloadKey struct {
+	items   int
+	charset string
+}
+
+type apiFixture struct {
+	raws map[payloadKey][]byte
+}
+
+var knownItemCounts = []int{20, 100, 1000}
+
+var (
+	payloadCacheOnce sync.Once
+	payloadCache     map[payloadKey][]byte
+)
+
+func cachedPayloads() map[payloadKey][]byte {
+	payloadCacheOnce.Do(func() {
+		raws := make(map[payloadKey][]byte, len(knownItemCounts)*2)
+		for _, count := range knownItemCounts {
+			raw, err := MarshalPayload(BuildPayload(count))
+			if err != nil {
+				panic(err)
+			}
+			raws[payloadKey{items: count}] = raw
+			escaped, err := MarshalPayloadNoEscapeHTML(BuildEscapingPayload(count))
+			if err != nil {
+				panic(err)
+			}
+			raws[payloadKey{items: count, charset: "escape"}] = escaped
 		}
-		raws[count] = raw
+		payloadCache = raws
+	})
+	return payloadCache
+}
+
+// RawPayload returns the pre-serialized API payload bytes for a known item
+// count and charset. The returned slice is read-only.
+func RawPayload(count int, charset string) ([]byte, bool) {
+	if charset != "" && charset != "escape" {
+		return nil, false
 	}
-	f := &apiFixture{raws: raws}
+	raw, ok := cachedPayloads()[payloadKey{items: count, charset: charset}]
+	return raw, ok
+}
+
+// NewAPIHandler serves GET /api/items. The items query selects a genuine
+// 20-, 100-, or 1,000-item payload (default 1000); the limit query is left to
+// the renderer so limited output after loading the full payload stays
+// distinguishable from a genuinely small input. charset=escape selects the
+// deterministic escaping-heavy payload. Known payloads are serialized once at
+// construction so the handler does not allocate per request.
+func NewAPIHandler() http.Handler {
+	f := &apiFixture{raws: cachedPayloads()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/items", f.serveItems)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -99,38 +170,26 @@ func (f *apiFixture) serveItems(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	query := r.URL.Query()
 	count := 1000
-	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
-		parsed, err := strconv.Atoi(rawLimit)
+	if rawCount := query.Get("items"); rawCount != "" {
+		parsed, err := strconv.Atoi(rawCount)
 		if err != nil || parsed <= 0 {
-			http.Error(w, "invalid limit", http.StatusBadRequest)
+			http.Error(w, "invalid items", http.StatusBadRequest)
 			return
 		}
 		count = parsed
 	}
-	raw := f.rawFor(count)
+	charset := ""
+	if query.Get("charset") == "escape" {
+		charset = "escape"
+	}
+	raw, ok := f.raws[payloadKey{items: count, charset: charset}]
+	if !ok {
+		http.Error(w, "unknown items", http.StatusBadRequest)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	_, _ = w.Write(raw)
-}
-
-func (f *apiFixture) rawFor(count int) []byte {
-	f.mu.RLock()
-	raw, ok := f.raws[count]
-	f.mu.RUnlock()
-	if ok {
-		return raw
-	}
-	encoded, err := MarshalPayload(BuildPayload(count))
-	if err != nil {
-		return nil
-	}
-	f.mu.Lock()
-	if existing, ok := f.raws[count]; ok {
-		f.mu.Unlock()
-		return existing
-	}
-	f.raws[count] = encoded
-	f.mu.Unlock()
-	return encoded
 }

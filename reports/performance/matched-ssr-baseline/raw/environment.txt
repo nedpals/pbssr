@@ -1,0 +1,57 @@
+date=2026-12-20T01:48:59Z
+git_commit=bbdf4f93ac0447061c5f2b4a2c982a7a66b24c1f
+git_branch=bench/pbssr-matched-ssr-baseline
+go_version=go version go1.27.0 darwin/arm64
+goja_version=v0.0.0-20261217183848-33019b5bd0fd
+node_version=v24.18.0
+pnpm_version=11.9.0
+redis_version=Redis server v=8.10.1 sha=00000000:1 malloc=libc bits=64 build=81870544b30d700a
+os=Darwin 23.6.0 arm64
+macos=14.6.1
+cpu_brand=Apple M3
+cpu_count=8
+load1={ 4.06 3.65 3.31 }
+gomaxprocs=4
+matched_runs=3
+matched_duration=2s
+cache_duration=1s
+engine_iters=30 engine_runs=3
+go_benchtime=500ms go_bench_count=3
+profile_iters=20 profile_warmup=2
+cache_benchtime=500ms cache_count=5
+node_env=production (enforced by bench-node-sidecar.mjs and bench-node-engine.mjs)
+bundle_define=process.env.NODE_ENV="production" (examples/ssr-fixtures/build.mjs)
+pnpm_lock_sha256=33118fe6f0ddc9fa175e469142215b60a80f878dc1cfe9fcc3c907c006e048af
+go_sum_sha256=be022d8e8a14f03960dccb473917db4971a2e0b5f5994d5c44b8baeaffb100cd
+redis_go_sum_sha256=b24ca23912757dd2b5b2dc1691b7559db81009198775d304ea1b10d9b3b72422
+pbssr_server_binary_bytes=24584786
+go_api_binary_bytes=9396178
+node_binary=/Users/ned/.asdf/installs/nodejs/24.18.0/bin/node
+node_binary_bytes=120965360
+fixture_bundle_bytes:
+  dist/items-1000.cjs=608269
+  dist/items-1000-preact.cjs=35841
+  dist/items-1000-preact-precompiled.cjs=37570
+  dist/items-1000-plain.cjs=5875
+  dist/items-1000-plain-fast.cjs=7277
+  dist/items-1000-vue.cjs=292443
+  dist/items-1000-stream.cjs=607500
+  dist/items-svelte/server/ssr/entry-server.cjs=69228
+  dist/items-solid/server/ssr/entry-server.cjs=105576
+fixture_bundle_total_bytes=1769579
+node_framework_versions:
+  react=19.3.1
+  react-dom=19.3.1
+  preact=10.29.8
+  preact-render-to-string=6.8.3
+  svelte=5.61.1
+  solid-js=1.9.21
+  vue=3.5.47
+  @vue/server-renderer=3.5.47
+  vite=6.4.6
+  esbuild=0.25.12
+  typescript=5.9.3
+  @sveltejs/vite-plugin-svelte=6.2.4
+  vite-plugin-solid=2.11.10
+post_run_date=2026-12-20T02:05:35Z
+post_run_load={ 2.36 2.97 3.40 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nedpals/playground/pbssr/internal/cachebench"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
 
@@ -157,4 +158,43 @@ func BenchmarkResponseCachePurge(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func BenchmarkResponseCacheLargeLocalHit(b *testing.B) {
+	r := New(Config{
+		Runtime: runtime.Config{
+			Bundle: runtime.BundleBytes("entry.cjs", []byte(cachebench.BundleSource())),
+		},
+	})
+	defer r.Close()
+	c := NewResponseCache(r, CacheConfig{TTL: time.Hour})
+	defer c.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/items", nil)
+	opts := FetchOptions{Origin: "https://example.com"}
+	res, status, err := c.FetchWithStatus(req, opts)
+	if err != nil || status != CacheMiss {
+		b.Fatalf("warm cache: status=%q err=%v", status, err)
+	}
+	bodyLen, readErr := io.Copy(io.Discard, res.Body)
+	closeErr := res.Body.Close()
+	if readErr != nil || closeErr != nil || res.StatusCode != http.StatusOK || bodyLen == 0 {
+		b.Fatalf("warm cache read: status=%d bytes=%d readErr=%v closeErr=%v", res.StatusCode, bodyLen, readErr, closeErr)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, status, err := c.FetchWithStatus(req, opts)
+		if err != nil || status != CacheHit {
+			b.Fatalf("hit: status=%q err=%v", status, err)
+		}
+		n, readErr := io.Copy(io.Discard, res.Body)
+		closeErr := res.Body.Close()
+		if readErr != nil || closeErr != nil || res.StatusCode != http.StatusOK || n != bodyLen {
+			b.Fatalf("hit read: status=%d bytes=%d want=%d readErr=%v closeErr=%v", res.StatusCode, n, bodyLen, readErr, closeErr)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(bodyLen), "page-B")
 }

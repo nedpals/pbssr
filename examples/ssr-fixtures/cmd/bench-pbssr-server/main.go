@@ -15,6 +15,7 @@ import (
 
 	"github.com/nedpals/playground/pbssr"
 	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/benchfixture"
+	"github.com/nedpals/playground/pbssr/examples/ssr-fixtures/internal/matched"
 	"github.com/nedpals/playground/pbssr/fetch"
 	"github.com/nedpals/playground/pbssr/runtime"
 )
@@ -70,15 +71,15 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address")
 	mode := flag.String("mode", "fresh", "execution mode: fresh, pooled, or cache")
 	bundlesDir := flag.String("bundles", "dist", "directory containing built fixture bundles")
+	variantList := flag.String("variants", "all", "comma-separated fixture variants to load")
 	flag.Parse()
 
-	bundles := map[string]string{
-		"react":  filepath.Join(*bundlesDir, "items-1000.cjs"),
-		"preact": filepath.Join(*bundlesDir, "items-1000-preact.cjs"),
-		"plain":  filepath.Join(*bundlesDir, "items-1000-plain.cjs"),
+	variants, err := matched.ParseVariantList(*variantList, true)
+	if err != nil {
+		log.Fatalf("select variants: %v", err)
 	}
 	api := benchfixture.NewAPIHandler()
-	entries := make(map[string]*rendererEntry, len(bundles))
+	entries := make(map[string]*rendererEntry, len(variants))
 	defer func() {
 		for _, entry := range entries {
 			if entry.cache != nil {
@@ -87,13 +88,14 @@ func main() {
 			_ = entry.renderer.Close()
 		}
 	}()
-	for name, bundlePath := range bundles {
+	for _, variant := range variants {
+		bundlePath := filepath.Join(*bundlesDir, variant.Bundle)
 		r, err := newRenderer(bundlePath, *mode, api)
 		if err != nil {
-			log.Fatalf("create %s renderer: %v", name, err)
+			log.Fatalf("create %s renderer: %v", variant.Name, err)
 		}
 		entry := &rendererEntry{renderer: r}
-		if *mode == "cache" {
+		if *mode == "cache" && variant.Name != matched.StreamVariant.Name {
 			entry.cache = pbssr.NewResponseCache(r, pbssr.CacheConfig{
 				Allow: func(req *http.Request) bool {
 					return req.Method == http.MethodGet && req.URL.Path == "/render"
@@ -101,7 +103,7 @@ func main() {
 				TTL: time.Hour,
 			})
 		}
-		entries[name] = entry
+		entries[variant.Name] = entry
 	}
 
 	ln, err := net.Listen("tcp", *addr)
@@ -114,6 +116,13 @@ func main() {
 		entry, ok := entries[name]
 		if !ok {
 			http.Error(w, "unknown renderer", http.StatusBadRequest)
+			return
+		}
+		if name == "stream" {
+			if err := entry.renderer.ServeFetch(w, req, pbssr.FetchOptions{}); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			return
 		}
 		var (
@@ -140,6 +149,9 @@ func main() {
 			w.Header().Set("X-Bench-Cache", string(cacheStatus))
 		}
 		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
+		if serverTiming := res.Header.Get("Server-Timing"); serverTiming != "" {
+			w.Header().Set("Server-Timing", serverTiming)
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(res.StatusCode)
 		_, _ = w.Write(body)

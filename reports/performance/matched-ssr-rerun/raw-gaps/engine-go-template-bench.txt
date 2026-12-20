@@ -1,0 +1,36 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/nedpals/playground/pbssr/examples/ssr-fixtures
+cpu: Apple M3
+BenchmarkMatchedEngine/go-template/genuine-20/ascii-4         	    6195	     94836 ns/op	      3991 json-B	     10081 page-B	   63393 B/op	    1275 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-20/ascii-4         	    6271	     95151 ns/op	      3991 json-B	     10081 page-B	   63434 B/op	    1275 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-20/ascii-4         	    6244	     95035 ns/op	      3991 json-B	     10081 page-B	   63432 B/op	    1275 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-100/ascii-4        	    1326	    465913 ns/op	     19768 json-B	     49023 page-B	  301296 B/op	    6210 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-100/ascii-4        	    1305	    465676 ns/op	     19768 json-B	     49023 page-B	  299624 B/op	    6210 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-100/ascii-4        	    1309	    453799 ns/op	     19768 json-B	     49023 page-B	  298916 B/op	    6210 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-1000/ascii-4       	     130	   4554754 ns/op	    198668 json-B	    489913 page-B	 4326848 B/op	   62416 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-1000/ascii-4       	     130	   4531370 ns/op	    198668 json-B	    489913 page-B	 4319151 B/op	   62414 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-1000/ascii-4       	     130	   4553641 ns/op	    198668 json-B	    489913 page-B	 4319718 B/op	   62415 allocs/op
+BenchmarkMatchedEngine/go-template/limit-20/ascii-4           	     831	    732474 ns/op	    198668 json-B	     10085 page-B	  269007 B/op	    3084 allocs/op
+BenchmarkMatchedEngine/go-template/limit-20/ascii-4           	     835	    718795 ns/op	    198668 json-B	     10085 page-B	  268894 B/op	    3084 allocs/op
+BenchmarkMatchedEngine/go-template/limit-20/ascii-4           	     831	    734756 ns/op	    198668 json-B	     10085 page-B	  269001 B/op	    3084 allocs/op
+BenchmarkMatchedEngine/go-template/limit-100/ascii-4          	     583	   1026978 ns/op	    198668 json-B	     49025 page-B	  488186 B/op	    7869 allocs/op
+BenchmarkMatchedEngine/go-template/limit-100/ascii-4          	     584	   1024291 ns/op	    198668 json-B	     49025 page-B	  486597 B/op	    7869 allocs/op
+BenchmarkMatchedEngine/go-template/limit-100/ascii-4          	     586	   1045281 ns/op	    198668 json-B	     49025 page-B	  489326 B/op	    7870 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-20/escape-4        	    4694	    127477 ns/op	      5821 json-B	     17080 page-B	  112541 B/op	    1447 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-20/escape-4        	    4472	    126323 ns/op	      5821 json-B	     17080 page-B	  112406 B/op	    1447 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-20/escape-4        	    4606	    127441 ns/op	      5821 json-B	     17080 page-B	  112381 B/op	    1447 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-100/escape-4       	     967	    617236 ns/op	     28837 json-B	     83700 page-B	  547762 B/op	    7036 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-100/escape-4       	     993	    598072 ns/op	     28837 json-B	     83700 page-B	  549556 B/op	    7037 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-100/escape-4       	     967	    607690 ns/op	     28837 json-B	     83700 page-B	  548143 B/op	    7037 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-1000/escape-4      	     100	   5904555 ns/op	    289187 json-B	    835990 page-B	 8478689 B/op	   70597 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-1000/escape-4      	     100	   6039915 ns/op	    289187 json-B	    835990 page-B	 8514070 B/op	   70598 allocs/op
+BenchmarkMatchedEngine/go-template/genuine-1000/escape-4      	      96	   6072193 ns/op	    289187 json-B	    835990 page-B	 8489194 B/op	   70598 allocs/op
+BenchmarkMatchedEngine/go-template/limit-20/escape-4          	     504	   1186611 ns/op	    289187 json-B	     17084 page-B	  573828 B/op	    5377 allocs/op
+BenchmarkMatchedEngine/go-template/limit-20/escape-4          	     495	   1207262 ns/op	    289187 json-B	     17084 page-B	  574979 B/op	    5377 allocs/op
+BenchmarkMatchedEngine/go-template/limit-20/escape-4          	     507	   1203023 ns/op	    289187 json-B	     17084 page-B	  574487 B/op	    5377 allocs/op
+BenchmarkMatchedEngine/go-template/limit-100/escape-4         	     386	   1548890 ns/op	    289187 json-B	     83702 page-B	  984209 B/op	   10644 allocs/op
+BenchmarkMatchedEngine/go-template/limit-100/escape-4         	     385	   1551190 ns/op	    289187 json-B	     83702 page-B	  987107 B/op	   10645 allocs/op
+BenchmarkMatchedEngine/go-template/limit-100/escape-4         	     370	   1783670 ns/op	    289187 json-B	     83702 page-B	  987834 B/op	   10645 allocs/op
+PASS
+ok  	github.com/nedpals/playground/pbssr/examples/ssr-fixtures	22.371s

@@ -1,0 +1,94 @@
+=== RUN   TestProfileMatchedEngine
+    matched_ssr_test.go:316: matched-goja variant=react case=genuine-20 charset=ascii wall-p50=3.346ms body=10257
+    matched_ssr_test.go:316: matched-goja variant=preact case=genuine-20 charset=ascii wall-p50=1.760ms body=10081
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=genuine-20 charset=ascii wall-p50=0.581ms body=10081
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=genuine-20 charset=ascii wall-p50=0.409ms body=10097
+    matched_ssr_test.go:316: matched-goja variant=svelte case=genuine-20 charset=ascii wall-p50=0.379ms body=10294
+    matched_ssr_test.go:316: matched-goja variant=solid case=genuine-20 charset=ascii wall-p50=0.431ms body=10732
+    matched_ssr_test.go:316: matched-goja variant=plain case=genuine-20 charset=ascii wall-p50=0.251ms body=10081
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=genuine-20 charset=ascii wall-p50=0.265ms body=10081
+    matched_ssr_test.go:354: matched-go-template case=genuine-20 charset=ascii wall-p50=0.099ms body=10081
+    matched_ssr_test.go:316: matched-goja variant=react case=genuine-100 charset=ascii wall-p50=14.483ms body=49839
+    matched_ssr_test.go:316: matched-goja variant=preact case=genuine-100 charset=ascii wall-p50=7.647ms body=49023
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=genuine-100 charset=ascii wall-p50=2.204ms body=49023
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=genuine-100 charset=ascii wall-p50=1.147ms body=49039
+    matched_ssr_test.go:316: matched-goja variant=svelte case=genuine-100 charset=ascii wall-p50=1.227ms body=49956
+    matched_ssr_test.go:316: matched-goja variant=solid case=genuine-100 charset=ascii wall-p50=1.569ms body=52235
+    matched_ssr_test.go:316: matched-goja variant=plain case=genuine-100 charset=ascii wall-p50=0.799ms body=49023
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=genuine-100 charset=ascii wall-p50=0.800ms body=49023
+    matched_ssr_test.go:354: matched-go-template case=genuine-100 charset=ascii wall-p50=0.444ms body=49023
+    matched_ssr_test.go:316: matched-goja variant=react case=genuine-1000 charset=ascii wall-p50=151.972ms body=497929
+    matched_ssr_test.go:316: matched-goja variant=preact case=genuine-1000 charset=ascii wall-p50=84.064ms body=489913
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=genuine-1000 charset=ascii wall-p50=20.767ms body=489913
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=genuine-1000 charset=ascii wall-p50=9.472ms body=489929
+    matched_ssr_test.go:316: matched-goja variant=svelte case=genuine-1000 charset=ascii wall-p50=10.455ms body=498946
+    matched_ssr_test.go:316: matched-goja variant=solid case=genuine-1000 charset=ascii wall-p50=14.446ms body=522826
+    matched_ssr_test.go:316: matched-goja variant=plain case=genuine-1000 charset=ascii wall-p50=6.941ms body=489913
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=genuine-1000 charset=ascii wall-p50=6.982ms body=489913
+    matched_ssr_test.go:354: matched-go-template case=genuine-1000 charset=ascii wall-p50=4.355ms body=489913
+    matched_ssr_test.go:316: matched-goja variant=react case=limit-20 charset=ascii wall-p50=7.699ms body=10261
+    matched_ssr_test.go:316: matched-goja variant=preact case=limit-20 charset=ascii wall-p50=6.110ms body=10085
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=limit-20 charset=ascii wall-p50=5.066ms body=10085
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=limit-20 charset=ascii wall-p50=4.940ms body=10101
+    matched_ssr_test.go:316: matched-goja variant=svelte case=limit-20 charset=ascii wall-p50=4.795ms body=10298
+    matched_ssr_test.go:316: matched-goja variant=solid case=limit-20 charset=ascii wall-p50=4.857ms body=10736
+    matched_ssr_test.go:316: matched-goja variant=plain case=limit-20 charset=ascii wall-p50=4.715ms body=10085
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=limit-20 charset=ascii wall-p50=4.682ms body=10085
+    matched_ssr_test.go:354: matched-go-template case=limit-20 charset=ascii wall-p50=0.706ms body=10085
+    matched_ssr_test.go:316: matched-goja variant=react case=limit-100 charset=ascii wall-p50=18.919ms body=49841
+    matched_ssr_test.go:316: matched-goja variant=preact case=limit-100 charset=ascii wall-p50=11.801ms body=49025
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=limit-100 charset=ascii wall-p50=6.407ms body=49025
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=limit-100 charset=ascii wall-p50=5.343ms body=49041
+    matched_ssr_test.go:316: matched-goja variant=svelte case=limit-100 charset=ascii wall-p50=5.399ms body=49958
+    matched_ssr_test.go:316: matched-goja variant=solid case=limit-100 charset=ascii wall-p50=5.817ms body=52237
+    matched_ssr_test.go:316: matched-goja variant=plain case=limit-100 charset=ascii wall-p50=5.056ms body=49025
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=limit-100 charset=ascii wall-p50=4.947ms body=49025
+    matched_ssr_test.go:354: matched-go-template case=limit-100 charset=ascii wall-p50=1.014ms body=49025
+    matched_ssr_test.go:316: matched-goja variant=react case=genuine-20 charset=escape wall-p50=4.171ms body=17500
+    matched_ssr_test.go:316: matched-goja variant=preact case=genuine-20 charset=escape wall-p50=2.769ms body=16351
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=genuine-20 charset=escape wall-p50=1.615ms body=16351
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=genuine-20 charset=escape wall-p50=1.399ms body=17218
+    matched_ssr_test.go:316: matched-goja variant=svelte case=genuine-20 charset=escape wall-p50=0.661ms body=15964
+    matched_ssr_test.go:316: matched-goja variant=solid case=genuine-20 charset=escape wall-p50=0.712ms body=16399
+    matched_ssr_test.go:316: matched-goja variant=plain case=genuine-20 charset=escape wall-p50=1.260ms body=17202
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=genuine-20 charset=escape wall-p50=0.632ms body=17202
+    matched_ssr_test.go:354: matched-go-template case=genuine-20 charset=escape wall-p50=0.115ms body=17080
+    matched_ssr_test.go:316: matched-goja variant=react case=genuine-100 charset=escape wall-p50=20.101ms body=85720
+    matched_ssr_test.go:316: matched-goja variant=preact case=genuine-100 charset=escape wall-p50=12.647ms body=80091
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=genuine-100 charset=escape wall-p50=6.948ms body=80091
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=genuine-100 charset=escape wall-p50=6.273ms body=84318
+    matched_ssr_test.go:316: matched-goja variant=svelte case=genuine-100 charset=escape wall-p50=2.708ms body=78024
+    matched_ssr_test.go:316: matched-goja variant=solid case=genuine-100 charset=escape wall-p50=2.937ms body=80300
+    matched_ssr_test.go:316: matched-goja variant=plain case=genuine-100 charset=escape wall-p50=2.558ms body=84302
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=genuine-100 charset=escape wall-p50=2.447ms body=84302
+    matched_ssr_test.go:354: matched-go-template case=genuine-100 charset=escape wall-p50=0.856ms body=83700
+    matched_ssr_test.go:316: matched-goja variant=react case=genuine-1000 charset=escape wall-p50=212.186ms body=856010
+    matched_ssr_test.go:316: matched-goja variant=preact case=genuine-1000 charset=escape wall-p50=148.530ms body=799981
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=genuine-1000 charset=escape wall-p50=68.713ms body=799981
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=genuine-1000 charset=escape wall-p50=58.535ms body=842008
+    matched_ssr_test.go:316: matched-goja variant=svelte case=genuine-1000 charset=escape wall-p50=24.269ms body=779014
+    matched_ssr_test.go:316: matched-goja variant=solid case=genuine-1000 charset=escape wall-p50=29.171ms body=802891
+    matched_ssr_test.go:316: matched-goja variant=plain case=genuine-1000 charset=escape wall-p50=24.402ms body=841992
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=genuine-1000 charset=escape wall-p50=24.806ms body=841992
+    matched_ssr_test.go:354: matched-go-template case=genuine-1000 charset=escape wall-p50=5.467ms body=835990
+    matched_ssr_test.go:316: matched-goja variant=react case=limit-20 charset=escape wall-p50=9.552ms body=17504
+    matched_ssr_test.go:316: matched-goja variant=preact case=limit-20 charset=escape wall-p50=8.614ms body=16355
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=limit-20 charset=escape wall-p50=6.857ms body=16355
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=limit-20 charset=escape wall-p50=6.754ms body=17222
+    matched_ssr_test.go:316: matched-goja variant=svelte case=limit-20 charset=escape wall-p50=5.944ms body=15968
+    matched_ssr_test.go:316: matched-goja variant=solid case=limit-20 charset=escape wall-p50=6.124ms body=16403
+    matched_ssr_test.go:316: matched-goja variant=plain case=limit-20 charset=escape wall-p50=5.855ms body=17206
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=limit-20 charset=escape wall-p50=5.984ms body=17206
+    matched_ssr_test.go:354: matched-go-template case=limit-20 charset=escape wall-p50=1.148ms body=17084
+    matched_ssr_test.go:316: matched-goja variant=react case=limit-100 charset=escape wall-p50=25.099ms body=85722
+    matched_ssr_test.go:316: matched-goja variant=preact case=limit-100 charset=escape wall-p50=17.630ms body=80093
+    matched_ssr_test.go:316: matched-goja variant=preact-precompiled case=limit-100 charset=escape wall-p50=12.185ms body=80093
+    matched_ssr_test.go:316: matched-goja variant=vue-sfc case=limit-100 charset=escape wall-p50=10.994ms body=84320
+    matched_ssr_test.go:316: matched-goja variant=svelte case=limit-100 charset=escape wall-p50=7.670ms body=78026
+    matched_ssr_test.go:316: matched-goja variant=solid case=limit-100 charset=escape wall-p50=7.951ms body=80302
+    matched_ssr_test.go:316: matched-goja variant=plain case=limit-100 charset=escape wall-p50=7.503ms body=84304
+    matched_ssr_test.go:316: matched-goja variant=plain-fast case=limit-100 charset=escape wall-p50=7.582ms body=84304
+    matched_ssr_test.go:354: matched-go-template case=limit-100 charset=escape wall-p50=1.486ms body=83702
+--- PASS: TestProfileMatchedEngine (30.55s)
+PASS
+ok  	github.com/nedpals/playground/pbssr/examples/ssr-fixtures	30.895s

@@ -1,0 +1,3 @@
+verify: variants=9 cases=5 charsets=2 records=90 all_equivalent=true elapsed_ms=4218.6
+go_template: cases=10 checks=10 all_present=true
+stream_semantics: checked=10 chunked=true first_chunk_fallback=true

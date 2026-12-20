@@ -1,0 +1,28 @@
+date=2026-12-20T03:21:45Z
+git_commit=4aeaaf84d0a0479cce4bb6100bf37a253d0466b1
+git_branch=bench/pbssr-matched-ssr-baseline
+go_version=go version go1.27.0 darwin/arm64
+node_version=v24.18.0
+pnpm_version=11.9.0
+redis_version=Redis server v=8.10.1 sha=00000000:1 malloc=libc bits=64 build=81870544b30d700a
+os=Darwin 23.6.0 arm64
+cpu=Apple M3
+load_before={ 2.86 3.14 2.87 }
+pnpm_lock_sha256=33118fe6f0ddc9fa175e469142215b60a80f878dc1cfe9fcc3c907c006e048af
+go_sum_sha256=be022d8e8a14f03960dccb473917db4971a2e0b5f5994d5c44b8baeaffb100cd
+redis_go_sum_sha256=b24ca23912757dd2b5b2dc1691b7559db81009198775d304ea1b10d9b3b72422
+pbssr_server_binary_bytes=24585314
+go_api_binary_bytes=9396642
+go_template_binary_bytes=12909650
+fixture_bundles:
+  dist/items-1000.cjs bytes=614218 sha256=421bcbc4927d8014731c1445018576b838c2643b8f0172dcd5a7a606b6711b77
+  dist/items-1000-preact.cjs bytes=41788 sha256=f6bffc6005bbd6da0d754ee3ec22b0776aa3bb039876b88674493685a0ce1e30
+  dist/items-1000-preact-precompiled.cjs bytes=43517 sha256=1bd141c6d818ec6d0588cb385e1911b17b97a51e9f017709bd1ce8a2e1f7d2fb
+  dist/items-1000-plain.cjs bytes=11834 sha256=bc43123f6325cb4638fdc3f9f46e54648778329c03ed036f88e0a15862d34aeb
+  dist/items-1000-plain-fast.cjs bytes=11854 sha256=673ccd3c55137089dcd17df6c1d229cceb9198d247ff7b76e03cad47ae50c438
+  dist/items-1000-vue.cjs bytes=298393 sha256=9990f985570441b2aa169cdc4f56a57fb21807ae301978b5bdcced39ed74f0fa
+  dist/items-1000-stream.cjs bytes=611937 sha256=932df40bc75276af07cf28132cdcebec0584caa2ffeba81ce023baa51826262a
+  dist/items-svelte/server/ssr/entry-server.cjs bytes=75155 sha256=ba5d219657d6363a35b898ea4fc42faf6bd77e587d2e6ff6865f5a7864f21d4d
+  dist/items-solid/server/ssr/entry-server.cjs bytes=111503 sha256=bce1d856baa58f68915f1cc2c6bae1cab7e76391a5b336efc1d90bbd3dbe47bf
+post_date=2026-12-20T03:26:33Z
+load_after={ 4.33 3.33 2.99 }

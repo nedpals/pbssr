@@ -46,6 +46,12 @@ not checks rerun against this checkout.
 - [Node.js SSR sidecar vs PBSSR](performance/node-vs-goja.md) records the
   reproducible benchmark harness, local measurements, and trade-offs for
   PBSSR against a Node.js HTTP SSR sidecar.
+- [Matched Goja and Node SSR baseline](performance/matched-ssr-baseline.md)
+  records the unchanged #278 baseline across shared-bundle renderers, page
+  sizes, engine, HTTP, streaming, and cache workloads.
+- [Matched Goja and Node SSR rerun](performance/matched-ssr-rerun.md) compares
+  the post-#288/#289/#290 measurements against that baseline and records the
+  native Go template, streaming-chunk, cold-VM, and cache allocation evidence.
 
 ## Maintenance
 
