@@ -40,6 +40,8 @@ Run from the repository root using the toolchain versions listed in the [compati
 
 `check.sh` runs the repository's Go, npm, and built frontend fixture checks. `verify-pack.sh` verifies the npm tarball and a temporary external consumer, exercises the resulting Vite bundle through Goja, and checks the offline email examples. `verify-go-module-zip.sh` inspects a committed Git revision and confirms required embedded assets and license files survive Go module ZIP creation. Run the ZIP check against the exact commit intended for tagging, rather than an uncommitted worktree.
 
+`verify-standalone.sh` stages the four modules in a temporary proxy and tests them from clean consumers. It uses the caller's `GOPROXY` for other dependencies when set, or the default public proxy and direct fallback otherwise; its consumer module cache remains isolated.
+
 Real Redis integration tests use `PBSSR_REQUIRE_REDIS=1` and belong in candidate and release evidence after #288. A skipped Redis test is not evidence. Review hosted CI and platform coverage as well. A local macOS pass does not stand in for Linux, Windows, browser, scheduled fuzz, consumer or live deployment checks. Equivalent CI or local platform evidence, including checks on the available OrbStack environment, is acceptable when executed results and missing hosted evidence are recorded. The dated [release verification record](release-verification.md) distinguishes completed checks from open gates; carry its current release gates into each review.
 
 ## Go module distribution
