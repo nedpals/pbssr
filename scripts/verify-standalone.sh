@@ -115,7 +115,8 @@ stage_module github.com/nedpals/pbssr/cache/redis "$src_root/cache/redis"
 
 export GOWORK=off
 export GOMODCACHE="$tmp_dir/modcache"
-export GOPROXY="file://$tmp_dir/proxy,https://proxy.golang.org,direct"
+# Use the staged PBSSR modules first, then the caller's dependency proxy if set.
+export GOPROXY="file://$tmp_dir/proxy,${GOPROXY:-https://proxy.golang.org,direct}"
 export GONOSUMDB="github.com/nedpals/pbssr"
 
 echo "==> Core module: clean external consumer with real Goja render"

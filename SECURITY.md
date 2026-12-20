@@ -8,7 +8,7 @@ Maintainers will acknowledge reports, triage them, and coordinate disclosure wit
 
 ## Supported versions
 
-The `@nedpals/pbssr` npm package is published. Go modules do not yet have tagged releases. The security support policy is:
+The security support policy for published releases is:
 
 - Security fixes target the latest minor series. Older minor series do not receive backports by default.
 - No 1.0 stability or long-term support is promised.

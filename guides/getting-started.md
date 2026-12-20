@@ -1,6 +1,6 @@
 # Get started with SSR
 
-This walkthrough builds a React 19 and Vite frontend and serves it from a Go `net/http` server. At runtime, Goja renders your React tree inside the Go process, dispatches `fetch('/api/hello')` directly to your Go handler with no TCP hop, and runs with zero Node process. Go examples use the canonical module path `github.com/nedpals/pbssr`. The npm package is published; the Go modules do not yet have tagged releases, so the examples use the repository checkout.
+This walkthrough builds a React 19 and Vite frontend and serves it from a Go `net/http` server. At runtime, Goja renders your React tree inside the Go process, dispatches `fetch('/api/hello')` directly to your Go handler with no TCP hop, and runs with zero Node process. Go examples use the canonical module path `github.com/nedpals/pbssr`. The complete examples use the repository checkout.
 
 **Prerequisites:** Go 1.27 or later, Node.js 20 or later (Node 24 in repository CI), and pnpm 11.9.0. See [compatibility](compatibility.md) for tested toolchain and framework versions.
 
