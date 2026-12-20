@@ -7,7 +7,18 @@ for module in . nodejs pocketbase cache/redis examples/vanilla examples/extensio
   (
     cd "$pbssr_root/$module"
     go vet ./...
-    go test -race ./...
+    if [[ "$module" == "cache/redis" ]]; then
+      go test -race -count=1 ./...
+    else
+      go test -race ./...
+    fi
+  )
+done
+
+for module in . nodejs pocketbase cache/redis; do
+  (
+    cd "$pbssr_root/$module"
+    CGO_ENABLED=0 go build ./...
   )
 done
 

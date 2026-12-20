@@ -39,7 +39,11 @@ for required in \
   "package/dist/vite.d.ts" \
   "package/dist/vite-config.js" \
   "package/dist/vite-build.js" \
-  "package/dist/vite-dev.js"
+  "package/dist/vite-dev.js" \
+  "package/dist/email.js" \
+  "package/dist/email.d.ts" \
+  "package/dist/node-stream-stub.js" \
+  "package/dist/node-stream-stub.d.ts"
 do
   if ! grep -Fxq "$required" "$tar_list"; then
     echo "ERROR: missing required file in tarball: $required" >&2
@@ -150,8 +154,8 @@ core_deps="$(
   cd "$pbssr_root"
   go list -deps . ./email/emailtest ./pbssrtest
 )"
-if grep -Eq 'github\.com/(wneessen/go-mail|resend/resend-go|pocketbase/pocketbase)' <<< "$core_deps"; then
-  echo "ERROR: provider mail SDK leaked into core pbssr or runtime testing helpers" >&2
+if grep -Eq 'github\.com/(wneessen/go-mail|resend/resend-go|pocketbase/pocketbase|redis/go-redis)' <<< "$core_deps"; then
+  echo "ERROR: provider mail, pocketbase, or redis SDK leaked into core pbssr or runtime testing helpers" >&2
   exit 1
 fi
 (

@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { chromium } from 'playwright';
 
-const require = createRequire(new URL('../../tanstack-router/web/package.json', import.meta.url));
-const { chromium } = require('playwright');
 const values = JSON.parse(readFileSync(new URL('./document-values.json', import.meta.url), 'utf8'));
 const origin = process.argv[2];
 

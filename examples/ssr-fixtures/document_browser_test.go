@@ -13,7 +13,7 @@ import (
 
 func TestDocumentBrowser(t *testing.T) {
 	if os.Getenv("PBSSR_VERIFY_BROWSER") != "1" {
-		t.Skip("set PBSSR_VERIFY_BROWSER=1 and install the TanStack example's Playwright Chromium")
+		t.Skip("set PBSSR_VERIFY_BROWSER=1 and install Playwright Chromium")
 	}
 	ensureBuilt(t)
 

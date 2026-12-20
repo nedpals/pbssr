@@ -12,11 +12,11 @@ Timer callbacks must execute only on the owning Goja goroutine. Do not add per-t
 
 ## Security reviewers
 
-Security checks combine policy unit tests, real-Goja integration tests, race detection, and fuzzing. From `pbssr/`:
+Security checks combine policy unit tests, real-Goja integration tests, race detection, and fuzzing. From the repository root:
 
 ```sh
 # Core module, optional adapters, and runnable examples:
-for module in . nodejs pocketbase examples/vanilla examples/extensions examples/email-delivery; do
+for module in . nodejs pocketbase cache/redis examples/vanilla examples/extensions examples/email-delivery; do
   (cd "$module" && go vet ./... && go test -race -count=1 ./...)
 done
 
@@ -53,24 +53,32 @@ For browser output review, the standalone document fixture and the Svelte 5/Soli
 
 ## Contributors
 
-Repository checks run from a checkout with Go 1.27+, Node 24, and pnpm 11.9.0. Supported toolchain versions and fixture versions are listed in [compatibility guide](../../guides/compatibility.md).
+Repository checks run from a checkout with Go 1.27+, Node 24, pnpm 11.9.0, and `redis-server` on `PATH` for required Redis checks. Supported toolchain versions and fixture versions are listed in [compatibility guide](../../guides/compatibility.md).
+
+Redis integration tests are optional for ordinary local checks and skip when `redis-server` is not on `PATH`. For release-candidate checks, install `redis-server` with your package manager (for example, `brew install redis` or `apt-get install redis-server`), confirm `command -v redis-server` resolves, and run with `PBSSR_REQUIRE_REDIS=1` so a missing binary fails instead of skipping.
 
 ```sh
-# Full local gate: Go vet and race tests for all modules, npm build/tests,
-# required SSR fixtures, React/Vite build, and pbssr-check smoke tests.
-./pbssr/scripts/check.sh
+# Full local gate: Go vet and race tests for all modules, CGO-free module builds,
+# npm build/tests, required SSR fixtures, React/Vite build, and pbssr-check smoke tests.
+./scripts/check.sh
+
+# Release-candidate gate requiring real Redis:
+PBSSR_REQUIRE_REDIS=1 ./scripts/check.sh
 
 # Clean tarball consumer check:
-./pbssr/scripts/verify-pack.sh
+./scripts/verify-pack.sh
+
+# Go module ZIP preflight for the committed candidate:
+./scripts/verify-go-module-zip.sh HEAD
 
 # Fuzz targets:
-./pbssr/scripts/fuzz.sh 3s
+./scripts/fuzz.sh 3s
 ```
 
-`check.sh` runs `go vet` and `go test -race ./...` in `pbssr`, `pbssr/nodejs`, `pbssr/pocketbase`, `examples/vanilla`, `examples/extensions`, and `examples/email-delivery`. It checks that provider mail SDKs stay out of the core module and runtime test helpers, installs the frozen pnpm workspace, runs typecheck, builds and tests the npm package, builds and tests `examples/ssr-fixtures` with `PBSSR_REQUIRE_FIXTURES=1`, builds `examples/react-vite/web`, runs its Go tests and `pbssr-check` fixture and compile-only checks, and builds and checks `examples/routing` with Go tests and `pbssr-check` route and 404 fixtures. CI also runs the routing example's Playwright checks.
+`check.sh` runs `go vet` and race-enabled tests in the core module, `nodejs`, `pocketbase`, `cache/redis`, `examples/vanilla`, `examples/extensions`, and `examples/email-delivery`. The `cache/redis` run uses `go test -race -count=1 ./...` so the test result cache cannot hide skipped Redis tests when `PBSSR_REQUIRE_REDIS=1` is set. It also runs `CGO_ENABLED=0 go build ./...` for the core, `nodejs`, `pocketbase`, and `cache/redis` modules. It checks that provider mail, PocketBase, and Redis SDKs stay out of the core module and runtime test helpers, installs the frozen pnpm workspace, runs typecheck, builds and tests the npm package, builds and tests `examples/ssr-fixtures` with `PBSSR_REQUIRE_FIXTURES=1`, builds `examples/react-vite/web`, runs its Go tests and `pbssr-check` fixture and compile-only checks, and builds and checks `examples/routing` with Go tests and `pbssr-check` route and 404 fixtures. CI also runs the routing example's Playwright checks.
 
-`verify-pack.sh` builds and packs the npm tarball, checks that Go and source/test files did not leak into it, installs the tarball into a temporary external consumer, runs `tsc`, `vite build`, and `pbssr-check`, verifies the pinned email delivery examples offline, and reruns the core provider SDK leak check.
+`verify-pack.sh` builds and packs the npm tarball, checks that Go and source/test files did not leak into it, installs the tarball into a temporary external consumer, runs `tsc`, `vite build`, and `pbssr-check`, verifies the pinned email delivery examples offline, and reruns the same core provider SDK leak check as `check.sh` (mail, PocketBase, and Redis).
 
-The repository CI workflow runs Go vet and `go test -race` across the Go module matrix, native core jobs on macOS and Windows, the framework fixtures, React/Vite, routing, and TanStack Router fixtures with browser checks, the packed tarball consumer check, and a Vite 5, 6, 7, and 8 matrix. The fuzz workflow runs the ten targets on pull requests and on a weekly schedule. Browser tests require Playwright browsers; the document fixture command in [maintainer testing guide](testing.md) explains the manual Chromium setup.
+CI runs Go vet and race-enabled tests across the Go module matrix, including real Redis tests with `redis-server` and `PBSSR_REQUIRE_REDIS=1`, explicit Node 24 for the core and `nodejs` Node differential tests, native core jobs on macOS and Windows, a CGO-free build matrix for the core, `nodejs`, `pocketbase`, and `cache/redis` modules, the framework fixtures, React/Vite, routing, and TanStack Router fixtures with browser checks, the packed tarball and Go module ZIP checks, and a Vite 5, 6, 7, and 8 matrix. The fuzz workflow runs the ten targets on pull requests and on a weekly schedule. Browser tests require Playwright browsers; the document fixture command in [maintainer testing guide](testing.md) explains the manual Chromium setup.
 
 When adding a test, keep it deterministic. Avoid `time.Sleep` when a barrier, observer event, or `testing.TB` cleanup can express the condition. Use `-race` for concurrent code. Keep frontend bundle builds separate from Go unit tests unless the test is explicitly a fixture or integration test. Update [compatibility guide](../../guides/compatibility.md) when a supported version, fixture version, capability status, or limit changes.
