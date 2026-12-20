@@ -1,21 +1,25 @@
 import React, { Suspense, use } from 'react';
 import { renderToReadableStream } from 'react-dom/server';
 import {
-  escapeHTML,
-  escapeScriptJSON,
   paginateItemsPayload,
+  parseBootstrapMode,
   parseItemsLimit,
+  rawJsonForPageSnapshot,
+  selectItemsPublicSnapshot,
+  serializeItemsBootstrap,
+  type BootstrapMode,
   type Item,
-  type ItemsPayload,
+  type ItemsSnapshot,
 } from './items-1000-shared';
 
-async function loadItems(search: string): Promise<ItemsPayload> {
+async function loadItems(search: string): Promise<ItemsSnapshot> {
   const res = await fetch(`/api/items${search}`);
   if (!res.ok) {
     throw new Error(`Upstream /api/items error: ${res.status}`);
   }
   const text = await res.text();
-  return JSON.parse(text) as ItemsPayload;
+  const parsed = JSON.parse(text) as unknown;
+  return selectItemsPublicSnapshot(parsed, text);
 }
 
 function ItemCard({ item }: { item: Item }) {
@@ -42,13 +46,18 @@ function ItemCard({ item }: { item: Item }) {
 function ItemsContent({
   itemsPromise,
   limitParam,
+  bootstrapMode,
 }: {
-  itemsPromise: Promise<ItemsPayload>;
+  itemsPromise: Promise<ItemsSnapshot>;
   limitParam: string | null;
+  bootstrapMode: BootstrapMode;
 }) {
-  const payload = use(itemsPromise);
+  const selected = use(itemsPromise);
+  const payload = selected.payload;
   const limit = parseItemsLimit(limitParam, payload.items.length);
   const pagePayload = paginateItemsPayload(payload, limit);
+  const rawJson = rawJsonForPageSnapshot(selected, pagePayload);
+  const bootstrap = serializeItemsBootstrap({ payload: pagePayload, rawJson }, bootstrapMode);
   return (
     <>
       <main data-total={pagePayload.total} data-generated-at={pagePayload.generatedAt}>
@@ -62,7 +71,7 @@ function ItemsContent({
       <script
         id="__PB_SSR_DATA__"
         type="application/json"
-        dangerouslySetInnerHTML={{ __html: escapeScriptJSON(pagePayload) }}
+        dangerouslySetInnerHTML={{ __html: bootstrap }}
       />
     </>
   );
@@ -71,9 +80,11 @@ function ItemsContent({
 function ItemsDocument({
   itemsPromise,
   limitParam,
+  bootstrapMode,
 }: {
-  itemsPromise: Promise<ItemsPayload>;
+  itemsPromise: Promise<ItemsSnapshot>;
   limitParam: string | null;
+  bootstrapMode: BootstrapMode;
 }) {
   return (
     <html lang="en">
@@ -91,7 +102,11 @@ function ItemsDocument({
               </main>
             }
           >
-            <ItemsContent itemsPromise={itemsPromise} limitParam={limitParam} />
+            <ItemsContent
+              itemsPromise={itemsPromise}
+              limitParam={limitParam}
+              bootstrapMode={bootstrapMode}
+            />
           </Suspense>
         </div>
       </body>
@@ -103,9 +118,14 @@ export default {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const limitParam = url.searchParams.get('limit');
+    const bootstrapMode = parseBootstrapMode(url.searchParams.get('bootstrap'));
     const itemsPromise = loadItems(url.search);
     const stream = await renderToReadableStream(
-      <ItemsDocument itemsPromise={itemsPromise} limitParam={limitParam} />,
+      <ItemsDocument
+        itemsPromise={itemsPromise}
+        limitParam={limitParam}
+        bootstrapMode={bootstrapMode}
+      />,
       {
         onError(error) {
           console.error('items-1000-stream SSR error:', error);

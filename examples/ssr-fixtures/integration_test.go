@@ -43,6 +43,7 @@ var requiredBundles = []string{
 	"dist/items-1000-preact-precompiled.cjs",
 	"dist/items-1000-plain.cjs",
 	"dist/items-1000-plain-fast.cjs",
+	"dist/bootstrap-hydrate.cjs",
 	"dist/items-1000-vue.cjs",
 	"dist/items-1000-stream.cjs",
 	"dist/svelte/server/ssr/entry-server.cjs",

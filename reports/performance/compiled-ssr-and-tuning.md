@@ -201,17 +201,25 @@ counts fell 26.5% and 38.3% respectively.
   `vue/server-renderer`. The fixture renders through `createSSRApp` and
   `renderToString`; no handwritten `h()` template is used. The 489,929-byte
   response includes Vue's `v-for` fragment markers.
-- **`plain-fast`**: `src/items-1000-plain-fast.ts` imports the production
-  `escapeHtml`, `escapeRawBootstrapJson`, and `serializeBootstrap` helpers from
-  `pbssr/js/server.ts` (`../../../js/server.ts` in the fixture). When the
-  request is unpaginated, the bootstrap reuses the raw JSON text returned by
-  `/api/items` and passes it through `escapeRawBootstrapJson` without a second
-  `JSON.stringify`. When `?limit=` slices the payload, it falls back to
-  `serializeBootstrap(pagePayload)`. The markup uses the same `.map(...).join`
-  shape as the legacy plain variant so the escaping and bootstrap helpers are
-  the main difference.
-- **`plain`**: the existing legacy variant, with the 5-regex `escapeHTML`
+- **`plain-fast` (pre-#276)**: `src/items-1000-plain-fast.ts` imported the
+  production `escapeHtml`, `escapeRawBootstrapJson`, and `serializeBootstrap`
+  helpers from `pbssr/js/server.ts` (`../../../js/server.ts` in the fixture).
+  When the request was unpaginated, the bootstrap reused the raw JSON text
+  returned by `/api/items` and passed it through `escapeRawBootstrapJson`
+  without a second `JSON.stringify`. When `?limit=` sliced the payload, it fell
+  back to `serializeBootstrap(pagePayload)`. The markup used the same
+  `.map(...).join` shape as the legacy plain variant so the escaping and
+  bootstrap helpers were the main difference.
+- **`plain` (pre-#276)**: the legacy variant, with the 5-regex `escapeHTML`
   helper in `items-1000-shared.ts` and `escapeScriptJSON` for the bootstrap.
+- **Fixture bootstrap controls (`#276`)**: every `items-1000-*` fixture accepts
+  `?bootstrap=legacy|escape|raw|combined`. `legacy` selects the pre-#276 path,
+  `escape` uses the public helpers while reserializing, `raw` reuses eligible
+  raw JSON with the legacy escaper, and `combined` uses the public helpers plus
+  eligible raw reuse. The measurements in this report used the pre-#276 path,
+  except `plain-fast`, which already combined fast escaping with raw reuse;
+  fixture requests now default to `combined`. Matched before/after #276
+  measurements are not included in this report.
 - **Escaping-heavy payload**: the fixture API serves a deterministic payload
   when the request includes `?charset=escape`. The payload embeds `&`, `<`,
   `>`, `"`, `'`, `</script><img src=x onerror=alert(1)>`, emoji, CJK text, and

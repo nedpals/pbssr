@@ -31,9 +31,31 @@ Exports in `pbssr/server`:
 - **`renderHeadOnlyDocument`, `renderShellDocument`, `renderDocumentMode`, `createHtmlResponse`:** Framework-neutral helpers for `'full' | 'head-only' | 'shell'` modes. `head-only` and `shell` omit body HTML and bootstrap payloads; `shell` preserves template assets and fallback branding unless `headHtml` is supplied.
 - **`extractHoistedHeadTags(rawHtml)`:** Extracts leading `<title>`, `<meta>`, and `<link>` elements and marks them with `data-pbssr-head` for client handoff.
 - **`extractTemplateAssets(template)`:** Parses Vite's built or dev-transformed `context.template` HTML into `{ scripts, stylesheets, modulePreloads, inlineScripts, headAssets, bodyAssets }` with allowlisted attributes (`crossorigin`, `integrity`, `media`, `defer`, `async`, `nomodule`, `nonce`), preserving inline script whitespace for full-document renderers.
-- **`createBootstrapScript(value, options?)`, `serializeBootstrap(value)`, `escapeHtml(value)`, `escapeRawBootstrapJson(rawJson)`:** Low-level escaping and JSON script-context serialization helpers.
+- **`createBootstrapScript(value, options?)`, `createRawBootstrapScript(rawJson, options?)`, `serializeBootstrap(value)`, `escapeHtml(value)`, `escapeRawBootstrapJson(rawJson)`:** Low-level escaping and JSON script-context serialization helpers.
 
 Use `escapeRawBootstrapJson(rawJson)` when you already have JSON text from `JSON.stringify` and want to embed it in an `application/json` script without stringifying it again. It throws a `TypeError` for non-string input, returns clean ASCII unchanged, and escapes `<`, `>`, `&`, U+2028, and U+2029 with the same single-pass logic used by `serializeBootstrap`. `serializeBootstrap` calls it internally, so the script-context escaping rules live in one place.
+
+### Reusing pre-serialized bootstrap JSON
+
+Raw reuse is an explicit opt-in. Call `createRawBootstrapScript` or pass `rawBootstrap` on a document page only when the JSON text already encodes the exact browser-visible snapshot you selected. Otherwise serialize the snapshot with `serializeBootstrap` or `createBootstrapScript`.
+
+The caller owns these checks:
+
+- Select an explicit allowlist of browser-visible public fields. Raw upstream responses can contain private, internal, or unselected fields.
+- Reuse raw text only when it came from that exact snapshot without pagination, filtering, projection, renaming, validation rewrites, normalization, or mutation.
+- Confirm the parsed value has the same numeric and encoding semantics on the server and in the browser. Reserialize when integers exceed the safe range, keys are duplicated, number forms are non-canonical, or the environments parse JSON differently.
+- Validate JSON and size before embedding. Script-context escaping does not validate content or enforce bounds.
+
+```ts
+import { createBootstrapScript, createRawBootstrapScript } from 'pbssr/server';
+
+const scriptOptions = { id: '__PB_SSR_DATA__', nonce };
+const bootstrap = rawSnapshotJson !== undefined
+  ? createRawBootstrapScript(rawSnapshotJson, scriptOptions)
+  : createBootstrapScript(selectedSnapshot, scriptOptions);
+```
+
+A paginated or projected page produces a new snapshot, so `rawSnapshotJson` is undefined and `createBootstrapScript` serializes it. `renderDocument` and `renderDocumentStream` accept the same choice through `rawBootstrap`; a page cannot set both `bootstrap` and `rawBootstrap`. Both branches emit one `application/json` element with only the selected snapshot and apply the same ID and CSP nonce attribute escaping. Hydration parses the same snapshot on the server and in the browser, so test both branches with script-closing strings and Unicode data.
 
 **Output ownership:** PBSSR escapes generated IDs and serializes bootstrap JSON for the `application/json` script context. Include only data the visitor is authorized to see. Your application owns `template`, `html`, `headHtml`, streamed HTML chunks, URL validation, sanitization of untrusted HTML, and CSP headers. Fallback metadata in `index.html` is static and must not contain credentials, private data, or hardcoded deployment origins.
 

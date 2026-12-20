@@ -520,6 +520,10 @@ const entries = [
     outfile: 'dist/items-1000-plain-fast.cjs',
   },
   {
+    entryPoints: ['src/bootstrap-hydrate.ts'],
+    outfile: 'dist/bootstrap-hydrate.cjs',
+  },
+  {
     entryPoints: ['src/items-vue/entry-server.ts'],
     outfile: 'dist/items-1000-vue.cjs',
     plugins: [vueSfcPlugin],

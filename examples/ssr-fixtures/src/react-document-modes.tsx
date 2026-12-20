@@ -75,6 +75,16 @@ export default {
       });
     }
 
+    if (url.pathname === '/raw-bootstrap') {
+      const documentTemplate = template || '<!doctype html><html><body><div id="root"></div></body></html>';
+      return renderDocumentMode(documentTemplate, {
+        mode: 'full',
+        html: '<main>Raw Goja Body</main>',
+        rawBootstrap: '{"text":"</script><img src=x onerror=alert(1)> & \u2028 \u2029"}',
+        nonce: 'raw"nonce><script>',
+      }, { bootstrapId: 'raw"data\r' });
+    }
+
     if (url.pathname === '/mode/full') {
       return renderDocumentMode(template, {
         mode: 'full',

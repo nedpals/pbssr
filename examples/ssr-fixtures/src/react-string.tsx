@@ -1,5 +1,6 @@
 import React, { StrictMode, useId, useMemo, useState } from 'react';
 import { renderToString } from 'react-dom/server';
+import { createBootstrapScript, escapeHtml } from '../../../js/server.js';
 
 interface Article {
   id: string;
@@ -11,24 +12,6 @@ interface ArticlesPayload {
   title: string;
   articles: Article[];
   xssPayload?: string;
-}
-
-function escapeHTML(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function escapeScriptJSON(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
 }
 
 function ArticleList({
@@ -106,11 +89,11 @@ export default {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHTML(pageTitle)}</title>
+  <title>${escapeHtml(pageTitle)}</title>
 </head>
 <body>
   <div id="root">${appHTML}</div>
-  <script id="__SSR_DATA__" type="application/json">${escapeScriptJSON(dehydratedData)}</script>
+  ${createBootstrapScript(dehydratedData, { id: '__SSR_DATA__' })}
 </body>
 </html>`;
 

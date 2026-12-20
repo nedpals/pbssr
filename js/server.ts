@@ -20,6 +20,12 @@ export interface DocumentPage<T> {
   html: string;
   headHtml?: string;
   bootstrap?: T;
+  /**
+   * Pre-serialized JSON for the bootstrap script. Mutually exclusive with
+   * `bootstrap`; the caller must ensure it is valid JSON for the exact selected
+   * public snapshot. Escaping only protects the script context.
+   */
+  rawBootstrap?: string;
   status?: number;
   headers?: HeadersInit;
   /** Optional per-request CSP nonce for the serialized bootstrap script. */
@@ -54,6 +60,12 @@ export interface StreamDocumentPage<T = unknown> {
   stream: ReadableStream<Uint8Array>;
   headHtml?: string;
   bootstrap?: T;
+  /**
+   * Pre-serialized JSON for the bootstrap script. Mutually exclusive with
+   * `bootstrap`; the caller must ensure it is valid JSON for the exact selected
+   * public snapshot. Escaping only protects the script context.
+   */
+  rawBootstrap?: string;
   status?: number;
   headers?: HeadersInit;
   /** Optional per-request CSP nonce for the serialized bootstrap script. */
@@ -106,15 +118,34 @@ export function serializeBootstrap(value: unknown): string {
   return escapeRawBootstrapJson(json);
 }
 
-/** Build an XSS-safe `application/json` bootstrap `<script>` element string. */
-export function createBootstrapScript(
-  value: unknown,
+function buildBootstrapScript(
+  content: string,
   options: string | BootstrapScriptOptions = {},
 ): string {
   const opts = typeof options === 'string' ? { id: options } : options;
   const id = escapeDocumentId(opts.id ?? '__PB_SSR_DATA__');
   const nonceAttr = opts.nonce ? ` nonce="${escapeDocumentId(opts.nonce)}"` : '';
-  return `<script id="${id}" type="application/json"${nonceAttr}>${serializeBootstrap(value)}</script>`;
+  return `<script id="${id}" type="application/json"${nonceAttr}>${content}</script>`;
+}
+
+/** Build an XSS-safe `application/json` bootstrap `<script>` element string. */
+export function createBootstrapScript(
+  value: unknown,
+  options: string | BootstrapScriptOptions = {},
+): string {
+  return buildBootstrapScript(serializeBootstrap(value), options);
+}
+
+/**
+ * Build an XSS-safe bootstrap `<script>` element from pre-serialized JSON.
+ * The caller must ensure `rawJson` is valid JSON for the exact selected public
+ * snapshot; escaping only protects the script context.
+ */
+export function createRawBootstrapScript(
+  rawJson: string,
+  options: string | BootstrapScriptOptions = {},
+): string {
+  return buildBootstrapScript(escapeRawBootstrapJson(rawJson), options);
 }
 
 interface Replacement {
@@ -189,9 +220,26 @@ function applyReplacements(text: string, replacements: Replacement[]): string {
   return result;
 }
 
+function createPageBootstrapScript<T>(
+  page: Pick<DocumentPage<T>, 'bootstrap' | 'rawBootstrap' | 'nonce'>,
+  options: DocumentOptions,
+): string {
+  if (page.bootstrap !== undefined && page.rawBootstrap !== undefined) {
+    throw new TypeError('pbssr: page cannot provide both bootstrap and rawBootstrap');
+  }
+  const scriptOptions = { id: options.bootstrapId, nonce: page.nonce ?? options.nonce };
+  if (page.rawBootstrap !== undefined) {
+    return `\n${createRawBootstrapScript(page.rawBootstrap, scriptOptions)}`;
+  }
+  if (page.bootstrap !== undefined) {
+    return `\n${createBootstrapScript(page.bootstrap, scriptOptions)}`;
+  }
+  return '';
+}
+
 function splitDocumentTemplate<T>(
   template: string,
-  page: Pick<DocumentPage<T>, 'headHtml' | 'bootstrap' | 'nonce'>,
+  page: Pick<DocumentPage<T>, 'headHtml' | 'bootstrap' | 'rawBootstrap' | 'nonce'>,
   options: DocumentOptions = {},
 ): { prefix: string; suffix: string } {
   const rootId = options.rootId ?? 'root';
@@ -203,8 +251,7 @@ function splitDocumentTemplate<T>(
   if (!root || options.headMarker === root || template.split(root).length !== 2) {
     throw new Error('pbssr: document template requires exactly one root/outlet');
   }
-  const bootstrap = page.bootstrap === undefined ? '' :
-    `\n${createBootstrapScript(page.bootstrap, { id: options.bootstrapId, nonce: page.nonce ?? options.nonce })}`;
+  const bootstrap = createPageBootstrapScript(page, options);
 
   const rootIndex = template.indexOf(root);
   const afterRootOffset = rootIndex + root.length;
