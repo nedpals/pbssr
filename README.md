@@ -4,7 +4,7 @@
 
 Add server-side rendering to your Go or PocketBase application without running a separate Node.js server. PBSSR renders compatible React, Preact, Vue, Svelte 5, Solid, and plain JavaScript apps inside your Go process with [Goja](https://github.com/dop251/goja), and works with PocketBase in a few lines or standalone with `net/http`.
 
-[Guides](https://github.com/nedpals/pbssr/blob/main/guides/README.md) | [Compatibility and limits](https://github.com/nedpals/pbssr/blob/main/guides/compatibility.md) | [Security](https://github.com/nedpals/pbssr/blob/main/guides/security.md) | [Alternatives](https://github.com/nedpals/pbssr/blob/main/guides/alternatives.md)
+[Guides](https://github.com/nedpals/pbssr/blob/master/guides/README.md) | [Compatibility and limits](https://github.com/nedpals/pbssr/blob/master/guides/compatibility.md) | [Security](https://github.com/nedpals/pbssr/blob/master/guides/security.md) | [Alternatives](https://github.com/nedpals/pbssr/blob/master/guides/alternatives.md)
 
 ## Why pbssr exists
 
@@ -12,7 +12,7 @@ Hosting a Vite app from Go or PocketBase usually forces an awkward choice. You e
 
 `pbssr` keeps the single-binary setup you picked Go for. Your Go or PocketBase server keeps ownership of authentication, authorization, and data access.
 
-Bundles must fit Goja and the host capabilities you configure. Projects that depend on arbitrary Node.js APIs, native addons, React Server Components, or a metaframework's server adapter need a deployment runtime that provides those features. See [Choose an SSR approach](https://github.com/nedpals/pbssr/blob/main/guides/alternatives.md) for trade-offs by deployment model.
+Bundles must fit Goja and the host capabilities you configure. Projects that depend on arbitrary Node.js APIs, native addons, React Server Components, or a metaframework's server adapter need a deployment runtime that provides those features. See [Choose an SSR approach](https://github.com/nedpals/pbssr/blob/master/guides/alternatives.md) for trade-offs by deployment model.
 
 ## Try it (zero Node, zero bundler)
 
@@ -23,9 +23,9 @@ cd examples/vanilla
 go run . -dev
 ```
 
-Open <http://localhost:8080>. Edit the HTML or JavaScript and refresh. The [vanilla starter](https://github.com/nedpals/pbssr/blob/main/examples/vanilla/README.md) includes a Go API, native HTML forms, private server assets, and a single-file `embed.FS` production build; its in-memory messages reset on restart.
+Open <http://localhost:8080>. Edit the HTML or JavaScript and refresh. The [vanilla starter](https://github.com/nedpals/pbssr/blob/master/examples/vanilla/README.md) includes a Go API, native HTML forms, private server assets, and a single-file `embed.FS` production build; its in-memory messages reset on restart.
 
-For a full React 19, Vite, and Go walkthrough, follow [Get started with SSR](https://github.com/nedpals/pbssr/blob/main/guides/getting-started.md).
+For a full React 19, Vite, and Go walkthrough, follow [Get started with SSR](https://github.com/nedpals/pbssr/blob/master/guides/getting-started.md).
 
 ## Quick look
 
@@ -75,7 +75,7 @@ defer site.Close()
 mux.Handle("/", site)
 ```
 
-See [Host with `net/http`](https://github.com/nedpals/pbssr/blob/main/guides/hosting/net-http.md) and [Host with PocketBase](https://github.com/nedpals/pbssr/blob/main/guides/hosting/pocketbase.md) for route handlers, multiple mounts, cache invalidation, and fallbacks.
+See [Host with `net/http`](https://github.com/nedpals/pbssr/blob/master/guides/hosting/net-http.md) and [Host with PocketBase](https://github.com/nedpals/pbssr/blob/master/guides/hosting/pocketbase.md) for route handlers, multiple mounts, cache invalidation, and fallbacks.
 
 ## Security defaults
 
@@ -85,7 +85,7 @@ See [Host with `net/http`](https://github.com/nedpals/pbssr/blob/main/guides/hos
 - **Keep cache sharing independent.** `ResponseCache` enforces mandatory request and response sharing restrictions independently of VM selection; classification or pooling grants no permission to share. Credentials always bypass shared caching.
 - **Keep host controls in Go.** PBSSR bounds supported execution and I/O (not a hard Go heap quota). The host owns authorization, data exposure, and server/process limits.
 
-See the [security guide](https://github.com/nedpals/pbssr/blob/main/guides/security.md) and [SECURITY.md](https://github.com/nedpals/pbssr/blob/main/SECURITY.md).
+See the [security guide](https://github.com/nedpals/pbssr/blob/master/guides/security.md) and [SECURITY.md](https://github.com/nedpals/pbssr/blob/master/SECURITY.md).
 
 ## What is included
 
@@ -93,7 +93,7 @@ See the [security guide](https://github.com/nedpals/pbssr/blob/main/guides/secur
 - **In-process and outbound `fetch()`:** Concurrent Go goroutine dispatch with explicit route allowlists (`fetch.AllowRoutes`) and dial-time address filtering on the built-in outbound transport.
 - **Server-side Web Platform APIs:** `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`, Web Streams (`ReadableStream`, `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), `crypto.subtle`, execution-scoped timers, and Go-backed `Intl` with IANA timezones.
 - **Streaming SSR:** Incremental chunked `ServeFetch` in Go plus `renderDocumentStream` and `renderReactPageStream` for React 19 `<Suspense>`.
-- **Response caching:** Opt into in-memory `ResponseCache` with singleflight, stale-while-revalidate, and PocketBase collection invalidation. Set `Cache.Allow` for Site catch-all routes. Credentialed requests bypass the cache. The optional `CacheStore` seam and independent `pbssr/cache/redis` module add shared caching across replicas, rotating per-key or namespace generations on invalidation. Invalidation is acknowledged on the active primary only; failover, replica reads and restore can lose rotations. See [Caching, privacy, and VM isolation](https://github.com/nedpals/pbssr/blob/main/guides/hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis) for rollout and recovery limits.
+- **Response caching:** Opt into in-memory `ResponseCache` with singleflight, stale-while-revalidate, and PocketBase collection invalidation. Set `Cache.Allow` for Site catch-all routes. Credentialed requests bypass the cache. The optional `CacheStore` seam and independent `pbssr/cache/redis` module add shared caching across replicas, rotating per-key or namespace generations on invalidation. Invalidation is acknowledged on the active primary only; failover, replica reads and restore can lose rotations. See [Caching, privacy, and VM isolation](https://github.com/nedpals/pbssr/blob/master/guides/hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis) for rollout and recovery limits.
 - **Vite plugin and Goja CLI:** One `pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to smoke-test built bundles directly in Goja before deploying.
 
 ## Origin and use
@@ -104,18 +104,18 @@ I originally built pbssr for PocketBase while working on [RouteTwelve](https://r
 
 **Should I use pbssr instead of Next.js, Nuxt, SvelteKit, or another metaframework?**
 
-Choose a metaframework when its server runtime and deployment adapters fit how you want to host your application. Choose pbssr when you want SSR inside an existing Go or PocketBase process and your bundle fits Goja's supported APIs. See [Choose an SSR approach](https://github.com/nedpals/pbssr/blob/main/guides/alternatives.md).
+Choose a metaframework when its server runtime and deployment adapters fit how you want to host your application. Choose pbssr when you want SSR inside an existing Go or PocketBase process and your bundle fits Goja's supported APIs. See [Choose an SSR approach](https://github.com/nedpals/pbssr/blob/master/guides/alternatives.md).
 
 **Can I call the runtime directly or render emails without HTTP SSR?**
 
-Yes. `pbssr/runtime` calls exported JavaScript functions from Go without HTML templates or an HTTP server, and `pbssr/email` renders React Email or JavaScript templates into transport-independent messages. Both are advanced APIs; see [Call JavaScript without SSR](https://github.com/nedpals/pbssr/blob/main/guides/runtime/direct-calls.md) and [Render email templates](https://github.com/nedpals/pbssr/blob/main/guides/runtime/email.md).
+Yes. `pbssr/runtime` calls exported JavaScript functions from Go without HTML templates or an HTTP server, and `pbssr/email` renders React Email or JavaScript templates into transport-independent messages. Both are advanced APIs; see [Call JavaScript without SSR](https://github.com/nedpals/pbssr/blob/master/guides/runtime/direct-calls.md) and [Render email templates](https://github.com/nedpals/pbssr/blob/master/guides/runtime/email.md).
 
 ## Documentation
 
-- [Guides index](https://github.com/nedpals/pbssr/blob/main/guides/README.md): getting started, Go and PocketBase hosting, frontend integration, testing, deployment, and advanced runtime APIs.
-- [Compatibility and limits](https://github.com/nedpals/pbssr/blob/main/guides/compatibility.md): declared peer ranges, tested toolchains, upstream support, framework fixtures, and runtime boundaries.
-- [Security policy](https://github.com/nedpals/pbssr/blob/main/SECURITY.md): vulnerability reporting and security-fix support policy.
-- [Contributing](https://github.com/nedpals/pbssr/blob/main/CONTRIBUTING.md) and [MIT License](https://github.com/nedpals/pbssr/blob/main/LICENSE).
+- [Guides index](https://github.com/nedpals/pbssr/blob/master/guides/README.md): getting started, Go and PocketBase hosting, frontend integration, testing, deployment, and advanced runtime APIs.
+- [Compatibility and limits](https://github.com/nedpals/pbssr/blob/master/guides/compatibility.md): declared peer ranges, tested toolchains, upstream support, framework fixtures, and runtime boundaries.
+- [Security policy](https://github.com/nedpals/pbssr/blob/master/SECURITY.md): vulnerability reporting and security-fix support policy.
+- [Contributing](https://github.com/nedpals/pbssr/blob/master/CONTRIBUTING.md) and [MIT License](https://github.com/nedpals/pbssr/blob/master/LICENSE).
 
 ---
 
