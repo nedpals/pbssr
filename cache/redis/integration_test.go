@@ -465,7 +465,7 @@ func TestRedisSWRCorruptBytesOutageAndShutdown(t *testing.T) {
 		t.Fatalf("after SWR refresh: st=%q", st3)
 	}
 
-	// Corrupt Redis entry bytes directly (both corrupt hash payload and wrong-type SET) -> fails closed (BYPASS) and recovers.
+	// Corrupt Redis entry bytes directly (both corrupt hash payload and wrong-type SET) -> the affected key is conditionally repaired and hits again.
 	key, _ := cA.Key(req, opts)
 	keySum := sha256.Sum256([]byte(key))
 	keyHash := hex.EncodeToString(keySum[:])
@@ -478,16 +478,24 @@ func TestRedisSWRCorruptBytesOutageAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	res4, st4, err := cA.FetchWithStatus(req, opts)
-	if err != nil || st4 != pbssr.CacheBypass || readBody(t, res4) != "gen-3" {
+	if err != nil || st4 != pbssr.CacheMiss || readBody(t, res4) != "gen-3" {
 		t.Fatalf("corrupt hash payload: st=%q err=%v", st4, err)
 	}
-	// Wrong-type overwrite (string instead of hash) also fails closed without erroring and recovers cleanly.
+	res4hit, st4hit, err := cA.FetchWithStatus(req, opts)
+	if err != nil || st4hit != pbssr.CacheHit || readBody(t, res4hit) != "gen-3" {
+		t.Fatalf("repaired hash payload: st=%q err=%v", st4hit, err)
+	}
+	// Wrong-type overwrite (string instead of hash) also recovers cleanly without a Redis restart.
 	if err := rh.client.Set(t.Context(), keys[0], "wrong-type-string", time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
 	res4b, st4b, err := cA.FetchWithStatus(req, opts)
-	if err != nil || st4b != pbssr.CacheBypass || readBody(t, res4b) != "gen-4" {
+	if err != nil || st4b != pbssr.CacheMiss || readBody(t, res4b) != "gen-4" {
 		t.Fatalf("wrong-type key: st=%q err=%v", st4b, err)
+	}
+	res4bhit, st4bhit, err := cA.FetchWithStatus(req, opts)
+	if err != nil || st4bhit != pbssr.CacheHit || readBody(t, res4bhit) != "gen-4" {
+		t.Fatalf("repaired wrong-type key: st=%q err=%v", st4bhit, err)
 	}
 
 	// Replica A Shutdown leaves Pod B + Redis intact.

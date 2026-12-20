@@ -23,7 +23,8 @@ const (
 )
 
 var (
-	// ErrCorruptRecord indicates a stored payload failed structural or bounds validation.
+	// ErrCorruptRecord indicates a CacheRecord failed structural or bounds
+	// validation, or a Redis reply had an unexpected shape.
 	ErrCorruptRecord = errors.New("pbssr/cache/redis: corrupt cache record")
 	// ErrRecordTooLarge indicates an encoded or decoded record exceeds MaxEntryBytes.
 	ErrRecordTooLarge = errors.New("pbssr/cache/redis: cache record exceeds MaxEntryBytes")

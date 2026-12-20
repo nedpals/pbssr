@@ -685,6 +685,81 @@ func TestCacheStoreMalformedAndPolicyRejectedRecordsFailClosed(t *testing.T) {
 	}
 }
 
+func TestCacheStoreDistinguishesInvalidRecordFromPolicyRejection(t *testing.T) {
+	now := time.Now()
+	invalidFresh := CacheRecord{StatusCode: 200, Body: []byte("stored"), StaleUntil: now.Add(time.Minute)}
+	policySetCookie := CacheRecord{
+		StatusCode: 200,
+		Header:     http.Header{"Set-Cookie": {"sid=secret; HttpOnly"}},
+		Body:       []byte("stored"),
+		FreshUntil: now.Add(time.Minute),
+		StaleUntil: now.Add(time.Minute),
+	}
+	policyStatus := CacheRecord{
+		StatusCode: 500,
+		Body:       []byte("stored"),
+		FreshUntil: now.Add(time.Minute),
+		StaleUntil: now.Add(time.Minute),
+	}
+
+	cases := []struct {
+		name       string
+		rec        CacheRecord
+		getErr     error
+		wantReason string
+	}{
+		{name: "structurally_invalid", rec: invalidFresh, wantReason: "store_invalid_record"},
+		{name: "set_cookie_policy", rec: policySetCookie, wantReason: "store_policy_rejected"},
+		{name: "status_policy", rec: policyStatus, wantReason: "store_policy_rejected"},
+		{name: "storage_unavailable", getErr: errors.New("redis down"), wantReason: "store_error"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeCacheStore()
+			store.onGet = func(context.Context, string, string, string) (CacheLookupResult, error, bool) {
+				if tc.getErr != nil {
+					return CacheLookupResult{}, tc.getErr, true
+				}
+				return CacheLookupResult{Outcome: CacheLookupHit, Record: tc.rec, Token: "t1"}, nil, true
+			}
+			var events []DecisionEvent
+			obs := DecisionObserver(func(_ context.Context, ev DecisionEvent) {
+				events = append(events, ev)
+			})
+			bundle := `globalThis.__PB_SSR__ = { fetch() { return new Response("fresh-origin"); } };`
+			r := newTestRendererForStore(t, bundle, nil)
+			c := NewResponseCache(r, CacheConfig{
+				Store: store, Namespace: "app", Observer: obs,
+			})
+			defer c.Close()
+
+			req := httptest.NewRequest(http.MethodGet, "https://example.com/item", nil)
+			res, st, err := c.FetchWithStatus(req, FetchOptions{})
+			if err != nil || st != CacheBypass {
+				t.Fatalf("FetchWithStatus: st=%q err=%v", st, err)
+			}
+			body, _ := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if string(body) != "fresh-origin" {
+				t.Fatalf("body = %q, want fresh origin", body)
+			}
+			if store.putCalls.Load() != 0 || store.invCalls.Load() != 0 {
+				t.Fatalf("core rewrote rejected record: put=%d invalidate=%d", store.putCalls.Load(), store.invCalls.Load())
+			}
+			found := false
+			for _, ev := range events {
+				if ev.Event == EventCacheDecision && ev.Outcome == "bypass" && ev.Reason == tc.wantReason {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("missing bypass reason %q in events %+v", tc.wantReason, events)
+			}
+		})
+	}
+}
+
 func TestCacheStoreFaultsDegradeSafelyAndPropagateInvalidationErrors(t *testing.T) {
 	store := newFakeCacheStore()
 	bundle := `globalThis.__PB_SSR__ = { fetch() { return new Response("origin-ok"); } };`

@@ -301,6 +301,10 @@ func (b *externalCacheBackend) get(ctx context.Context, scope, key string, req *
 	}, nil
 }
 
+// validateRecord separates structurally invalid stored records from records
+// rejected by request/response sharing policy. Both fail closed with an
+// independent render; adapters own corrupt-storage recovery, and core never
+// rewrites a policy-rejected entry.
 func (b *externalCacheBackend) validateRecord(key string, rec CacheRecord, req *http.Request) (*cacheEntry, string) {
 	if rec.FreshUntil.IsZero() || rec.StaleUntil.Before(rec.FreshUntil) {
 		return nil, "store_invalid_record"

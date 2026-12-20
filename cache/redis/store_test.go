@@ -19,6 +19,7 @@ func TestConfigValidation(t *testing.T) {
 		{name: "nil_client", cfg: Config{}},
 		{name: "negative_max_entry_bytes", cfg: Config{Client: client, MaxEntryBytes: -1}},
 		{name: "negative_key_gen_ttl", cfg: Config{Client: client, KeyGenerationTTL: -time.Second}},
+		{name: "sub_millisecond_key_gen_ttl", cfg: Config{Client: client, KeyGenerationTTL: 500 * time.Microsecond}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -34,5 +35,8 @@ func TestConfigValidation(t *testing.T) {
 	}
 	if store.keyPrefix != defaultKeyPrefix || store.maxEntryBytes != defaultMaxBytes || store.keyGenerationTTL != defaultKeyGenerationTTL {
 		t.Fatalf("unexpected defaults: %+v", store)
+	}
+	if _, err := New(Config{Client: client, KeyGenerationTTL: time.Millisecond}); err != nil {
+		t.Fatalf("1ms KeyGenerationTTL = %v, want valid", err)
 	}
 }
