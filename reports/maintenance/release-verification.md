@@ -5,10 +5,263 @@
 > They are not publicly accessible from this repository, and consumer checks do
 > not run in the PBSSR checkout.
 
-Evidence for #140. The 2026-12-19 independent verification pass against `master`
-(`235e7617`, including PRs #262, #266, #267, #268, #269, #270, #271, and #273)
-is recorded first, followed by the earlier 2026-12-16 PR #259 report and the
-historical 2026-12-15 records.
+Evidence for #140. The 2026-12-20 final candidate verification pass at
+`f5f0e9ef` is recorded first, followed by the 2026-12-19 independent verification
+pass at `235e7617`, the earlier 2026-12-16 PR #259 report, and the historical
+2026-12-15 records.
+
+## 2026-12-20 final candidate verification (`f5f0e9ef`)
+
+Tested source revision:
+`f5f0e9ef07c42d13de3662e380e304bfef186fed`
+(`bench(pbssr): record matched bootstrap mode benchmark results (#292)`).
+This was a clean checkout with no product changes. The report change recording
+these results is a documentation-only commit after the test run, so the evidence
+below identifies `f5f0e9ef` as the tested source revision. Consumer checks ran in
+the original development checkout's `place-app/` and `webdavao-site/` directories;
+the PBSSR module and its scripts are documented from the standalone PBSSR
+repository root. No hosted GitHub Actions results, Windows execution, remote
+staging deployment, publication, or production data were used.
+
+### Environment and tool versions (`f5f0e9ef`)
+
+| Field | Value |
+| --- | --- |
+| Host | Apple M3, macOS 14.6.1 (Darwin 23.6.0), arm64 |
+| Linux environment | OrbStack 2.2.5 / Docker 29.8.2, `arm64`; Debian GNU/Linux 12 (bookworm), kernel `7.2.12-orbstack`; final full check ran uncapped against 8 CPUs with `GOMAXPROCS=4` |
+| Go | Host `go1.26.7`; all verification commands selected `go1.27.5` with `GOTOOLCHAIN=go1.27.5` |
+| Node / npm / pnpm | Node `v24.18.0`, npm `11.16.0`; pnpm `11.9.0` for PBSSR, consumer workspaces auto-selected their declared pnpm `10.28.0` |
+| Redis | Host `8.10.1`; Linux container `7.0.15` |
+| Browser | Chromium `153.0.8010.12` (Playwright `1.63.0`) |
+| Disk headroom before runs | Approximately 22 GiB available on the macOS data volume |
+| Existing caches reused | pnpm store 4.8 GiB, Go module cache 1.6 GiB, Go build cache 2.2 GiB, Playwright browsers 7.7 GiB, npm cache 6.4 GiB |
+
+No GitHub Actions jobs were awaited; hosted quota was reported exhausted.
+
+### 1. Required Redis, Go modules, examples, and repository check
+
+| Scope | Command | Result |
+| --- | --- | --- |
+| macOS repository check | `PBSSR_REQUIRE_REDIS=1 GOTOOLCHAIN=go1.27.5 ./scripts/check.sh` | Passed (exit 0, 140s). `go vet ./...` and `go test -race ./...` passed for `.`, `nodejs`, `pocketbase`, `cache/redis`, `examples/vanilla`, `examples/extensions`, and `examples/email-delivery`. `cache/redis` ran with `-count=1`. `CGO_ENABLED=0 go build ./...` passed for `.`, `nodejs`, `pocketbase`, and `cache/redis`. Core dependency isolation check passed (no go-mail, Resend, PocketBase, or Redis SDK in core or runtime test helpers). Frozen pnpm install, typecheck, extension TypeScript check, build, and Vitest passed: **12 files, 177/177 tests**. `examples/ssr-fixtures` build and required-fixture race tests passed; `examples/react-vite` build, required-fixture race tests, `pbssr-check` fixture/compile-only checks, and Node-free embedded-binary test passed; `examples/pocketbase-react` build, required-fixture race tests, and `pbssr-check` route/404 checks passed; `examples/routing` build, required-fixture race tests, and `pbssr-check` route/404 checks passed. |
+| Required Redis store contract and integration | `(cd cache/redis && PBSSR_REQUIRE_REDIS=1 GOTOOLCHAIN=go1.27.5 go test -race -count=1 -v ./...)` | Passed (exit 0, 2.385s, **0 skipped**). Covered codec/corrupt payloads, script replay generation protection, config validation, multi-replica hit and invalidation, stale-token resurrection race, rolling deployment and namespace isolation, corrupt bytes/outage/shutdown, WebDavao and Place App acceptance, cross-scope invalidation and metadata deletion, purge/epoch deletion, stale tokens with missing metadata, metadata expiry, TTL bounds, corrupt-record recovery without restart, oversized corrupt recovery, concurrent-write preservation, and policy-rejected records bypassing sharing. |
+| Uncached macOS Go repeat | `GOTOOLCHAIN=go1.27.5 go test -race -count=1 ./...` in `pbssr`, `nodejs`, `pocketbase`, `cache/redis` (with `PBSSR_REQUIRE_REDIS=1`), `examples/vanilla`, `examples/extensions`, and `examples/email-delivery` | Passed (exits 0, 36s total). All packages passed without reusing Go test cache; `cache/redis` ran with real Redis required. |
+| Linux repository check | `PBSSR_REQUIRE_REDIS=1 ./scripts/check.sh` in the isolated Linux container (Debian 12 arm64, Go `1.27.5`, Node `v24.18.0`, pnpm `11.9.0`, Redis `7.0.15`, 8 CPUs, `GOMAXPROCS=4`, `CHOKIDAR_USEPOLLING=1`) | Passed (exit 0, 266s). All 29 Go package result lines passed across core, `nodejs`, `pocketbase`, `cache/redis` with required real Redis, and examples; CGO-free builds, dependency isolation, pnpm typecheck/build/Vitest (**12 files, 177/177 tests**), fixture builds/tests, and `pbssr-check` smoke checks passed. An initial container run without polling failed one native-dev watcher test because a rapid second file write did not emit an inotify change on the OrbStack overlay filesystem; the focused test passed with polling (7s), and the full check passed with polling. A separate earlier 2-CPU-capped concurrent run hit render-capacity timeouts; the standalone rerun passed. Linux Chromium browser tests were not run in the container. |
+| Native platform coverage | macOS runs above; Windows not executed on this host | Windows evidence unavailable; no Windows pass claim. |
+
+### 2. Pinned Web Platform Tests and Node-vs-Goja differentials
+
+Commands ran from the PBSSR repository root with `GOTOOLCHAIN=go1.27.5` and
+`-race -count=1 -v`; total elapsed for the four suites was 13s.
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Runtime WPT and differential | `go test -race -count=1 -v ./runtime -run '^(TestWebPlatform\|TestDifferentialNodeVsGojaWebCompatibility)$'` | Passed. `TestWebPlatform`: **1,548** executed, **1,546** passed, **2** pinned expected failures (`streams_writable_general`: 1, `abort_event`: 1), 0 skipped. Differential passed with Node `v24.18.0`. |
+| Fetch WPT and differential | `go test -race -count=1 -v ./fetch -run '^(TestFetchWebAPIContracts\|TestDifferentialNodeVsGojaFetchWebCompatibility)$'` | Passed. `TestFetchWebAPIContracts`: **335** executed, **297** passed, **38** pinned expected failures, 0 skipped. Differential passed with Node `v24.18.0`. |
+| Combined WPT and local contracts | Sum of runtime and fetch | **1,883** executed, **1,843** passed, **40** pinned expected failures, **0** skipped. Expected failures remain compatibility gaps, not passes; pinned inventory is in [runtime/testdata/wpt/README.md](../../runtime/testdata/wpt/README.md). |
+| AsyncContext differential | `go test -race -count=1 -v ./asynccontext -run '^TestDifferentialNodeVsGojaContract$'` | Passed (`ok`, 0.11s test). |
+| Optional Node modules differential | `(cd nodejs && go test -race -count=1 -v . -run '^TestDifferentialNodeVsGojaNodeModulesCompatibility$')` | Passed (`ok`, 0.11s test). |
+
+### 3. Fuzzing and sustained runtime lifecycle
+
+| Scope | Command | Result |
+| --- | --- | --- |
+| Bounded fuzzing | `./scripts/fuzz.sh 3s` | Passed **10/10** targets, **241,212** total executions in 59s. |
+| Longer fuzzing | `./scripts/fuzz.sh 30s` | Passed **10/10** targets, **3,539,300** total executions in 318s. No crash or failing input was reported. |
+| Sustained lifecycle and retained resources | `go test -race -count=5 -v ./runtime -run '^TestSustainedRuntimeResources$'` | Passed **5/5** repetitions (`ok` 3.360s). Each repetition exercised **208 renders** and **9 revisions** in fresh and pooled modes; all VMs were disposed (fresh: 208 creations and disposals; pooled: 9 creations and disposals per repetition). |
+
+### 4. Packaging, module ZIP, and dependency isolation
+
+| Scope | Command | Result |
+| --- | --- | --- |
+| npm tarball and external consumer | `./scripts/verify-pack.sh` | Passed (exit 0, 37.24s). Required `dist/*` files present; no `.go`, `js-test`, `js`, or `src` files leaked. Temporary consumer installed the tarball, passed `tsc --noEmit`, built with Vite `8.4.4`, and `pbssr-check` rendered HTTP 200 (223 bytes, 1.0ms) from Goja. Pinned `email-delivery` examples passed offline (`ok`, 0.478s); core provider SDK leak check passed. |
+| Go module ZIP preflight | `./scripts/verify-go-module-zip.sh f5f0e9ef` | Passed (1.53s). Verified `runtime/shims/third_party/web-streams-polyfill/polyfill.js` and `LICENSE` survive module ZIP creation. |
+| Dependency isolation | Core dependency list check in `scripts/check.sh` and `scripts/verify-pack.sh` | Passed. Core `pbssr`, `email/emailtest`, and `pbssrtest` do not include provider mail, PocketBase, or Redis SDKs. Standalone clean external Go/npm installation and repository extraction remain #142 work. |
+
+### 5. JavaScript and Vite compatibility matrix
+
+Each major ran in a separate temporary copy outside the repository with
+`pnpm install --frozen-lockfile`, `pnpm add --save-dev vite@<major>`,
+`pnpm run typecheck`, `pnpm run build`, and `pnpm test`. The working tree was not
+modified.
+
+| Vite major | Resolved version | `typecheck` and `build` | `pnpm test` | Elapsed |
+| --- | --- | --- | --- | ---: |
+| 5 | `5.4.21` | Passed | Passed (**12 files, 177/177 tests**) | 23s |
+| 6 | `6.4.6` | Passed | Passed (**12 files, 177/177 tests**) | 17s |
+| 7 | `7.3.8` | Passed | Passed (**12 files, 177/177 tests**) | 20s |
+| 8 | `8.4.4` | Passed | Passed (**12 files, 177/177 tests**) | 17s |
+
+### 6. Real Goja fixtures and Chromium browser checks
+
+| Suite | Command | Result |
+| --- | --- | --- |
+| Document and Svelte/Solid fixtures | `(cd examples/ssr-fixtures && PBSSR_REQUIRE_FIXTURES=1 PBSSR_VERIFY_BROWSER=1 go test -race -count=1 -v -run '^(TestDocumentBrowser\|TestSvelteSolidBrowser)$' .)` | Passed (`ok`, 5.903s) in Chromium `153.0.8010.12`: 4 document cases (buffered/streamed x empty-root/outlet) and 5 Svelte/Solid cases (`svelte` `/` and `/async`; `solid` `/`, `/async`, and `/stream`). |
+| React/Vite example | `(cd examples/react-vite/web && pnpm run build && pnpm run e2e && pnpm run e2e:dev)` | Passed (part of the 41s batch covering document, React/Vite, routing, and TanStack browser checks). SSR script passed 4/4 checks (JS disabled, hydration, shell/cache headers, private artifact blocking); dev script passed dev SSR assets, shell, and browser hydration. |
+| Routing example | `(cd examples/routing/web && pnpm run build && pnpm run e2e)` | Passed: SSR content/title/404 without JS, hydration and client/back navigation, private artifact blocking. |
+| TanStack Router example | `(cd examples/tanstack-router/web && pnpm install --frozen-lockfile && pnpm run build && pnpm run e2e)` and `(cd examples/tanstack-router && PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 ./...)` | Passed: Goja full-document SSR and built CSS with JS disabled, Query hydration/storage, client navigation and metadata, metadata-only/cached shell with API blocked; Go race suite passed (`ok`, 2.187s). |
+| WebDavao browser hydration | Consumer command below | Passed in `TestGojaBrowserHydration` (3.15s). |
+
+### 7. Consumer applications (development-checkout consumers)
+
+| Consumer | Command | Result |
+| --- | --- | --- |
+| WebDavao web | `(cd webdavao-site/web && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build)` | Passed (12s total): install, typecheck, Vitest **2 files, 9/9 tests**, client and SSR/email builds. |
+| WebDavao server, browser, email | `(cd webdavao-site/server && PBSSR_REQUIRE_FIXTURES=1 WEBDAVAO_VERIFY_BROWSER=1 go test -race -count=1 -v ./...)` | Passed (`ok`, 35.903s; command 38.39s). Included `TestGojaBrowserHydration` (3.15s), `TestGojaEmailStartupValidation`, `TestGojaEmailEndToEndWithFakeResend` (18.07s), email fallback/limits/execution, feeds/calendar, API, cache invalidation, static/private-preview containment, SEO, and SSR tests. |
+| Place App web | `(cd place-app/web && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build)` | Passed: install 5s, typecheck 5s, Vitest **66 files, 513/513 tests** (15.79s), build 10.5s. |
+| Place App server, email, race | `(cd place-app/server && PBSSR_REQUIRE_FIXTURES=1 go test -race -count=1 -timeout=25m -v ./...)` | Passed (exit 0, 1373s / 22m53s). All **106/106** top-level server tests passed with **0 skipped**, plus the `author` and `migrations` packages (`ok` author 1.701s, migrations 4.451s). Included SSR/static/private-preview containment, fresh-VM checks, authenticated isolation, email startup validation, OTP/auth-alert mail, email preview exclusion, embed/preview privacy, SEO, media/coauthoring, and rate-limit tests. |
+| Place App Playwright browser suite | `(cd place-app/web && pnpm e2e)` and serial `pnpm exec playwright test --last-failed --workers=1` | **Failed: 108 passed, 13 failed** in 182s. Serial rerun reproduced the **same 13 failures** in 262s, so they are deterministic on this checkout. Failures were `authors.spec.ts` (1), `map-transition.spec.ts` (1), `path-points.spec.ts` (1), `save-regressions.spec.ts` (1), and `search.spec.ts` (8). Page snapshots and errors point to consumer test helper or selector drift: the search helper checks `isVisible()` once immediately after `page.goto('/create')` and falls back to an `Add stop` button absent on an empty draft; `path-points` expects `Delete stop` only in a menu while the rendered UI has an inline button; `save-regressions` asks for count 0 of a non-exact `Copy link` locator that also matches `Make unlisted & copy link` while the private notice is present; mobile `Preview roads` and the `0.5s` map-transition record were absent. These failures remain an unresolved consumer browser gate, not a PBSSR pass. No Place App product or test files were changed in this pass. |
+
+### 8. Linux container, local container packaging, and reverse-proxy smoke
+
+`PBSSR_REQUIRE_REDIS=1 ./scripts/check.sh` passed inside an isolated
+`golang:1.27-bookworm` OrbStack Linux arm64 container (see table above).
+No Linux Chromium run was performed; browser checks ran natively on macOS.
+
+Local container images were built from a clean `git archive f5f0e9ef` context
+with OrbStack Linux arm64:
+
+| Image | Build command | Digest / size | Build time |
+| --- | --- | --- | ---: |
+| Place App | `docker build -f place-app/Dockerfile -t pbssr-place-verify .` | `sha256:b36f697d913118bbdbd06fea59eb7508e80786eb61051a15ae049e6014d6be8d`, 70,310,347 bytes | 185s |
+| WebDavao | `docker build -f webdavao-site/Dockerfile -t pbssr-webdavao-verify .` | `sha256:912525256a5bdf252defede124ccc8c82368f52aace73413f7d5e7d8ca236411`, 50,793,002 bytes | 99s |
+
+Both images ran with ephemeral `tmpfs` data directories and
+`PUBLIC_ORIGIN` set to their isolated proxy URLs. An `nginx:alpine` reverse proxy
+on a private Docker network exposed the containers through local ports while
+direct container ports stayed available for comparison. No production data,
+external deployment, or publication was involved.
+
+- **Health and pages:** Direct and proxied `GET /api/health` and `GET /` returned
+  200 for both applications; Place App home contained the RouteTwelve shell and
+  WebDavao returned its site HTML.
+- **Private artifacts and previews:** Direct and proxied requests for stable
+  SSR/email bundles, manifests, source maps, `/.pbssr-generations/`,
+  `/server/ssr/.pbssr-generations/` parents, and `/__emails` preview routes
+  returned 404 for both applications (52 direct/proxy status checks total, all
+  passed). Exact generation entry paths read from each built manifest also
+  returned 404 directly and through the proxy (8 checks, all passed).
+- **Forwarded-host handling:** Requests with spoofed `Host`,
+  `X-Forwarded-Host: attacker.example`, `Forwarded: ...`, and
+  `X-Forwarded-Proto: https` did not reflect the attacker value in response
+  headers or bodies. This is containment smoke coverage with fixed configured
+  origins; it is not a test of a remote TLS terminator, trusted-proxy policy
+  configuration, or a deployed staging environment, which remain unverified.
+
+The local images and containers were created for verification only. They are
+not release artifacts and were not pushed to any registry.
+
+### 9. Dependency and vulnerability review
+
+`govulncheck@v1.1.4` was built with Go `1.27.5` and run with
+`GOTOOLCHAIN=go1.27.5 GOWORK=off GOFLAGS=-mod=readonly` across all **14** Go
+modules (62s total): `pbssr`, `pbssr/nodejs`, `pbssr/pocketbase`,
+`pbssr/cache/redis`, eight `pbssr/examples/*` modules, `place-app/server`, and
+`webdavao-site/server`. All 14 exited 0 with **no vulnerabilities found**. The
+local vulnerability database reported last updated `2026-12-16 21:59:06 UTC`.
+
+`pnpm audit --prod --json` and `pnpm audit --json` results:
+
+| Workspace or example | Production audit | Full audit |
+| --- | --- | --- |
+| `pbssr/` | 0 advisories | 0 advisories |
+| `webdavao-site/web/` | 0 advisories | 0 advisories |
+| `place-app/web/` | **2 advisories**: critical `vite` `>=8.3.0 <8.3.7` ([GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7), via `@tailwindcss/vite > vite`) and moderate `semver` `>=7.0.0 <7.8.6` ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6), via `react-email > conf > semver`) | **25 advisory records** (pnpm metadata reports 3 critical, 11 high, and 13 moderate counts across dependency paths): `cross-spawn`, `storybook`, `vite`, `sharp`, `undici`, `ws`, `glob`, `minimatch`, and `semver` in development, build, Storybook, ESLint, and jsdom paths |
+| `pbssr/examples/ssr-fixtures/` | 0 advisories | 1 low: `@babel/core <=7.29.0` ([GHSA-4x5r-pxfx-6jf8](https://github.com/advisories/GHSA-4x5r-pxfx-6jf8), via `vite-plugin-solid`) |
+| Other PBSSR example web workspaces (`react-vite`, `routing`, `tanstack-router`, `pocketbase-react`) | 0 advisories | 0 advisories |
+
+Applicability: the Place App production binary runs PocketBase and PBSSR with
+prebuilt assets and no Node process. The Vite advisory concerns a
+network-exposed Vite development server; the semver advisory is in the
+React Email/configuration dependency path used while building or previewing.
+`pnpm audit --prod` still reports both because the workspace classifies the
+resolved dependency path as production. The full-audit advisories are in
+development and build tooling (ESLint, Storybook, sharp, jsdom/undici,
+workbox/glob/minimatch). They are not runtime PBSSR dependencies, but they
+remain unresolved for the Place App workspace. This pass changed no product or
+dependency versions and makes no public-release claim; dependency disposition
+and remediation remain open before publication.
+
+### 10. Performance evidence reviewed (not rerun)
+
+Long benchmarks were not rerun in this pass. The committed reports on the
+candidate source were reviewed instead:
+
+- [Matched Goja and Node SSR baseline](../performance/matched-ssr-baseline.md)
+  and [post-merge rerun](../performance/matched-ssr-rerun.md) (#278/#291) preserve
+  the unchanged baseline at `bb9ba6b6` and the post-#288/#289/#290 rerun at
+  `d903c924`. All 90 paired outputs were equivalent. The reports record Node
+  faster for uncached 1,000-item rendering, improved `plain` and escaping-heavy
+  profiles after #290, a documented `plain-fast` regression after it re-exported
+  `plain`, and large Redis response measurements: 489,913-byte shared document
+  `ResponseCache` replica hit median 0.8406 ms (`Store.Get` 0.8575 ms, local
+  0.001128 ms); the earlier 487,677-byte synthetic document changed from
+  961,744 ns to 1,003,090 ns (+4.3%), 82 to 89 allocs/op. These are normal-path
+  measurements, not corrupt-recovery or failover benchmarks.
+- [Shared bootstrap mode benchmarks](../performance/bootstrap-modes.md) (#292,
+  committed in `f5f0e9ef`) record production source `7c021b7e` with harness
+  `6f82e232`: all 168 Goja cells and 168 Node cells passed verification and
+  matched hashes, with byte-identical responses across legacy, escape-only,
+  raw-reuse, and combined modes. React 1,000-item escaping wall p50 fell
+  211.052 to 204.966 ms and serialize p50 12.890 to 8.485 ms; plain wall p50
+  fell 16.848 to 7.506 ms on ASCII and 37.714 to 25.239 ms on escaping input.
+  Combined had the lowest `B/op` in all 14 rows. Limitations include shared-host
+  load, synthetic in-process workloads, and Node not reporting allocations.
+- [Controlled Unicode escaping profile and native prototype](../performance/unicode-escaping.md)
+  (#289/#275) records an experimental test-only prototype with matching
+  reference/JS output and 54.6% / 26.0% pooled full-page improvements for
+  `ascii-escape` / `unicode-escape` (71% fewer allocation objects); clear-page
+  gains were small or noisy. Production keeps the JS helpers. The result
+  satisfies the evidence-driven prototype criterion and does not claim a
+  production change.
+- [Compiled SSR and Go runtime tuning](../performance/compiled-ssr-and-tuning.md)
+  (#279) and [release maintenance](releasing.md) record the PGO/GC/soft memory
+  guidance and the limits of the synthetic profiles. No numerical performance
+  threshold was invented for candidate acceptance.
+
+### 11. Documentation, security, dependency disposition, and open gates
+
+The executed checks support the candidate gap list and the accepted v0.1.0
+compatibility scope. They do not establish public-release readiness or a
+security certification claim.
+
+- **Documentation, #148, #247, and #141 review:** The reviewed security model,
+  traceability structure, compatibility scope, and maintenance policy remain
+  the governing contracts. A separate docs-only audit on `f5f0e9ef` (PR #293)
+  reconciles stale Redis pending wording and the security traceability/model
+  and guide claims; it was open and not merged during this verification, did
+  not edit this report, and leaves final sign-off to review. No competing
+  guide or security-model edits were made here.
+- **Private reporting route:** The GitHub private vulnerability reporting
+  endpoint has not been verified for the current development repository or the
+  intended standalone repository; #148 records a 404 response. Policy text in
+  `SECURITY.md` is not evidence that the route is operational. This remains a
+  publication gate in #142 and #148.
+- **Standalone distribution (#142):** No extraction, Go module path rewrite,
+  coordinated tags, npm publication, clean external Go install, or clean
+  external npm install was performed. `verify-pack.sh` and
+  `verify-go-module-zip.sh` validate local committed inputs only.
+- **Unresolved findings:** Place App Playwright has 13 deterministic browser
+  failures; Place App npm audit reports 2 production-path advisories and 25
+  full-audit records; `examples/ssr-fixtures` has 1 low full-audit advisory.
+  No dependency remediation or consumer test rewrite was applied in this
+  pass.
+- **Platform and hosted gaps:** Hosted Actions checks were not waited on while
+  quota was exhausted. Native Windows execution is unavailable and not
+  claimed; Linux Go/JavaScript/fixture checks ran in the OrbStack container
+  with the documented watcher-polling caveat, while Linux Chromium browser
+  checks were not run. Remote staging, production-like TLS/reverse-proxy
+  rollout, and hosted cross-platform evidence remain unavailable.
+- **Performance scope:** #278/#291/#289/#292/#279 evidence was reviewed rather
+  than rerun. Long benchmarks, Redis failover/replication behavior, and
+  production telemetry remain outside the executed scope; the 40 pinned WPT
+  expected failures remain accepted compatibility gaps.
+- **Candidate status:** PBSSR-native checks, both consumer server/email/frontend
+  suites, WebDavao browser checks, Goja/Vite fixture browser checks, local Linux
+  verification, dependency scans, and isolated local container smoke are
+  recorded above. Candidate sign-off remains open because the Place App
+  Playwright suite has 13 failures and the platform, deployment, dependency,
+  documentation-review, and #142 publication gates above are unresolved. Issue
+  #140 and all issue states were left unchanged.
 
 ## 2026-12-19 independent verification pass (`235e7617`)
 
@@ -332,7 +585,10 @@ binaries (native Windows execution still requires a Windows runner); and
 `./scripts/fuzz.sh 3s` passed across 9 targets (273,987 executions; superseded
 by 10 targets in #258).
 
-## Remaining release gates
+## Historical remaining release gates (2026-12-16)
+
+The 2026-12-20 candidate gates in the section above supersede this historical
+list.
 
 ### Go module ZIP preflight
 
