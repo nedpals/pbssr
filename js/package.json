@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "license": "MIT",
   "author": "Ned Palacios",
-  "description": "Go-hosted SSR: Vite builds, Fetch handlers, documents, and optional framework hydration",
+  "description": "Server-side rendering for Go and PocketBase with Vite and Goja",
   "keywords": [
     "ssr",
     "goja",
