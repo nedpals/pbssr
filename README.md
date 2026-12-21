@@ -2,21 +2,21 @@
 
 **Peanut Butter Sandwich Spread Renderer (aka PocketBase SSR).**
 
-Add server-side rendering to a Go or PocketBase application without running a separate Node.js server. PBSSR runs compatible React, Preact, Vue, Svelte 5, Solid, or plain JavaScript apps inside your Go process with [Goja](https://github.com/dop251/goja). Same-origin `fetch()` calls dispatch in memory to your Go handlers, and the whole app ships as one `CGO_ENABLED=0` binary.
+Server-side rendering for Go and PocketBase without a separate Node.js server. PBSSR runs compatible React, Preact, Vue, Svelte 5, Solid, or plain JavaScript apps inside your Go process with [Goja](https://github.com/dop251/goja). Same-origin `fetch()` calls go straight to your Go handlers in memory, and everything compiles into one `CGO_ENABLED=0` binary.
 
 [Guides](https://github.com/nedpals/pbssr/blob/master/guides/README.md) | [PBSSR vs. other approaches](https://github.com/nedpals/pbssr/blob/master/guides/comparison.md) | [Compatibility and limits](https://github.com/nedpals/pbssr/blob/master/guides/compatibility.md) | [Security](https://github.com/nedpals/pbssr/blob/master/guides/security.md)
 
 ## Why pbssr exists
 
-Hosting a Vite app from Go or PocketBase usually forces an awkward trade. You either serve an empty `<div id="root"></div>` (breaking search crawlers, link previews, and slow connections), maintain a duplicate HTML and metadata renderer in Go, or deploy a separate Node.js container alongside your Go binary just to render pages.
+I built pbssr while working on [RouteTwelve](https://route12.app), a PocketBase app where shared map links needed real Open Graph previews and server-rendered pages. Hosting a Vite app from Go usually forces an awkward trade: serve an empty `<div id="root"></div>`, maintain a second HTML renderer in Go that drifts out of sync, or bolt a Node.js container onto the single binary you picked Go for.
 
-`pbssr` keeps the single-binary setup you picked Go for. `@nedpals/pbssr/vite` splits your frontend build into public browser assets (`dist/client/`) and a private ES2020 server bundle (`dist/server/`), though plain JavaScript apps can skip Vite completely. Your Go or PocketBase server serves static files from `dist/client/` (from disk or `//go:embed`), returns `404` for `/server/...`, and runs page requests in Goja where `fetch('/api/...')` calls your Go `http.Handler` on a goroutine with no TCP hop.
+With `pbssr`, `@nedpals/pbssr/vite` splits your build into public browser files in `dist/client/` and a private ES2020 server bundle in `dist/server/`. Plain JavaScript apps can skip Vite completely. Your Go or PocketBase server serves `dist/client/` from disk or `//go:embed`, returns `404` for `/server/...`, and runs page requests in Goja. When your frontend calls `fetch('/api/...')`, it hits your Go `http.Handler` on a goroutine with no TCP hop, while Go still handles auth and data.
 
-During development, `vite dev` keeps Vite HMR (running SSR in Node by default, or watching and rebuilding Goja bundles with `dev.mode: 'native'`). Before deploying, `pbssr-check` smoke-tests your compiled bundle in real Goja. Your Go server keeps ownership of authentication, authorization, and data access.
+In development, `vite dev` keeps full HMR. It runs SSR in Node by default, or watches and rebuilds Goja bundles with `dev.mode: 'native'`. Before deploying, `pbssr-check` smoke-tests your compiled bundle in real Goja.
 
 ## Install and quick look
 
-Requirements: Go 1.27 or later. PBSSR is pre-1.0 (`v0.1.0`) and its interfaces may change.
+Requirements: Go 1.27 or later. PBSSR is pre-1.0 (`v0.1.0`) and APIs may change.
 
 ```sh
 go get github.com/nedpals/pbssr
@@ -105,21 +105,21 @@ From a checkout of this repository, you can run plain-JavaScript SSR with Go alo
 go run -C examples/vanilla . -dev
 ```
 
-Open <http://localhost:8080>, edit the HTML or JavaScript, and refresh. The [vanilla starter](https://github.com/nedpals/pbssr/blob/master/examples/vanilla/README.md) includes a Go API, native HTML forms, private server assets, and a single-file `embed.FS` production build (its in-memory messages reset on restart).
+Open <http://localhost:8080>, edit the HTML or JavaScript, and refresh. The [vanilla starter](https://github.com/nedpals/pbssr/blob/master/examples/vanilla/README.md) includes a Go API, native HTML forms, private server assets, and a single-file `embed.FS` production build. Messages live in memory and reset on restart.
 
 For complete single-binary Vite examples, see the [PocketBase + React starter](https://github.com/nedpals/pbssr/blob/master/examples/pocketbase-react/README.md), the [React + Vite + Go starter](https://github.com/nedpals/pbssr/blob/master/examples/react-vite/README.md), or the [Get started with SSR](https://github.com/nedpals/pbssr/blob/master/guides/getting-started.md) walkthrough.
 
 ## What is included
 
-- Single static `CGO_ENABLED=0` binaries with `//go:embed all:web/dist`, bounded render/I/O limits, and graceful `Close` / `Shutdown(ctx)`.
-- Server-side Web Platform APIs: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`, Web Streams (`ReadableStream`, `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), `crypto.subtle`, execution-scoped timers, and Go-backed `Intl` with IANA timezones.
-- Incremental streaming SSR (`ServeFetch`, `renderDocumentStream`, `renderReactPageStream`) for React 19 `<Suspense>`.
-- Opt-in `ResponseCache` with singleflight, stale-while-revalidate, PocketBase collection invalidation, and an optional `pbssr/cache/redis` module for sharing public pages across replicas (see [Caching, privacy, and VM isolation](https://github.com/nedpals/pbssr/blob/master/guides/hosting/caching-and-isolation.md) for isolation rules and Redis failover limits).
-- One `@nedpals/pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to smoke-test compiled bundles in real Goja before deploying.
+- Single static `CGO_ENABLED=0` binaries with `//go:embed all:web/dist`, bounded render and I/O limits, and graceful `Close` / `Shutdown(ctx)`.
+- Server-side Web Platform APIs: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`, Web Streams, `crypto.subtle`, execution-scoped timers, and Go-backed `Intl` with IANA timezones.
+- Streaming SSR via `ServeFetch`, `renderDocumentStream`, and `renderReactPageStream` for React 19 `<Suspense>`.
+- Opt-in `ResponseCache` with singleflight, stale-while-revalidate, PocketBase collection invalidation, and an optional `pbssr/cache/redis` module for multi-replica setups (see [Caching, privacy, and VM isolation](https://github.com/nedpals/pbssr/blob/master/guides/hosting/caching-and-isolation.md) for Redis failover limits).
+- One `@nedpals/pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to test built bundles in Goja before deploying.
 
 ## Performance and limits
 
-Goja is a pure-Go ECMAScript interpreter with no JIT. In local fixture benchmarks on an Apple M3 (Go 1.27, `-cpu=4`, measured 2026-12-18):
+Goja is a pure-Go ECMAScript interpreter with no JIT, so big component trees are not free. On an Apple M3 (Go 1.27, `-cpu=4`, measured 2026-12-18):
 
 | Workload | Median render time | Notes |
 | --- | --- | --- |
@@ -128,24 +128,24 @@ Goja is a pure-Go ECMAScript interpreter with no JIT. In local fixture benchmark
 | Cached public page (`ResponseCache`) | Microseconds in process | Skips Goja completely |
 | Minimal page, fresh VM per render | ~0.5 ms | Default unpooled mode |
 
-These are local workload measurements, not general guarantees; see the [compiled SSR and tuning benchmarks](https://github.com/nedpals/pbssr/blob/master/reports/performance/compiled-ssr-and-tuning.md) and [runtime baseline](https://github.com/nedpals/pbssr/blob/master/reports/performance/runtime-baseline.md) for full tables and reproduction scripts.
+Measure your own bundle, since render time depends heavily on your framework and tree size. For React on large lists, `ResponseCache` or a compiled framework like Vue or Svelte makes a big difference. Full tables and reproduction scripts are in the [compiled SSR and tuning benchmarks](https://github.com/nedpals/pbssr/blob/master/reports/performance/compiled-ssr-and-tuning.md) and [runtime baseline](https://github.com/nedpals/pbssr/blob/master/reports/performance/runtime-baseline.md).
 
-Bundles must fit Goja and the host capabilities you enable. Projects that rely on arbitrary Node.js APIs, native addons, or React Server Components need a runtime that provides those features. See [Compatibility and limits](https://github.com/nedpals/pbssr/blob/master/guides/compatibility.md) for tested frameworks and boundaries.
+Goja is an embedded interpreter, so apps that need arbitrary Node APIs, native addons, or React Server Components belong on a runtime that provides them. See [Compatibility and limits](https://github.com/nedpals/pbssr/blob/master/guides/compatibility.md) for what is tested and where the boundaries are.
 
 ## Security defaults
 
-PBSSR executes trusted application bundles and Go extensions inside your Go process; run untrusted user JavaScript in a separate OS or process sandbox. Both in-process and outbound `fetch()` start denied until you grant explicit routes or destinations, and outbound requests on the built-in transport check resolved IP addresses at dial time.
+Run only your own trusted bundles and Go extensions inside PBSSR. If you need to execute untrusted user JavaScript, put it in a separate OS or process sandbox. Both in-process and outbound `fetch()` start denied until you allow specific routes or hosts, and the built-in outbound transport checks resolved IP addresses at dial time.
 
-HTTP renders, direct runtime calls, and email all use a fresh JavaScript heap per execution by default. Opt into VM pooling (`Execution`) only after auditing your bundle for module-scoped state. `ResponseCache` is opt-in per route and always bypasses credentialed requests, even when pooling is enabled.
+HTTP renders, direct runtime calls, and email all start with a fresh JavaScript heap per call. Turn on VM pooling (`Execution`) only after auditing your bundle for shared module state. `ResponseCache` is opt-in per route and always skips credentialed requests, even with pooling enabled.
 
-PBSSR bounds render durations and I/O (not a hard Go heap quota), while your Go server keeps authentication, authorization, CSRF protection, and HTTP/process limits. See the [security guide](https://github.com/nedpals/pbssr/blob/master/guides/security.md) and [SECURITY.md](https://github.com/nedpals/pbssr/blob/master/SECURITY.md).
+PBSSR caps render durations and I/O (though not Go's total heap), while your Go server still handles auth, CSRF protection, and HTTP/process limits. See the [security guide](https://github.com/nedpals/pbssr/blob/master/guides/security.md) and [SECURITY.md](https://github.com/nedpals/pbssr/blob/master/SECURITY.md).
 
 ## Where I use it
 
-I originally built pbssr for PocketBase and use it in two of my own projects:
+I run pbssr in two of my own PocketBase projects:
 
-- [RouteTwelve](https://route12.app): a PocketBase, React, and TanStack Router app for sharing local map directions. This is where pbssr started: `pocketbase.RegisterSite` server-renders the homepage, public routes, and social/oEmbed metadata with collection cache invalidation, while private and unlisted routes render from the SPA shell.
-- [webDavao](https://webdavao.org): the webDavao community site and upcoming newsletter in one PocketBase binary. One Vite build runs both `ssr` and `email` targets so the homepage, event pages, and issue archive render via Goja SSR while newsletter emails render from the same PocketBase records with `pbssr/email`.
+- [RouteTwelve](https://route12.app): a React and TanStack Router app for sharing local map directions. `pocketbase.RegisterSite` renders the homepage, public routes, and social/oEmbed metadata with collection cache invalidation, while private and unlisted routes fall back to the SPA shell.
+- [webDavao](https://webdavao.org): the community site and upcoming newsletter in one PocketBase binary. One Vite build runs both `ssr` and `email` targets so the homepage, event pages, and issue archive render via Goja SSR while newsletter emails render from the same PocketBase records with `pbssr/email`.
 
 ## FAQ
 
