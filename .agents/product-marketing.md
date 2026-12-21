@@ -1,14 +1,14 @@
 # Product Marketing Context
 
-**Document version:** v3
-**Last updated:** 2026-12-18
+**Document version:** v4
+**Last updated:** 2026-12-21
 
 ## Product Overview
 
 **One-liner:** Peanut Butter Sandwich Spread Renderer (pbssr, aka PocketBase SSR) renders trusted Vite and JavaScript web apps inside a Go process using Goja, without running a separate Node.js server.
-**What it does:** The core Go library runs JavaScript Fetch handlers (`fetch(request, context) -> Response`) inside Goja VMs and serves rendered pages through `net/http`, while an optional PocketBase module (`pbssr/pocketbase`) integrates with PocketBase's router, record hooks, and lifecycle. Same-origin `fetch()` calls dispatch into your Go `http.Handler` in memory when granted; outbound `fetch()` is denied by default and uses dial-time address filtering on the built-in transport when granted. The `pbssr` npm package provides Vite build integration (`dist/client/` public, `dist/server/` private), server document assembly, and client hydration helpers. Separate APIs support email template rendering (`pbssr/email`) and direct Go-to-JS runtime calls (`pbssr/runtime`).
+**What it does:** The core Go library runs JavaScript Fetch handlers (`fetch(request, context) -> Response`) inside Goja VMs and serves rendered pages through `net/http`, while an optional PocketBase module (`pbssr/pocketbase`) integrates with PocketBase's router, record hooks, and lifecycle. Same-origin `fetch()` calls dispatch into your Go `http.Handler` in memory when granted; outbound `fetch()` is denied by default and uses dial-time address filtering on the built-in transport when granted. The `@nedpals/pbssr` npm package provides Vite build integration (`dist/client/` public, `dist/server/` private), server document assembly, and client hydration helpers. Separate APIs support email template rendering (`pbssr/email`) and direct Go-to-JS runtime calls (`pbssr/runtime`).
 **Product category:** Server-side rendering library for Go applications.
-**Product type:** Open-source Go modules and npm package (`pbssr`).
+**Product type:** Open-source Go modules (`v0.1.0` published across core, `pocketbase`, `nodejs`, and `cache/redis`) and npm package (`@nedpals/pbssr`, `0.1.0` published).
 **Business model:** Free, open-source software (MIT).
 
 ## Target Audience
@@ -43,7 +43,7 @@ SSR is the lead product identity and primary reader path. Email rendering (`pbss
 - Split Vite output (`dist/client/` public, `dist/server/` private with atomic generation manifests) plus `pbssr.NewSite` and `pocketbase.RegisterSite` for static hosting, shell fallback, in-memory `ResponseCache`, and `embed.FS` single-binary packaging.
 - Server-side Web Platform runtime: Web Streams (`ReadableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`), React 19 `renderToReadableStream` streaming into Vite `index.html`, execution-scoped timers, Go-backed `Intl` with IANA timezones, and `crypto.subtle`.
 - SSR uses fresh VMs by default and requires explicit Fetch grants. `Execution` controls VM reuse. Explicit pooling includes authenticated renders, which always bypass `ResponseCache`.
-- One small npm package (`pbssr`) with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) and `pbssr-check` to test built bundles in real Goja.
+- One small npm package (`@nedpals/pbssr`) with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) and `pbssr-check` to test built bundles in real Goja.
 
 **Boundaries:** Goja is an embedded ECMAScript interpreter, not Node.js. Do not imply support for arbitrary Node APIs, native addons, React Server Components, untrusted JavaScript, or full metaframework server adapters. Optional `AsyncLocalStorage` propagation is available via `pbssr/asynccontext` and `pbssr/nodejs`; it implements `run`/`getStore` only and is not a security isolation boundary.
 
@@ -55,8 +55,8 @@ State plainly what pbssr runs, where it runs, and what the Go host must configur
 
 | Objection | Response |
 |-----------|----------|
-| "Isn't Goja too slow for React SSR?" | Point to the dated [runtime baseline](../reports/performance/runtime-baseline.md) and [1,000-item profile](../reports/performance/profiling-1000-items.md) with their exact machine, bundle, and workload conditions, and explain that public routes can use `ResponseCache` so cache hits skip VM execution completely. |
-| "What about `typeof window` and browser-only libraries?" | `window` is undefined by default so universal libraries detect SSR properly, and `pbssr/vite` supports fail-fast `clientOnlyPackages` and `clientStubs` in server builds. |
+| "Isn't Goja too slow for React SSR?" | Cite the dated [compiled SSR and tuning benchmarks](../reports/performance/compiled-ssr-and-tuning.md) and [runtime baseline](../reports/performance/runtime-baseline.md) with their exact Apple M3, Go 1.27, and fixture conditions (20-item pages ~2.0–2.4 ms for Vue/Svelte/Solid/plain JS and ~5.4 ms for React 19; 1,000-item pages ~9.1 ms Vue SFC / ~10.0 ms Svelte 5 / ~14.8 ms Solid vs ~150 ms React 19), and explain that `ResponseCache` skips VM execution on public cache hits. |
+| "What about `typeof window` and browser-only libraries?" | `window` is undefined by default so universal libraries detect SSR properly, and `@nedpals/pbssr/vite` supports fail-fast `clientOnlyPackages` and `clientStubs` in server builds. |
 | "Does it run full Next.js, Nuxt, SvelteKit, or TanStack Start?" | No. pbssr executes trusted ES2020 Fetch bundles in Goja with selected Web APIs and optional `pbssr/nodejs` / `pbssr/asynccontext` subsets (`AsyncLocalStorage.run`/`getStore`). Metaframeworks with full Node server adapters need a deployment runtime that provides those APIs. |
 
 **Anti-persona:** Teams running Node-only metaframework server adapters, native Node addons, React Server Components, or executing untrusted third-party JavaScript inside the Go process.
@@ -76,33 +76,35 @@ State plainly what pbssr runs, where it runs, and what the Go host must configur
 | Grounded first-person for author experience | Speak plainly as the author about actual first-party use | Fake enthusiasm ("I'm excited to share...") or invented customer quotes | "I originally built pbssr for PocketBase while working on RouteTwelve." |
 
 **Tone by context:**
-- README: Crisp, welcoming, lightly witty at the hero and sign-off, concrete code taste within seconds.
-- Guides (`guides/`): Plain, task-focused, exact Go and JavaScript API usage with links to GoDoc for field catalogs.
+- README: Crisp, welcoming, lightly witty at the hero and sign-off, concrete JS + Go code taste within seconds, concise security and performance summaries linked to authoritative guides/reports.
+- Guides (`guides/`): Plain, task-focused, standalone consumer commands first, single source of truth for deep contracts (link rather than copy-paste caveats), and GoDoc links for field catalogs.
 - Reports (`reports/`): Neutral, dated maintainer records distinguishing verified local runs, PR-reported runs, proposals, and open gates.
 
 Approved sample: "Peanut Butter Sandwich Spread Renderer (aka PocketBase SSR)."
 
 ## Founder Context and Proof
 
-I originally built pbssr for PocketBase while working on [RouteTwelve](https://route12.app). I also use it on the [webDavao](https://webdavao.org) site and for email templates for an upcoming newsletter. This is first-party use, not third-party endorsement or proof of newsletter circulation.
+I originally built pbssr for PocketBase while working on [RouteTwelve](https://route12.app) (PocketBase + React + TanStack Router app for sharing local map directions, using `pocketbase.RegisterSite` for SSR of public routes and metadata with collection cache invalidation, and SPA shell fallback for private/unlisted routes). I also use it on [webDavao](https://webdavao.org) (the community site and upcoming newsletter in one PocketBase binary, using one Vite build with both `ssr` and `email` targets so web pages and `pbssr/email` newsletter templates render from the same PocketBase records). This is first-party use, not third-party endorsement or proof of newsletter circulation.
 
-No customer quotes or third-party outcomes are approved for public copy. When performance numbers help, link to the dated [runtime baseline](../reports/performance/runtime-baseline.md) and [1,000-item profile](../reports/performance/profiling-1000-items.md), preserving their machine, bundle, and workload conditions instead of quoting numbers as general guarantees.
+No customer quotes or third-party outcomes are approved for public copy. When performance numbers help, cite the dated [compiled SSR and tuning benchmarks](../reports/performance/compiled-ssr-and-tuning.md) and [runtime baseline](../reports/performance/runtime-baseline.md), preserving their machine, bundle, and workload conditions instead of quoting numbers as general guarantees.
 
 ## Goals
 
-**Project goal:** Make pbssr clear, approachable, and self-sufficient enough for Go and PocketBase developers to evaluate, adopt, and operate from a standalone repository checkout.
-**Reader action:** Run the vanilla starter (`examples/vanilla`), follow [Get started with SSR](../guides/getting-started.md), or navigate directly by topic from [guides/README.md](../guides/README.md).
+**Project goal:** Make pbssr clear, approachable, and self-sufficient enough for Go and PocketBase developers to evaluate, adopt, and operate from published Go modules and `@nedpals/pbssr`.
+**Reader action:** Install `github.com/nedpals/pbssr` and `@nedpals/pbssr`, run the zero-Node vanilla starter (`examples/vanilla`), follow [Get started with SSR](../guides/getting-started.md), or navigate by topic from [guides/README.md](../guides/README.md).
 
 ## Learnings
 
 | Date | Learning | Evidence | Applies to | Status |
 |------|----------|----------|------------|--------|
+| 2026-12-21 | Keep `README.md` focused on the builder's mental model, side-by-side JS + Go code, dated benchmark context, and concise security summaries. Keep full VM-lifecycle, Redis failover, and benchmark methodology specs in their single authoritative guide or report rather than repeating them across files. Lead with published install commands (`go get`, `npm install`, `go run ...@latest`). | Docs audit and founder alignment, 2026-12-21. | README, js/README, guides | active |
 | 2026-12-18 | Keep public positioning SSR-first. Library-first composability constrains module seams and resource ownership. A standalone cache borrows its renderer. A Site owns its renderer and cache. | #263 to #265, `NewResponseCache` and `NewSite` | Architecture, README, guides, marketing copy | active |
 | 2026-12-16 | Lead public positioning with SSR; place direct runtime use and email rendering as supported advanced uses. Keep first-party project use distinct from customer endorsement. | Founder decisions, 2026-12-16. | README, guides, marketing copy | active |
 | 2026-12-06 | Keep the playful full name ("Peanut Butter Sandwich Spread Renderer aka PocketBase SSR") front and center in the README hero, then keep technical prose grounded and plain. | Founder naming direction. | README, docs | active |
 
 ## Changelog
 
-- v3 (2026-12-18) Clarified VM reuse, cache ownership and SSR positioning.
+- v4 (2026-12-21): Updated package metadata for published `v0.1.0` Go modules and `@nedpals/pbssr`; added dated compiled-SSR benchmark reference to objections; logged README flow and single-source-of-truth doc hygiene learnings.
+- v3 (2026-12-18): Clarified VM reuse, cache ownership and SSR positioning.
 - v2 (2026-12-16): Repositioned SSR as the lead use, clarified advanced runtime and email use, corrected AsyncLocalStorage scope, removed unsupported customer quotes and competitor claims, and reconciled v1 positioning depth (core problem, differentiators, objections, brand voice table) based on founder decisions.
 - v1 (2026-12-06): Initial product marketing context auto-drafted from codebase and founder naming direction.

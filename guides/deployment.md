@@ -9,7 +9,7 @@ Ship your Go or PocketBase server and prebuilt Vite frontend as a single `CGO_EN
 Run `pbssr-check` in CI or before `go build` / `docker build` to execute the compiled bundle in real Goja and catch manifest, syntax, capability, status, or render errors early:
 
 ```sh
-go run ./cmd/pbssr-check -dir /path/to/myapp/web/dist \
+go run github.com/nedpals/pbssr/cmd/pbssr-check@latest -dir /path/to/myapp/web/dist \
   -url https://example.com/health -fixture /path/to/myapp/fixtures.json
 ```
 
@@ -95,7 +95,7 @@ CGO_ENABLED=0 go build -tags timetzdata -trimpath -ldflags='-s -w' -o app .
 
 All core PBSSR modules, `pbssr/pocketbase`, `pbssr/nodejs`, and `pbssr/cache/redis` are pure Go. Run `./app` from a directory without `web/dist` to confirm assets are embedded.
 
-For multi-replica deployments (for example Kubernetes), attach `pbssr/cache/redis` to `SiteConfig.Cache.Store` with an explicit `Namespace`. Replicas with identical builds share cached public pages across pods, while rolling upgrades isolate old and new builds automatically via `Site`'s computed `ArtifactIdentity` and bundle digest. Invalidation is acknowledged on the active primary only; asynchronous replication, failover and restore can lose rotations. See [Caching, privacy, and VM isolation](hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis) for rollout and recovery limits.
+For multi-replica deployments (for example Kubernetes), attach `pbssr/cache/redis` to `SiteConfig.Cache.Store` with an explicit `Namespace`. Identical builds share cached public pages across pods, while rolling upgrades isolate old and new builds automatically via `Site`'s computed `ArtifactIdentity` and bundle digest. See [shared external cache](hosting/caching-and-isolation.md#shared-external-cache-cachestore-and-pbssrcacheredis) for active-primary invalidation and failover limits.
 
 ## 3. Docker multi-stage build
 
@@ -273,91 +273,14 @@ Repeat per target (`ssr`, `email`, `library`) once no running process or browser
 - Call `Shutdown(ctx)` on renderers, sites, email renderers, and caches alongside `http.Server.Shutdown(ctx)` so in-flight renders and SWR refreshes drain cleanly.
 - Review the [security guide](security.md) before exposing a deployment.
 
-## 9. Performance tuning notes from local measurements
+## 9. Performance tuning
 
-These notes summarize the 2026-12-18 local benchmark on the 1,000-item React
-SSR fixture with Goja `33019b5bd0fd` and Go 1.27.0 on an Apple M3. The full
-method, tables, and limitations are in
-[compiled SSR and tuning benchmarks](../reports/performance/compiled-ssr-and-tuning.md).
-Measurements are workload-specific and do not change PBSSR correctness,
-compatibility, or security guarantees; measure your own bundle, concurrency,
-and memory budget before changing production settings. Go runtime behavior is
-documented in the [Go GC guide](https://go.dev/doc/gc-guide) and
-[PGO guide](https://go.dev/doc/pgo).
+Measure your own bundle, concurrency, and memory budget before changing Go runtime defaults. The takeaways below come from our 2026-12-18 local benchmarks on an Apple M3 (Go 1.27, `-cpu=4`, 1,000-item catalog fixture); see [compiled SSR and tuning benchmarks](../reports/performance/compiled-ssr-and-tuning.md) for the full tables, caveats, and reproduction scripts.
 
-- **Framework choice had the largest effect.** On the 1,000-item listing,
-  Vue 3 compiled SFC (9.1 ms wall p50), Svelte 5 (10.1 ms), and SolidJS
-  (14.8 ms) rendered 10x to 16x faster than React 19 (150.7 ms) and used
-  roughly 11 MB to 14 MB per render versus 64.7 MB. Precompiled Preact reduced
-  the Preact route from 85.8 ms to 22.4 ms. Check DOM and hydration behavior
-  after switching; response bytes can differ because of framework markers.
-- **Cache repeatable public responses.** In-process `ResponseCache`
-  benchmarks that fully drain response bodies to `io.Discard` measured an
-  immutable production bundle at about 2.2 µs per hit single-threaded and
-  about 1.4 µs amortized `ns/op` in the parallel benchmark (aggregate
-  throughput, not per-request latency). These benchmarks exclude HTTP
-  transport and network, so derived rates are benchmark rates rather than
-  real HTTP throughput. `WithDevReload()` checks the bundle revision on every
-  hit and measured about 0.24 to 0.25 ms; keep it for development and serve
-  built bundles without it in production. The recorded-response `Site` cache
-  benchmark measured about 37.7 µs per hit and 508,740 `B/op`. The report's
-  separate ~150 ms uncached figure is a historical wall p50 from a different
-  measurement mode; see the
-  [cached response comparison](../reports/performance/compiled-ssr-and-tuning.md#cached-response-comparison).
-- **Start with Go's runtime defaults.** Go runs with `GOGC=100` and no
-  `GOMEMLIMIT` unless you set them; PBSSR does not change those defaults.
-  Raising `GOGC` allows a larger heap target between collections, lowering GC
-  CPU cost and potentially raising throughput while retaining more heap and
-  raising RSS; the [Go GC guide](https://go.dev/doc/gc-guide#GOGC) notes that
-  doubling `GOGC` roughly doubles heap memory overhead and halves GC CPU cost.
-  On 4 parallel 1,000-item React renders, `GOGC=200` improved throughput from
-  19.4 to 20.8 renders/s (+7.4%) while peak RSS rose from 98.2 MiB to
-  128.7 MiB; `GOGC=400` reached 23.6 renders/s (+21.7%) at 244.0 MiB. Treat
-  higher values as optional workload-specific tuning, not a PBSSR default, and
-  check p95 latency, throughput, peak RSS, and sustained heap under your own
-  concurrency.
-- **Treat `GOMEMLIMIT` as a soft runtime limit.** `GOMEMLIMIT` guides the Go
-  runtime's total memory (`Sys - HeapReleased` in `runtime.MemStats`); it is
-  not a hard cap on process RSS or on memory outside the Go runtime. The
-  runtime can exceed it during live-heap growth, and a limit set too low can
-  cause GC thrashing and higher latency. In the fixture, `GOGC=200` with
-  `GOMEMLIMIT=256MiB` sampled a peak RSS of 126.9 MiB, below the configured
-  256 MiB, and throughput was similar to `GOGC=200`; the benchmark did not
-  measure `Sys - HeapReleased` or limiter activity, so whether the limit bound
-  is unknown and the run does not demonstrate limit behavior. Set it below
-  your container memory budget with headroom for non-Go memory, and verify
-  RSS and latency under production load. See the Go GC guide's
-  [memory limit guidance](https://go.dev/doc/gc-guide#Memory_limit).
-- **Keep PGO opt-in.** Go's [PGO guide](https://go.dev/doc/pgo#collecting-profiles)
-  recommends CPU profiles from representative production load and notes that
-  microbenchmarks are usually poor candidates. The fixture profile showed no
-  repeatable gain: a 1.5% lower median in one run, a 0.5% higher median in
-  another, and a 0.6% lower median in an alternating 12-sample comparison with
-  overlapping ranges and unchanged allocations. PBSSR does not commit or
-  enable a fixture profile. Collect a representative profile (for example with
-  `net/http/pprof`), build with `go build -pgo=/path/to/cpu.pprof`, and compare
-  repeated runs against `-pgo=off` before enabling it.
-
-To rerun the local PGO and GC tuning measurements from the repository root:
-
-```sh
-./scripts/bench-pgo-gc.sh
-```
-
-The report's
-[environment and reproduction notes](../reports/performance/compiled-ssr-and-tuning.md#environment-and-reproduction)
-lists the script's defaults, overrides, output files, and fixture limits. If
-you override `PBSSR_PGO_GC_DIR`, use an absolute path because the script
-changes directories. The script measures a synthetic fixture with four fixed
-render slots and reports benchmark medians, allocations, and peak process RSS
-sampled with `ps -o rss=`; it does not record p95 latency or sustained heap.
-
-For sustained representative load, measure p95 latency, throughput, process
-RSS, and periodic Go runtime metrics such as `/gc/heap/live:bytes` and
-`/memory/classes/heap/objects:bytes` through production telemetry. The
-existing [`scripts/profile-1000-items.sh`](../scripts/profile-1000-items.sh) /
-`TestProfileItems1000` report is supplementary only: it records sequential
-p50/p95 and two post-forced-GC `HeapAlloc` snapshots.
+- **Framework choice dominates large-tree latency:** On a 1,000-item listing, compiled frameworks (Vue 3 SFC at 9.1 ms p50, Svelte 5 at 10.1 ms, SolidJS at 14.8 ms) rendered 10x to 16x faster than React 19 (150.7 ms) and allocated 11 to 14 MB per render versus 64.7 MB. Precompiled Preact cut Preact from 85.8 ms to 22.4 ms.
+- **Cache public routes first:** `ResponseCache` skips Goja on hits (single-digit microseconds in-process on an immutable bundle). Keep `WithDevReload()` for development only; checking bundle revisions per hit adds ~0.25 ms.
+- **Start with Go's default GC (`GOGC=100`):** Raising `GOGC` trades higher RSS for lower GC CPU (in our 4-slot React fixture, `GOGC=200` added +7.4% throughput with RSS up from 98 to 129 MiB; `GOGC=400` added +21.7% at 244 MiB). Set `GOMEMLIMIT` as a soft cap below your container memory limit with headroom for non-Go memory, and verify p95 latency and RSS under load. See the [Go GC guide](https://go.dev/doc/gc-guide).
+- **Keep PGO opt-in:** Microbenchmark profiles produced no repeatable gain in our fixture. Only enable `go build -pgo=...` with a CPU profile captured from representative production traffic and verified against `-pgo=off`. See the [Go PGO guide](https://go.dev/doc/pgo).
 
 ## Out of scope
 

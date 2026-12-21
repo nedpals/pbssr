@@ -2,10 +2,10 @@
 
 ## Audience and placement
 
-- **`guides/`**: Consumer documentation organized by reader journey and topic (`getting-started.md`, `hosting/`, `frontend/`, `testing/`, `runtime/`, `deployment.md`, `security.md`, `compatibility.md`, `alternatives.md`).
+- **`guides/`**: Consumer documentation organized by reader journey and topic (`getting-started.md`, `hosting/`, `frontend/`, `testing/`, `runtime/`, `deployment.md`, `security.md`, `compatibility.md`, `comparison.md`).
 - **`reports/`**: Maintainer procedures, release checklists, architecture notes, performance profiles, and dated verification evidence.
 - **GoDoc**: Authoritative contract for exported Go signatures, struct fields, defaults, sentinels, ownership, concurrency, and cancellation. Link to GoDoc from `guides/` rather than duplicating field catalogs.
-- **`README.md`**: SSR-first entry point (with the playful full name preserved), vanilla starter, fit/limits, author origin, short comparison FAQ, and canonical `https://github.com/nedpals/pbssr/blob/main/...` links so both GitHub and npm render every link cleanly. Place runtime-only and email APIs after the SSR path.
+- **`README.md`**: SSR-first entry point (with the playful full name preserved), vanilla starter, fit/limits, author origin, short comparison FAQ, and canonical `https://github.com/nedpals/pbssr/blob/master/...` links so both GitHub and npm render every link cleanly. Place runtime-only and email APIs after the SSR path.
 
 ## Editing standards
 

@@ -4,15 +4,15 @@ PBSSR renders trusted JavaScript web apps inside a Go or PocketBase binary using
 
 **New to PBSSR?**
 
-- Want to run SSR in 10 seconds with zero Node or bundler? Start with the [plain JavaScript starter](../examples/vanilla/README.md).
+- Want to try SSR with zero Node or bundler from a checkout of this repo? Run the [plain JavaScript starter](../examples/vanilla/README.md).
 - Building a React + Vite + Go app? Follow [Get started with SSR](getting-started.md).
 - Adding SSR to an existing Go or PocketBase service? Jump to [Host with `net/http`](hosting/net-http.md) or [Host with PocketBase](hosting/pocketbase.md).
 
 ## Start here
 
-- [Get started with SSR](getting-started.md) walks through building and running a React 19, Vite, and Go SSR application. For a zero-Node starting point, see the [plain JavaScript starter](../examples/vanilla/README.md).
-- [Choose an SSR approach](alternatives.md) compares PBSSR with other Go SSR tools, JavaScript metaframeworks, and Inertia adapters. Checked 2026-12-16.
-- [Compatibility and limits](compatibility.md) covers declared peer ranges, tested toolchains, upstream support, framework fixtures, version policy, and runtime boundaries.
+- [Get started with SSR](getting-started.md) walks through installing PBSSR, building a React 19 + Vite frontend, and serving it from Go.
+- [PBSSR vs. other approaches](comparison.md) contrasts PBSSR with Go templates/htmx, embedded SPAs, JavaScript metaframeworks, Inertia adapters, and other Go SSR tools.
+- [Compatibility and limits](compatibility.md) covers what works today, runtime boundaries, and tested toolchains.
 
 ## Host in Go
 

@@ -168,3 +168,7 @@ topic moved. Guides are organized by reader journey and topic under `guides/`.
 The root `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `AGENTS.md` have
 their own contributor and repository entry paths; they are not consumer guide
 pages.
+
+### Guide renames
+
+- `guides/alternatives.md` was renamed to `guides/comparison.md` (2026-12-21) to reflect its architectural PBSSR-vs-existing-approaches framing.

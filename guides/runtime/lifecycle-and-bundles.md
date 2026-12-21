@@ -71,7 +71,7 @@ flowchart LR
 PBSSR keeps six lifetimes independent so sharing one never implies sharing another:
 
 1. **Compilation:** Bundle bytes compile once per source digest to a `*goja.Program` with no request data.
-2. **VM / build generation.** Each idle VM belongs to one published revision. By default, cleanup removes new enumerable globals and execution timers. Closures and changes to existing objects can survive reuse.
+2. **VM / build generation:** Each idle VM belongs to one published revision. By default, cleanup removes new enumerable globals and execution timers. Closures and changes to existing objects can survive reuse.
 3. **Request / app instance:** Prepared request inputs and JavaScript objects created inside `fetch(request, context)`. A cache hit skips this layer completely.
 4. **Backend data cache:** Host databases, APIs, and query caches with application-owned invalidation.
 5. **Shared response cache:** `ResponseCache` entries keyed by canonical request dimensions and runtime revision.

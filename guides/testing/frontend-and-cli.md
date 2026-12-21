@@ -60,21 +60,23 @@ App-source imports of Node built-ins (`node:fs`, `fs`, `child_process`, and simi
 
 ## Bundle smoke tests with `pbssr-check`
 
-`pbssr-check` is a Go CLI that loads a built `dist/` tree into real Goja and fails on manifest, syntax, capability, status, or render errors. Run it after `vite build` in CI or before packaging a Go binary or container image.
+Because Vite's default dev mode (`dev.mode: 'node'`) runs your server entry in Node.js/V8, code that works in `vite dev` can still fail when Goja executes the compiled bundle in production. `pbssr-check` is a standalone Go CLI that loads a built `dist/` tree into a real Goja VM (with no Node process, browser, or running Go backend) to catch manifest, syntax, capability, status, and runtime errors right after `vite build` or in CI.
 
-From the repository root:
+**When to use `pbssr-check` vs. `go test`:** Use `pbssr-check` as a fast post-build or CI smoke test for bundles that run on PBSSR's core runtime. `pbssr-check` always uses core PBSSR Web APIs with default per-render limits (8 MiB response body, 32 fetches) and outbound `fetch()` disabled. If your app relies on `pbssr/nodejs`, `pbssr/asynccontext`, custom `runtime.Module` extensions, or real Go auth and caching middleware, test it with `go test` using [`pbssrtest` and `fetchtest`](go-tests.md) instead.
+
+Run `pbssr-check` with `go run` (or `go run ./cmd/pbssr-check` inside a checkout of this repository; pass `-h` for flag help and examples):
 
 ```sh
 # Render an SSR route using the manifest and an in-process JSON fixture:
-go run ./cmd/pbssr-check -dir /path/to/myapp/web/dist \
-  -url https://example.com/ -fixture /path/to/myapp/fixtures.json
+go run github.com/nedpals/pbssr/cmd/pbssr-check@latest -dir ./web/dist \
+  -url https://example.com/ -fixture ./fixtures.json
 
-# Validate manifest, template, bundle init, and callable entry without rendering a URL:
-go run ./cmd/pbssr-check -dir /path/to/myapp/web/dist -compile-only
+# Validate manifest, template, bundle init, and callable SSR entry without rendering a URL:
+go run github.com/nedpals/pbssr/cmd/pbssr-check@latest -dir ./web/dist -compile-only
 
-# Validate a compiled email or library bundle (neither accepts -url):
-go run ./cmd/pbssr-check -dir /path/to/myapp/web/dist -target email
-go run ./cmd/pbssr-check -dir /path/to/myapp/lib/dist -target library
+# Validate a compiled email bundle (checks manifest + callable render/list exports) or library bundle:
+go run github.com/nedpals/pbssr/cmd/pbssr-check@latest -dir ./web/dist -target email
+go run github.com/nedpals/pbssr/cmd/pbssr-check@latest -dir ./lib/dist -target library
 ```
 
 ### Fixture JSON format
@@ -101,16 +103,16 @@ A fixture file maps request paths to mock responses for in-process `GET` and `HE
 | --- | --- |
 | `-dir` | Reads a target manifest (`server/ssr/pbssr-manifest.json`, `server/email/pbssr-manifest.json`, or `server/library/pbssr-manifest.json`), resolving effective generation paths, global name, and `requires` capabilities. Without `-target`, auto-detects a single manifest or prefers SSR in a co-hosted build. |
 | `-target` | Selects `ssr`, `email`, or `library` explicitly. Mismatched manifest kinds fail with a `manifest:` error. |
-| `-url` | One or more `GET` URLs (repeatable or comma-separated; default `http://127.0.0.1/`). Rejected for `email` and `library` targets. |
+| `-url` | One or more `GET` URLs to render (repeatable or comma-separated; default `http://127.0.0.1/`; pair with `-fixture` when the route calls `fetch()`). Rejected for `email` and `library` targets. |
 | `-fixture` | Loads a JSON fixture map for in-process `GET`/`HEAD` subrequests (satisfies `web.fetch.inprocess`). |
-| `-status` | Expected HTTP status code (default `200`). |
-| `-timeout` | Maximum render duration (default `3s`). |
-| `-compile-only` | Validates the manifest, capabilities, Goja initialization, and callable entry without rendering a URL. |
+| `-status` | Expected HTTP status code for every `-url` in the run (default `200`). Run separate invocations when checking mixed status codes such as `200` and `404`. |
+| `-timeout` | Maximum total check duration (default `3s`). |
+| `-compile-only` | Validates the manifest, capabilities, Goja initialization, and callable SSR entry without rendering a URL. |
 | `-bundle`, `-template` | Override resolved entry and template paths for custom layouts (default bundle without `-dir`: `dist/server/ssr/entry-server.cjs`). |
 
 Output behavior:
 
-- Prints `PASS: Goja rendered HTTP 200 (<bytes> bytes, <duration>ms)` on success.
+- Prints `PASS: Goja rendered HTTP 200 (<bytes> bytes, <duration>ms)` on SSR renders (or `PASS: Goja compiled and initialized ...` for `-compile-only`, `email`, and `library`).
 - Prints stage-labeled failures (`manifest:`, `bundle:`, `fixture:`, `render:`, `status:`) and exits non-zero. JavaScript failures include source-mapped TS/JSX frames when the private `.map` file is present.
 - Writes `[capability.partial]` notices and JS `[console.warn]` / `[console.error]` output to stderr.
 
