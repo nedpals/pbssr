@@ -124,11 +124,21 @@ See [deployment](../deployment.md#6-target-layout-and-artifact-abi) for the v2 m
 
 ## Development modes (`vite dev`)
 
-`@nedpals/pbssr/vite` supports two SSR development modes plus an email preview server:
+`@nedpals/pbssr/vite` supports two SSR development modes plus an email preview server.
 
-- **Fast Node dev mode (`dev: { mode: 'node' }`, default):** Logs a one-line startup notice that Vite dev SSR runs in Node.js and points to `dev: { mode: 'native' }` or `pbssr-check` for production Goja verification. It intercepts HTML navigations, transforms `index.html`, runs your server entry in Node via `ssrLoadModule`, merges `dev.context(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the Vite dev origin (so `server.proxy` forwards them to Go with same-origin cookies), and marks successful SSR responses with `X-PBSSR-Runtime: node-dev`. On an SSR failure (a thrown error, a missing Fetch handler export, or a non-Response return), PBSSR logs the fixed stack trace to the Vite logger, sends Vite's error overlay event, and returns HTTP 500 with `Content-Type: text/html; charset=utf-8` and `X-PBSSR-Runtime: node-dev-error`. The self-contained error page shows the error, stack, import chain, and suggested fixes, includes `<script type="module" src="/@vite/client"></script>`, and reloads when you save a fix. Set `dev.fallbackToSpa: true` to restore SPA shell fallback; fallback responses carry `X-PBSSR-Runtime: node-dev-fallback` and `X-PBSSR-Dev-Error: 1`. `GET /index.html` continues to serve the bare SPA shell.
-- **Native Goja dev mode (`dev: { mode: 'native' }`):** Disables Node SSR middleware completely with no silent fallback to Node. Vite serves client assets and HMR while watching sources and running the production Goja ES2020 bundler and atomic generation publisher into `dev.outDir` (default `dist/`). Failed rebuilds keep the last valid generation active. Pair this with `SiteConfig{ Dev: true }` in Go so each request pins one consistent generation.
-- **Email preview server:** When the `email` target is enabled, `vite dev` serves a Node-rendered template gallery at `/__emails` (configurable via `email.preview`, or `false` to disable). The SSR dev middleware never hijacks `/__emails`; when SSR is disabled, `/` redirects to the preview gallery.
+### Fast Node dev mode (`dev: { mode: 'node' }`, default)
+
+Vite logs a one-line notice that dev SSR runs in Node.js (pointing to `dev.mode: 'native'` or `pbssr-check` for Goja verification), intercepts HTML navigations, transforms `index.html`, and runs your server entry in Node via `ssrLoadModule`. It merges `dev.context(req)` with `{ template }`, resolves root-relative `fetch('/api/...')` calls against the Vite dev origin (so `server.proxy` forwards them to Go with cookies), and sets `X-PBSSR-Runtime: node-dev`.
+
+On an SSR error (a thrown exception, missing Fetch export, or non-`Response` return), PBSSR logs the fixed stack trace, triggers Vite's error overlay, and returns an HTTP 500 HTML error page (`X-PBSSR-Runtime: node-dev-error`) showing the stack, import chain, and suggested fixes, wired to `/@vite/client` so saving a fix reloads automatically. Set `dev.fallbackToSpa: true` to fall back to the SPA shell instead (`X-PBSSR-Runtime: node-dev-fallback`, `X-PBSSR-Dev-Error: 1`). `GET /index.html` always serves the bare SPA shell.
+
+### Native Goja dev mode (`dev: { mode: 'native' }`)
+
+Disables Node SSR middleware completely with no silent fallback to Node. Vite serves client assets and HMR while watching sources and publishing production Goja ES2020 generations into `dev.outDir` (default `dist/`). Failed rebuilds leave the last valid generation active. Pair this with `SiteConfig{ Dev: true }` in Go so each request pins one consistent generation.
+
+### Email preview server
+
+When the `email` target is enabled, `vite dev` serves a Node-rendered template gallery at `/__emails` (configure with `email.preview`, or set `false` to disable). The SSR dev middleware never hijacks `/__emails`; when SSR is disabled, `/` redirects to the preview gallery.
 
 ### Node dev mode vs production Goja
 

@@ -36,7 +36,7 @@ mux.Handle("/", site)
 Key behaviors of `Site`:
 
 - **In-process API target:** `SiteConfig.Handler` provides the default target for in-process `fetch()` calls when `Renderer.Fetch.Handler` is unset. Route grants in `AllowFetch` are still required.
-- **Page caching.** Only GET and HEAD requests to `/posts` can use this cache. Omitting `Cache.Allow` leaves catch-all pages uncached. Renders use fresh VMs unless you configure `Renderer.Execution` or `Renderer.Runtime.Execution`.
+- **Page caching:** Only GET and HEAD requests to `/posts` can use this cache. Omitting `Cache.Allow` leaves catch-all pages uncached. Renders use fresh VMs unless you configure `Renderer.Execution` or `Renderer.Runtime.Execution`.
 - **Burst queuing:** When `Renderer.Runtime.AcquireTimeout` is zero, `NewSite` defaults it to `2s` (bounded by the request context and `RenderTimeout`) so brief bursts wait for a render slot instead of failing immediately. Set `AcquireTimeout: runtime.FailFast` (`-1`) to return HTTP `503` with `Retry-After: 1` immediately when all slots are busy.
 - **Streaming:** Setting `Stream: true` flushes `ReadableStream` chunks incrementally through `Renderer.ServeFetch` and bypasses `ResponseCache`. Stream errors before headers commit can run the configured fallback; post-commit errors are reported through `OnError`.
 - **Development logging:** When `Dev: true` and `OnError` is `nil`, `Site` logs SSR errors through `Runtime.Logger` (or `slog.Default()`).

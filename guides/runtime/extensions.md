@@ -180,7 +180,7 @@ func TestKVExtension(t *testing.T) {
 Key helpers in `runtimetest`:
 
 - **Sources and snippets:** `BundleSource`, `BundleMapFS`, and `SnippetBundle` construct in-memory sources (including external source maps via `fstest.MapFS`). `Eval[T]`, `EvalRaw`, `EvalBytes`, and `Exec` wrap a JS body in an explicit ES2020 `async function()` and settle Promises through the real `VM.Await` loop without leaking `*goja.Runtime` or `goja.Value` handles.
-- **VM scenarios.** Use the production `runtime.Call`, `rt.Invoke`, `rt.CallBytes` or `rt.Run` with the runtime you construct. Use `runtimetest.RunScenarios` with `ScenarioFresh` to test disposal. For audited bundles, `AllScenarios()` also covers cold, warm, reused and concurrent execution.
+- **VM scenarios:** Use the production `runtime.Call`, `rt.Invoke`, `rt.CallBytes`, or `rt.Run` with the runtime you construct. Use `runtimetest.RunScenarios` with `ScenarioFresh` to test disposal. For audited bundles, `AllScenarios()` also covers cold, warm, reused, and concurrent execution.
 - **Deterministic synchronization and observation:** Use `runtimetest.Gate` and `runtimetest.RunConcurrent` for channel-barrier cancellation and concurrency tests instead of `time.Sleep`, and combine `runtimetest.WithObserver` with `rt.Stats()` / `runtimetest.StatsDelta` to assert lifecycle transitions. Because helpers accept `testing.TB`, the same setup works in benchmarks too.
 
 Run extension tests with `go test -race -count=10 ./...`. See [examples/extensions/extensions_test.go](../../examples/extensions/extensions_test.go), [examples/extensions/runtimetest_example_test.go](../../examples/extensions/runtimetest_example_test.go), and [runtime/runtimetest/example_test.go](../../runtime/runtimetest/example_test.go).

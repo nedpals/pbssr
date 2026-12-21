@@ -2,7 +2,7 @@
 
 This recipe adds shared route definitions, per-route server loaders, dynamic document titles, HTTP `404` responses, and client navigation to a React 19 + Vite app hosted by `pbssr.NewSite`. The runnable project is in [examples/routing](../../examples/routing/README.md).
 
-**Prerequisites:** Complete [Get started with SSR](../getting-started.md) or have a Go 1.27+, Node 20+, pnpm 11.9.0 project with `@nedpals/pbssr/vite`.
+**Prerequisites:** Complete [Get started with SSR](../getting-started.md) or have a Go 1.27+ and Node 20+ project with `@nedpals/pbssr/vite`.
 
 | URL | Data source | Document title |
 | --- | --- | --- |
