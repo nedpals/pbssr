@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nedpals/pbssr"
+	"github.com/nedpals/pbssr/email"
 	"github.com/nedpals/pbssr/fetch"
 	httpfixture "github.com/nedpals/pbssr/internal/fixture"
 	"github.com/nedpals/pbssr/runtime"
@@ -466,12 +467,10 @@ func check(ctx context.Context, opts checkOptions) error {
 			Execution:     runtime.Fresh(),
 			Logger:        logger,
 		},
-		MaxResponseBodyBytes: 1 << 20,
 		Fetch: fetch.Config{
-			MaxFetchCount:        4,
 			Handler:              fixtureHandler,
 			AllowFetch:           allowFixture,
-			DisableOutboundFetch: fixtureHandler != nil,
+			DisableOutboundFetch: true,
 		},
 	}
 
@@ -494,26 +493,42 @@ func check(ctx context.Context, opts checkOptions) error {
 		}
 	}
 
-	if isLibrary || isEmail {
+	missingDefaultHint := func(err error) error {
+		if opts.dir == "" && opts.bundle == "" && (errors.Is(err, runtime.ErrBundleNotFound) || errors.Is(err, fs.ErrNotExist)) {
+			return fmt.Errorf("%w\nhint: pass -dir ./web/dist (build directory containing server/<target>/pbssr-manifest.json) or -bundle <file>; run with -h for examples", formatStageError("bundle", err))
+		}
+		return formatStageError("bundle", err)
+	}
+
+	if isEmail {
+		emailRenderer := email.New(email.Config{Runtime: rcfg.Runtime})
+		defer emailRenderer.Close()
+
+		validationStart := time.Now()
+		if err := emailRenderer.Validate(ctx); err != nil {
+			return missingDefaultHint(err)
+		}
+		validationElapsed := time.Since(validationStart)
+		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized email bundle (%.1fms)\n", float64(validationElapsed.Microseconds())/1000.0)
+		return nil
+	}
+
+	if isLibrary {
 		libRT := runtime.New(rcfg.Runtime)
 		defer libRT.Close()
 
 		validationStart := time.Now()
 		if err := libRT.Validate(ctx); err != nil {
-			return formatStageError("bundle", err)
+			return missingDefaultHint(err)
 		}
 		validationElapsed := time.Since(validationStart)
-		label := "library"
-		if isEmail {
-			label = "email"
-		}
-		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized %s bundle (%.1fms)\n", label, float64(validationElapsed.Microseconds())/1000.0)
+		fmt.Fprintf(opts.output, "PASS: Goja compiled and initialized library bundle (%.1fms)\n", float64(validationElapsed.Microseconds())/1000.0)
 		return nil
 	}
 
 	validationStart := time.Now()
 	if err := renderer.Validate(ctx); err != nil {
-		return formatStageError("bundle", err)
+		return missingDefaultHint(err)
 	}
 	validationElapsed := time.Since(validationStart)
 
@@ -540,17 +555,35 @@ func check(ctx context.Context, opts checkOptions) error {
 	return nil
 }
 
+func writeUsage(w io.Writer, printDefaults func()) {
+	fmt.Fprintln(w, "pbssr-check smoke-tests compiled SSR, email, or library bundles in real Goja.")
+	fmt.Fprintln(w, "It runs with core PBSSR Web APIs and denies outbound fetch(); use go test with")
+	fmt.Fprintln(w, "pbssrtest/fetchtest when testing pbssr/nodejs, pbssr/asynccontext, or custom Go modules.")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Examples:")
+	fmt.Fprintln(w, "  pbssr-check -dir ./web/dist -compile-only")
+	fmt.Fprintln(w, "  pbssr-check -dir ./web/dist -url https://example.com/ -fixture ./fixtures.json")
+	fmt.Fprintln(w, "  pbssr-check -dir ./web/dist -target email")
+	fmt.Fprintln(w, "  pbssr-check -dir ./dist -target library")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Flags:")
+	printDefaults()
+}
+
 func main() {
 	dir := flag.String("dir", "", "build directory containing server/<target>/pbssr-manifest.json")
 	target := flag.String("target", "", "target manifest to inspect: ssr, email, or library (defaults to auto-detect; prefers ssr)")
 	bundle := flag.String("bundle", "", "trusted bundle to execute (defaults to manifest entry or dist/server/ssr/entry-server.cjs)")
 	template := flag.String("template", "", "HTML template file to pass as context.template")
-	fixture := flag.String("fixture", "", "JSON file mapping URL paths to fixture responses for in-process fetch()")
+	fixture := flag.String("fixture", "", "JSON file mapping URL paths to fixture responses for in-process GET/HEAD fetch()")
 	var requestURLs urlListFlag
-	flag.Var(&requestURLs, "url", "GET URL for a route that does not need backend subrequests (repeatable or comma-separated; defaults to http://127.0.0.1/)")
+	flag.Var(&requestURLs, "url", "GET URL to render in Goja (repeatable or comma-separated; defaults to http://127.0.0.1/; pair with -fixture when the route calls fetch())")
 	compileOnly := flag.Bool("compile-only", false, "validate manifest and callable SSR entry in Goja without rendering a URL")
-	status := flag.Int("status", 200, "expected response status")
-	timeout := flag.Duration("timeout", 3*time.Second, "maximum render duration")
+	status := flag.Int("status", 200, "expected HTTP status code for all -url checks")
+	timeout := flag.Duration("timeout", 3*time.Second, "maximum total check duration")
+	flag.Usage = func() {
+		writeUsage(flag.CommandLine.Output(), flag.PrintDefaults)
+	}
 	flag.Parse()
 	if *timeout <= 0 {
 		fmt.Fprintln(os.Stderr, "timeout must be positive")

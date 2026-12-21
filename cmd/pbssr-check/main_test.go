@@ -14,7 +14,6 @@ import (
 	"github.com/nedpals/pbssr/runtime"
 )
 
-
 func writeTestCheckManifest(t *testing.T, dir string, kind pbssr.ManifestKind, data []byte) {
 	t.Helper()
 	manifestPath, err := pbssr.ManifestPath(kind)
@@ -911,4 +910,82 @@ func TestCheckSourceMappedStackDiagnostics(t *testing.T) {
 			t.Fatalf("expected fallback frame in CLI error, got:\n%s", err.Error())
 		}
 	})
+}
+
+func TestCheckEmailRequiresCallableExports(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "server", "email"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestCheckManifest(t, dir, pbssr.ManifestKindEmail, []byte(`{"version":2,"kind":"email","entry":"server/email/entry-email.cjs","global":"__PB_EMAIL__"}`))
+	if err := os.WriteFile(filepath.Join(dir, "server", "email", "entry-email.cjs"), []byte(`globalThis.__PB_EMAIL__ = { render() { return { html: "<p>ok</p>" }; } };`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err := check(ctx, checkOptions{dir: dir, target: "email", output: &out})
+	if err == nil || !strings.HasPrefix(err.Error(), "bundle:") || !strings.Contains(err.Error(), "list") {
+		t.Fatalf("email bundle missing list(): got %v, want bundle: error mentioning list", err)
+	}
+}
+
+func TestCheckDefaultFetchBudgetAllowsMoreThanFourFixtureCalls(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	fixturePath := filepath.Join(dir, "fixtures.json")
+	if err := os.WriteFile(fixturePath, []byte(`{"/api/ping":{"status":200,"body":"ok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath := filepath.Join(dir, "entry.cjs")
+	bundle := `globalThis.__PB_SSR__ = {
+		async fetch() {
+			for (let i = 0; i < 6; i++) {
+				const res = await fetch('/api/ping');
+				if (res.status !== 200) return new Response('fail', { status: 500 });
+			}
+			return new Response('six-ok', { status: 200 });
+		}
+	};`
+	if err := os.WriteFile(bundlePath, []byte(bundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := check(ctx, checkOptions{
+		bundle:     bundlePath,
+		fixture:    fixturePath,
+		requestURL: "http://127.0.0.1/",
+		wantStatus: 200,
+		output:     &out,
+	}); err != nil {
+		t.Fatalf("6 fixture fetches failed: %v", err)
+	}
+}
+
+func TestCheckMissingDefaultBundleShowsUsageHint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	var out bytes.Buffer
+	err := check(ctx, checkOptions{wantStatus: 200, output: &out})
+	if err == nil || !strings.Contains(err.Error(), "hint: pass -dir ./web/dist") {
+		t.Fatalf("missing default bundle error = %v, want -dir hint", err)
+	}
+}
+
+func TestWriteUsageIncludesExamples(t *testing.T) {
+	var buf bytes.Buffer
+	writeUsage(&buf, func() {})
+	text := buf.String()
+	for _, want := range []string{"Examples:", "-compile-only", "-fixture", "-target email", "-target library", "pbssr/nodejs"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("usage missing %q:\n%s", want, text)
+		}
+	}
 }
