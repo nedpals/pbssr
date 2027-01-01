@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -78,16 +79,19 @@ func TestParseBaseURL(t *testing.T) {
 
 func TestRunRejectsUnexpectedArgs(t *testing.T) {
 	var stderr bytes.Buffer
-	if err := run(context.Background(), []string{"serve"}, &stderr); err == nil {
-		t.Fatal("expected error for unexpected positional argument")
+	for _, args := range [][]string{{}, {"unknown"}, {"serve", "extra"}, {"export", "extra"}} {
+		if err := run(context.Background(), args, &stderr); err == nil {
+			t.Errorf("accepted unexpected arguments %v", args)
+		}
 	}
 }
 
 func TestRunRejectsEmptyOutFlag(t *testing.T) {
-	for _, args := range [][]string{{"-out", ""}, {"-out="}} {
+	for _, args := range [][]string{{"export", "-out", ""}, {"export", "-out="}} {
 		var stderr bytes.Buffer
-		if err := run(context.Background(), args, &stderr); err == nil {
-			t.Errorf("expected error for args %v", args)
+		err := run(context.Background(), args, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "-out must not be empty") {
+			t.Errorf("run(%v) = %v, want empty output error", args, err)
 		}
 	}
 }

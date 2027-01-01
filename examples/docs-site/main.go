@@ -97,24 +97,36 @@ func serve(ctx context.Context, addr string, site *pbssr.Site, mount string) err
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer) error {
-	fs := flag.NewFlagSet("docs-site", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	addr := fs.String("addr", "127.0.0.1:8080", "HTTP listen address")
-	distDir := fs.String("dist", "web/dist", "path to the PBSSR Vite build directory")
-	baseURL := fs.String("base-url", "https://example.com/pbssr/", "absolute HTTP(S) base URL including the site mount path")
-	var outDir string
-	fs.Func("out", "export static pages to this directory instead of serving", func(v string) error {
-		if v == "" {
-			return errors.New("must not be empty")
+	if len(args) == 0 || (args[0] != "serve" && args[0] != "export") {
+		fmt.Fprintln(stderr, "Usage: docs-site <serve|export> [flags]")
+		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+			return nil
 		}
-		outDir = v
+		return errors.New("expected serve or export")
+	}
+	serving := args[0] == "serve"
+	fs := flag.NewFlagSet("docs-site "+args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var addr, outDir string
+	defaultBaseURL := "https://example.com/pbssr/"
+	if serving {
+		defaultBaseURL = "http://127.0.0.1:8080/pbssr/"
+		fs.StringVar(&addr, "addr", "127.0.0.1:8080", "HTTP listen address")
+	} else {
+		fs.StringVar(&outDir, "out", "out", "destination for exported pages and assets")
+	}
+	distDir := fs.String("dist", "web/dist", "path to the PBSSR Vite build directory")
+	baseURL := fs.String("base-url", defaultBaseURL, "absolute HTTP(S) base URL including the site mount path")
+	if err := fs.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
 		return nil
-	})
-	if err := fs.Parse(args); err != nil {
+	} else if err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if !serving && outDir == "" {
+		return errors.New("-out must not be empty")
 	}
 
 	origin, mount, err := parseBaseURL(*baseURL)
@@ -140,8 +152,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}()
 
-	if outDir == "" {
-		return serve(ctx, *addr, site, mount)
+	if serving {
+		return serve(ctx, addr, site, mount)
 	}
 	routes, err := loadRoutes(docsManifest)
 	if err != nil {
