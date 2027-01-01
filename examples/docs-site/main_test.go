@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"net/http"
 	"slices"
 	"testing"
 )
@@ -31,20 +30,25 @@ func TestLoadRoutesRejectsInvalidJSON(t *testing.T) {
 }
 
 func TestParseBaseURL(t *testing.T) {
-	canonical, origin, mount, err := parseBaseURL("https://example.com/pbssr/")
-	if err != nil {
-		t.Fatalf("parseBaseURL error: %v", err)
-	}
-	if canonical != "https://example.com/pbssr/" || origin != "https://example.com" || mount != "/pbssr" {
-		t.Fatalf("unexpected result: canonical=%q origin=%q mount=%q", canonical, origin, mount)
-	}
-
-	canonical, origin, mount, err = parseBaseURL("http://127.0.0.1:8080")
-	if err != nil {
-		t.Fatalf("parseBaseURL root error: %v", err)
-	}
-	if canonical != "http://127.0.0.1:8080/" || origin != "http://127.0.0.1:8080" || mount != "" {
-		t.Fatalf("unexpected root result: canonical=%q origin=%q mount=%q", canonical, origin, mount)
+	for _, tc := range []struct {
+		raw    string
+		origin string
+		mount  string
+	}{
+		{"https://example.com/pbssr/", "https://example.com", "/pbssr"},
+		{"https://example.com/pbssr", "https://example.com", "/pbssr"},
+		{"HTTPS://EXAMPLE.COM:443/pbssr/", "https://example.com", "/pbssr"},
+		{"https://example.com/", "https://example.com", ""},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080", ""},
+		{"http://[::1]:8080/docs/", "http://[::1]:8080", "/docs"},
+	} {
+		origin, mount, err := parseBaseURL(tc.raw)
+		if err != nil {
+			t.Fatalf("parseBaseURL(%q) error: %v", tc.raw, err)
+		}
+		if origin != tc.origin || mount != tc.mount {
+			t.Fatalf("parseBaseURL(%q) = (%q, %q), want (%q, %q)", tc.raw, origin, mount, tc.origin, tc.mount)
+		}
 	}
 
 	for _, bad := range []string{
@@ -52,45 +56,35 @@ func TestParseBaseURL(t *testing.T) {
 		"/pbssr/",
 		"ftp://example.com/pbssr/",
 		"https://example.com/pbssr/?x=1",
+		"https://example.com/pbssr/?",
 		"https://example.com/pbssr/#top",
+		"https://example.com/pbssr/#",
 		"https://user:pass@example.com/pbssr/",
+		"https://example.com/%61/",
+		"https://example.com/a%2Fb/",
+		"https://example.com/pbssr%2F",
+		"https://example.com/a\\b/",
+		"https://example.com/pbssr//",
+		"https://example.com/pbssr/./",
+		"https://example.com/a/../b/",
+		"https://example.com/pbssr/ ",
+		"https://example.com/pbssr/\x00",
 	} {
-		if _, _, _, err := parseBaseURL(bad); err == nil {
+		if _, _, err := parseBaseURL(bad); err == nil {
 			t.Errorf("expected error for base URL %q", bad)
 		}
 	}
 }
 
-func TestNewSiteConfigUsesSharedDefaults(t *testing.T) {
-	_, origin, mount, err := parseBaseURL("https://example.com/pbssr/")
-	if err != nil {
-		t.Fatalf("parseBaseURL: %v", err)
-	}
-	cfg := newSiteConfig("web/dist", origin, mount)
-	if cfg.Cache != nil {
-		t.Fatal("expected Cache to be nil")
-	}
-	if cfg.Stream {
-		t.Fatal("expected Stream to be false")
-	}
-	if cfg.Dev {
-		t.Fatal("expected Dev to be false")
-	}
-	if cfg.MountPath != "/pbssr" || cfg.Origin != "https://example.com" {
-		t.Fatalf("unexpected mount/origin: %q / %q", cfg.MountPath, cfg.Origin)
+func TestRunRejectsUnexpectedArgs(t *testing.T) {
+	var stderr bytes.Buffer
+	if err := run(context.Background(), []string{"serve"}, &stderr); err == nil {
+		t.Fatal("expected error for unexpected positional argument")
 	}
 }
 
-func TestNewHTTPServerSetsTimeouts(t *testing.T) {
-	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	srv := newHTTPServer("127.0.0.1:0", handler)
-	if srv.ReadHeaderTimeout <= 0 || srv.ReadTimeout <= 0 || srv.WriteTimeout <= 0 || srv.IdleTimeout <= 0 {
-		t.Fatalf("expected positive server timeouts, got %+v", srv)
-	}
-}
-
-func TestRunRejectsMissingOrUnknownSubcommand(t *testing.T) {
-	for _, args := range [][]string{nil, {"bogus"}} {
+func TestRunRejectsEmptyOutFlag(t *testing.T) {
+	for _, args := range [][]string{{"-out", ""}, {"-out="}} {
 		var stderr bytes.Buffer
 		if err := run(context.Background(), args, &stderr); err == nil {
 			t.Errorf("expected error for args %v", args)

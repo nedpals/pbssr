@@ -6,7 +6,7 @@ SSR over `net/http` or optional static export via
 `github.com/nedpals/pbssr/prerender`.
 
 One manifest file (`web/src/content/docs.json`) drives both the React sidebar
-navigation and the `export` subcommand's route list. Markdown parsing and
+navigation and the static export route list (`-out`). Markdown parsing and
 syntax highlighting run at build time in Node via a Vite plugin
 (`web/docs-plugin.mjs`) using `unified`, `remark-parse`, `remark-gfm`,
 `remark-rehype`, `rehype-slug`, and `rehype-highlight`, emitting safe
@@ -17,22 +17,22 @@ docs responses send `Cache-Control: public, max-age=300` in both modes.
 
 ## Live serving vs static export
 
-- **`serve` (live PBSSR SSR)** — mounts `*pbssr.Site` directly on `net/http`
-  (loopback default `127.0.0.1:8080`, explicit read/write/idle timeouts,
-  signal-driven graceful shutdown). Serves rendered HTML and public client
-  assets straight from `web/dist` without enumerating `docs.json` routes or
-  touching an export directory.
-- **`export` (optional static export)** — embeds `web/src/content/docs.json`
-  solely to enumerate routes for `prerender.Export`, which owns route and
-  destination validation and writes directory pages plus public client assets
-  into `out/`.
+- **Live SSR (`docs-site`)** — default mode; mounts `*pbssr.Site` directly on
+  `net/http` (loopback default `127.0.0.1:8080`, explicit read/write/idle
+  timeouts, signal-driven graceful shutdown). Serves rendered HTML and public
+  client assets straight from `web/dist` without enumerating `docs.json` routes
+  or touching an export directory.
+- **Static export (`docs-site -out <dir>`)** — embeds
+  `web/src/content/docs.json` solely to enumerate routes for
+  `prerender.Export`, which owns route, base URL, and destination validation
+  and writes directory pages plus public client assets into `out/`.
 
 ## What is included
 
 - `web/src/content/docs.json` — single document list for sidebar nav and static export routes
 - `web/src/content/*.md` — sample documentation pages (including nested `/guides/.../` routes)
 - `web/docs-plugin.mjs` — Vite plugin running `remark`/`rehype` at build time in Node (supports dev HMR)
-- `main.go` — Go CLI with `serve` and `export` subcommands sharing the same `*pbssr.Site` config
+- `main.go` — Go CLI using one `*pbssr.Site` config; serves over `net/http` by default or exports via `prerender.Export` when `-out` is set
 - `web/scripts/verify.mjs` — HTTP verifier using `node:util.parseArgs`, `cheerio`, and `serve-static` (no SPA fallback) that checks live SSR (from an empty working directory with no exported files), static export, and HTML/asset parity
 
 ## Verify end-to-end (CI)
@@ -47,7 +47,7 @@ make -C examples/docs-site verify
 in strict order (even under `make -j`). `web/scripts/verify.mjs` exercises both
 modes from the same `web/dist` build and checks:
 
-- **Live SSR** (`docs-site serve` on `127.0.0.1:0` in an empty temporary working directory with no exported files): every route returns HTTP 200 with `Cache-Control: public`, no template markers, no `#__PB_SSR_DATA__` bootstrap payload, heading anchors, highlighted Go tokens, valid links/anchors/assets, SSR 404 without `Cache-Control: public`, outside-prefix/private/dotfile 404, bare mount normalization, malformed/traversal rejection, `POST` 405, and clean `SIGTERM` shutdown with no files written
+- **Live SSR** (`docs-site` on `127.0.0.1:0` in an empty temporary working directory with no exported files): every route returns HTTP 200 with `Cache-Control: public`, no template markers, no `#__PB_SSR_DATA__` bootstrap payload, heading anchors, highlighted Go tokens, valid links/anchors/assets, SSR 404 without `Cache-Control: public`, outside-prefix/private/dotfile 404, bare mount normalization, malformed/traversal rejection, `POST` 405, and clean `SIGTERM` shutdown with no files written
 - **Static export** (`serve-static` mounted solely under the prefix): no leaked server artifacts, the same route/link/asset/security checks, and bare prefix 404
 - **Parity**: identical asset URLs, `<title>`, `<meta name="description">`, and rendered `#root` HTML between live SSR and static export for every route
 

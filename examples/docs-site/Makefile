@@ -19,10 +19,10 @@ build:
 	go build -o docs-site .
 
 serve:
-	./docs-site serve -addr "$(ADDR)" -dist ./web/dist -base-url "$(BASE_URL)"
+	./docs-site -addr "$(ADDR)" -dist ./web/dist -base-url "$(BASE_URL)"
 
 export:
-	./docs-site export -dist ./web/dist -out ./$(OUT_DIR) -base-url "$(BASE_URL)"
+	./docs-site -dist ./web/dist -out ./$(OUT_DIR) -base-url "$(BASE_URL)"
 
 test:
 	go test -race -count=1 ./...

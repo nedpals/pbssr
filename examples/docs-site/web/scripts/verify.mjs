@@ -136,7 +136,7 @@ function startLiveServer(binPath, distDir, baseUrl) {
 
   const child = spawn(
     absBin,
-    ['serve', '-addr', '127.0.0.1:0', '-dist', absDist, '-base-url', baseUrl],
+    ['-addr', '127.0.0.1:0', '-dist', absDist, '-base-url', baseUrl],
     { cwd: emptyCwd, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
