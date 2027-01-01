@@ -115,7 +115,7 @@ For complete single-binary Vite examples, see the [PocketBase + React starter](h
 - Server-side Web Platform APIs: `Request`, `Response`, `Headers`, `FormData`, `Blob`/`File`, `AbortController`, `URL`, Web Streams, `crypto.subtle`, execution-scoped timers, and Go-backed `Intl` with IANA timezones.
 - Streaming SSR via `ServeFetch`, `renderDocumentStream`, and `renderReactPageStream` for React 19 `<Suspense>`.
 - Opt-in `ResponseCache` with singleflight, stale-while-revalidate, PocketBase collection invalidation, and an optional `pbssr/cache/redis` module for multi-replica setups (see [Caching, privacy, and VM isolation](https://github.com/nedpals/pbssr/blob/master/guides/hosting/caching-and-isolation.md) for Redis failover limits).
-- Static site generation via the `prerender` subpackage. [Guide](https://github.com/nedpals/pbssr/blob/master/guides/hosting/static-export.md)
+- Static site generation via the `prerender` subpackage. Render selected routes at build time and export the HTML and client assets for static hosting. [Guide](https://github.com/nedpals/pbssr/blob/master/guides/hosting/static-export.md)
 - One `@nedpals/pbssr` npm package with isolated subpaths (`/vite`, `/server`, `/client`, `/react`, `/react-server`, `/email`) plus `pbssr-check` to test built bundles in Goja before deploying.
 
 ## Performance and limits
