@@ -4,7 +4,7 @@ The `github.com/nedpals/pbssr/prerender` package renders a curated list of route
 
 ## Configure the Site
 
-The caller owns the `*pbssr.Site`. Pass the public origin, normalized mount path, and built `web/dist` directory with both response caching and streaming disabled:
+The caller owns the `*pbssr.Site`. Pass the public origin, normalized mount path, and built `web/dist` directory with both response caching and streaming disabled (the same configuration also serves live SSR requests directly via `net/http`):
 
 ```go title="main.go"
 package main

@@ -1,11 +1,6 @@
 import { createElement, useEffect, useState, type ReactNode } from 'react';
 import { BASE_PATH, DOC_SECTIONS, getNeighbors, withBase, type DocNode, type DocPage } from './lib/docs';
 
-export interface AppRouteState {
-  route: string;
-  status: number;
-}
-
 const ALLOWED_TAGS = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'p', 'a', 'code', 'pre', 'strong', 'em', 'del',

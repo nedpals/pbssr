@@ -1,25 +1,39 @@
-# Static docs site example
+# Docs site example
 
-Minimal documentation site built with Vite, React 19, and `pbssr`, then exported
-to static directory pages under `/pbssr/` via
+Minimal documentation site built with Vite, React 19, and `pbssr`. The same
+`web/dist` build and `*pbssr.Site` configuration support either ordinary live
+SSR over `net/http` or optional static export via
 `github.com/nedpals/pbssr/prerender`.
 
 One manifest file (`web/src/content/docs.json`) drives both the React sidebar
-navigation and the Go prerender route list. The Go binary embeds it directly so
-navigation and exported routes cannot diverge. Markdown parsing and syntax
-highlighting run at build time in Node via a Vite plugin (`web/docs-plugin.mjs`)
-using `unified`, `remark-parse`, `remark-gfm`, `remark-rehype`, `rehype-slug`,
-and `rehype-highlight`, emitting safe structured document nodes (no raw HTML
-execution) so Goja SSR and browser hydration receive identical data without
-shipping the parser or highlighter at runtime.
+navigation and the `export` subcommand's route list. Markdown parsing and
+syntax highlighting run at build time in Node via a Vite plugin
+(`web/docs-plugin.mjs`) using `unified`, `remark-parse`, `remark-gfm`,
+`remark-rehype`, `rehype-slug`, and `rehype-highlight`, emitting safe
+structured document nodes (no raw HTML execution). Goja SSR and browser
+hydration derive the same tree from the request pathname and the shared
+manifest, so no bootstrap JSON payload (`#__PB_SSR_DATA__`) is emitted. Valid
+docs responses send `Cache-Control: public, max-age=300` in both modes.
+
+## Live serving vs static export
+
+- **`serve` (live PBSSR SSR)** — mounts `*pbssr.Site` directly on `net/http`
+  (loopback default `127.0.0.1:8080`, explicit read/write/idle timeouts,
+  signal-driven graceful shutdown). Serves rendered HTML and public client
+  assets straight from `web/dist` without enumerating `docs.json` routes or
+  touching an export directory.
+- **`export` (optional static export)** — embeds `web/src/content/docs.json`
+  solely to enumerate routes for `prerender.Export`, which owns route and
+  destination validation and writes directory pages plus public client assets
+  into `out/`.
 
 ## What is included
 
-- `web/src/content/docs.json` — single document list for nav and export routes
+- `web/src/content/docs.json` — single document list for sidebar nav and static export routes
 - `web/src/content/*.md` — sample documentation pages (including nested `/guides/.../` routes)
 - `web/docs-plugin.mjs` — Vite plugin running `remark`/`rehype` at build time in Node (supports dev HMR)
-- `main.go` — Go build/export command configuring `pbssr.Site` (cache and streaming disabled) and calling `prerender.Export`
-- `web/scripts/verify.mjs` — HTTP verifier using `node:util.parseArgs`, `cheerio`, and `serve-static` (thin mount, no SPA fallback) that serves **only** the exported directory under the mount prefix
+- `main.go` — Go CLI with `serve` and `export` subcommands sharing the same `*pbssr.Site` config
+- `web/scripts/verify.mjs` — HTTP verifier using `node:util.parseArgs`, `cheerio`, and `serve-static` (no SPA fallback) that checks live SSR (from an empty working directory with no exported files), static export, and HTML/asset parity
 
 ## Verify end-to-end (CI)
 
@@ -29,16 +43,13 @@ From a clean checkout, run from the repository root:
 make -C examples/docs-site verify
 ```
 
-`verify` runs `install`, `build`, `export`, `test`, and `web/scripts/verify.mjs` in
-strict order (even under `make -j`). `web/scripts/verify.mjs` serves **only**
-`examples/docs-site/out/` under `/pbssr/` and checks:
+`verify` runs `install`, `build`, `test`, `export`, and `web/scripts/verify.mjs`
+in strict order (even under `make -j`). `web/scripts/verify.mjs` exercises both
+modes from the same `web/dist` build and checks:
 
-- Every route in `docs.json` returns HTTP 200 with HTML, `<title>`, and no leftover template markers
-- Direct nested route `/pbssr/guides/static-export/` includes heading anchors and highlighted Go code tokens
-- Every internal `<a href="/pbssr/...">` link resolves to HTTP 200 and every `#anchor` matches an element `id`
-- Every referenced CSS/JS asset starts with `/pbssr/` and returns HTTP 200 with a valid MIME type
-- Private server artifacts (`entry-server.cjs`, `pbssr-manifest.json`, `server/`) are absent from `out/` and return HTTP 404
-- Unknown routes under `/pbssr/`, paths outside `/pbssr/`, and traversal attempts return HTTP 404 (or 400)
+- **Live SSR** (`docs-site serve` on `127.0.0.1:0` in an empty temporary working directory with no exported files): every route returns HTTP 200 with `Cache-Control: public`, no template markers, no `#__PB_SSR_DATA__` bootstrap payload, heading anchors, highlighted Go tokens, valid links/anchors/assets, SSR 404 without `Cache-Control: public`, outside-prefix/private/dotfile 404, bare mount normalization, malformed/traversal rejection, `POST` 405, and clean `SIGTERM` shutdown with no files written
+- **Static export** (`serve-static` mounted solely under the prefix): no leaked server artifacts, the same route/link/asset/security checks, and bare prefix 404
+- **Parity**: identical asset URLs, `<title>`, `<meta name="description">`, and rendered `#root` HTML between live SSR and static export for every route
 
 ## Individual commands
 
@@ -47,21 +58,34 @@ Run from the repository root:
 ```sh
 make -C examples/docs-site install
 make -C examples/docs-site build
+make -C examples/docs-site serve
 make -C examples/docs-site export
 make -C examples/docs-site test
+```
+
+Override `ADDR` to change the `serve` listen address (default `127.0.0.1:8080`).
+Override `BASE_URL` to target a different mount path (Vite `base`, Go
+`SiteConfig.MountPath`, `prerender.Options.BaseURL`, and the verifier prefix are
+all derived from it):
+
+```sh
+make -C examples/docs-site serve BASE_URL=http://127.0.0.1:8080/pbssr/
+make -C examples/docs-site verify BASE_URL=https://example.com/docs/
+make -C examples/docs-site verify BASE_URL=https://example.com/
 ```
 
 `export` writes directly to `examples/docs-site/out/` without deleting it
 first, so repeated builds exercise exporter replacement and retain prior output
 if a build fails.
 
-Override `BASE_URL` to target a different mount path (Vite `base`, Go
-`SiteConfig.MountPath`, `prerender.Options.BaseURL`, and the verifier prefix are
-all derived from it):
+## Limitations
 
-```sh
-make -C examples/docs-site verify BASE_URL=https://example.com/docs/
-```
+- `verify.mjs` verifies rendered HTML, assets, absence of bootstrap JSON, and
+  live/static markup parity over HTTP, but does not launch a headless browser
+  to run interactive hydration clicks.
+- Live `pbssr.Site.SitePath` normalizes the bare mount prefix (for example
+  `/pbssr`) to `/`, whereas static directory hosting under `/pbssr/` returns
+  `404` for `/pbssr` without a trailing slash.
 
 ## Clean generated artifacts
 

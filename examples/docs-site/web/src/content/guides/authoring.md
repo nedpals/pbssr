@@ -14,7 +14,7 @@ Every page lives as a Markdown file under `web/src/content/` and is registered i
 }
 ```
 
-Each `route` must start and end with `/`, stay unique, and avoid dot segments or double slashes. Both the Go exporter and the frontend loader reject invalid entries.
+Each `route` must start and end with `/`, stay unique, and avoid dot segments or double slashes. `prerender.Export` enforces route validity during export, while the frontend loader in `web/src/lib/docs.ts` verifies slash delimiters and compiled Markdown presence.
 
 ## Supported Markdown
 

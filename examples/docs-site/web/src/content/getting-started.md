@@ -16,6 +16,14 @@ The `build` target typechecks the frontend, runs Vite with `PBSSR_BASE_PATH=/pbs
 make -C examples/docs-site build
 ```
 
+## Serve live with PBSSR
+
+Run the same build over `net/http` on loopback (`127.0.0.1:8080` by default) with no export directory required:
+
+```sh title="Terminal"
+make -C examples/docs-site serve
+```
+
 ## Export static files
 
 Generate the exported directory tree in `examples/docs-site/out/`:
@@ -33,9 +41,9 @@ The output contains one `index.html` per route directory plus client assets unde
 | `/guides/static-export/` | `out/guides/static-export/index.html` |
 | `/guides/authoring/` | `out/guides/authoring/index.html` |
 
-## Verify the export
+## Verify live and static modes
 
-Run the full CI check — build, export, Go tests, and a local HTTP server mounted solely at `/pbssr/`:
+Run the full CI check — build, Go tests, export, live HTTP server (in an empty working directory), static HTTP server, and markup/asset parity checks:
 
 ```sh title="Terminal"
 make -C examples/docs-site verify
