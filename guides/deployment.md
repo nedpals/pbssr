@@ -2,7 +2,7 @@
 
 Ship your Go or PocketBase server and prebuilt Vite frontend as a single `CGO_ENABLED=0` binary or minimal `scratch` container with zero Node.js process at runtime. This guide covers verifying a built bundle before packaging, embedding `dist/` in a static Go binary, building a multi-stage Docker image, cross-compiling for Linux ARM/AMD64, serving multiple frontends, and managing v2 artifact rollouts, rollbacks, and private generation pruning.
 
-**Prerequisites:** A frontend built with `@nedpals/pbssr/vite` producing `dist/client/` and `dist/server/<target>/` as described in [Get started with SSR](getting-started.md). For production limits, origin rules, and security boundaries, see [limits and deadlines](runtime/limits-and-errors.md), [canonical origins](hosting/fetch-and-origins.md#canonical-origin-and-trusted-proxies), and the [security guide](security.md).
+**Prerequisites:** A frontend built with `@nedpals/pbssr/vite` producing `dist/client/` and `dist/server/<target>/` as described in [Get started with SSR](getting-started.md). If you want static HTML output instead of a running Go server, see [Export a static site](hosting/static-export.md). For production limits, origin rules, and security boundaries, see [limits and deadlines](runtime/limits-and-errors.md), [canonical origins](hosting/fetch-and-origins.md#canonical-origin-and-trusted-proxies), and the [security guide](security.md).
 
 ## 1. Smoke-test the bundle before packaging
 

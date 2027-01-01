@@ -238,6 +238,22 @@ jobs:
       - run: make test
         working-directory: examples/pocketbase-react
 
+  docs-site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - run: make -C examples/docs-site verify
+
   pack:
     runs-on: ubuntu-latest
     steps:

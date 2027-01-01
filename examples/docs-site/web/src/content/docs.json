@@ -1,0 +1,30 @@
+[
+  {
+    "route": "/",
+    "title": "Overview",
+    "section": "Start",
+    "file": "overview.md",
+    "summary": "A small documentation site rendered by pbssr and exported as static directory pages under /pbssr/."
+  },
+  {
+    "route": "/getting-started/",
+    "title": "Getting started",
+    "section": "Start",
+    "file": "getting-started.md",
+    "summary": "Install dependencies, build the Vite client and Goja SSR bundle, and export static HTML."
+  },
+  {
+    "route": "/guides/static-export/",
+    "title": "Static export",
+    "section": "Guides",
+    "file": "guides/static-export.md",
+    "summary": "Configure a pbssr.Site with caching and streaming disabled, then write directory routes with prerender.Export."
+  },
+  {
+    "route": "/guides/authoring/",
+    "title": "Authoring docs",
+    "section": "Guides",
+    "file": "guides/authoring.md",
+    "summary": "Add pages in one manifest so sidebar navigation, links, and prerendered routes stay in sync."
+  }
+]
