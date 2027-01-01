@@ -1,14 +1,14 @@
 # Product Marketing Context
 
-**Document version:** v4
-**Last updated:** 2026-12-21
+**Document version:** v5
+**Last updated:** 2027-01-01
 
 ## Product Overview
 
 **One-liner:** Peanut Butter Sandwich Spread Renderer (pbssr, aka PocketBase SSR) renders trusted Vite and JavaScript web apps inside a Go process using Goja, without running a separate Node.js server.
 **What it does:** The core Go library runs JavaScript Fetch handlers (`fetch(request, context) -> Response`) inside Goja VMs and serves rendered pages through `net/http`, while an optional PocketBase module (`pbssr/pocketbase`) integrates with PocketBase's router, record hooks, and lifecycle. Same-origin `fetch()` calls dispatch into your Go `http.Handler` in memory when granted; outbound `fetch()` is denied by default and uses dial-time address filtering on the built-in transport when granted. The `@nedpals/pbssr` npm package provides Vite build integration (`dist/client/` public, `dist/server/` private), server document assembly, and client hydration helpers. Separate APIs support email template rendering (`pbssr/email`) and direct Go-to-JS runtime calls (`pbssr/runtime`).
 **Product category:** Server-side rendering library for Go applications.
-**Product type:** Open-source Go modules (`v0.1.1` published across core, `pocketbase`, `nodejs`, and `cache/redis`) and npm package (`@nedpals/pbssr`, `0.1.0` published; `0.1.1` prepared but not yet published).
+**Product type:** Open-source Go modules (`v0.1.1` published across core, `pocketbase`, `nodejs`, and `cache/redis`) and npm package (`@nedpals/pbssr`, `0.1.1` published).
 **Business model:** Free, open-source software (MIT).
 
 ## Target Audience
@@ -104,7 +104,7 @@ No customer quotes or third-party outcomes are approved for public copy. When pe
 
 ## Changelog
 
-- v5 (2027-01-01): Updated package metadata for published `v0.1.1` Go modules; npm `0.1.1` remains prepared but unpublished after local npm authentication failed.
+- v5 (2027-01-01): Updated package metadata for published `v0.1.1` Go modules and `@nedpals/pbssr@0.1.1`.
 - v4 (2026-12-21): Updated package metadata for published `v0.1.0` Go modules and `@nedpals/pbssr`; added dated compiled-SSR benchmark reference to objections; logged README flow and single-source-of-truth doc hygiene learnings.
 - v3 (2026-12-18): Clarified VM reuse, cache ownership and SSR positioning.
 - v2 (2026-12-16): Repositioned SSR as the lead use, clarified advanced runtime and email use, corrected AsyncLocalStorage scope, removed unsupported customer quotes and competitor claims, and reconciled v1 positioning depth (core problem, differentiators, objections, brand voice table) based on founder decisions.
