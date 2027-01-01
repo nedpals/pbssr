@@ -3,7 +3,7 @@ module github.com/nedpals/pbssr/examples/ssr-fixtures
 go 1.27.0
 
 require (
-	github.com/nedpals/pbssr v0.1.0
+	github.com/nedpals/pbssr v0.1.1
 	golang.org/x/net v0.64.0
 )
 

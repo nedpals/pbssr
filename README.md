@@ -16,7 +16,7 @@ In development, `vite dev` keeps full HMR. It runs SSR in Node by default, or wa
 
 ## Install and quick look
 
-Requirements: Go 1.27 or later. PBSSR is pre-1.0 (`v0.1.0`) and APIs may change.
+Requirements: Go 1.27 or later. PBSSR is pre-1.0 (`v0.1.1`) and APIs may change.
 
 ```sh
 go get github.com/nedpals/pbssr

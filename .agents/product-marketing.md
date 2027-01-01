@@ -8,7 +8,7 @@
 **One-liner:** Peanut Butter Sandwich Spread Renderer (pbssr, aka PocketBase SSR) renders trusted Vite and JavaScript web apps inside a Go process using Goja, without running a separate Node.js server.
 **What it does:** The core Go library runs JavaScript Fetch handlers (`fetch(request, context) -> Response`) inside Goja VMs and serves rendered pages through `net/http`, while an optional PocketBase module (`pbssr/pocketbase`) integrates with PocketBase's router, record hooks, and lifecycle. Same-origin `fetch()` calls dispatch into your Go `http.Handler` in memory when granted; outbound `fetch()` is denied by default and uses dial-time address filtering on the built-in transport when granted. The `@nedpals/pbssr` npm package provides Vite build integration (`dist/client/` public, `dist/server/` private), server document assembly, and client hydration helpers. Separate APIs support email template rendering (`pbssr/email`) and direct Go-to-JS runtime calls (`pbssr/runtime`).
 **Product category:** Server-side rendering library for Go applications.
-**Product type:** Open-source Go modules (`v0.1.0` published across core, `pocketbase`, `nodejs`, and `cache/redis`) and npm package (`@nedpals/pbssr`, `0.1.0` published).
+**Product type:** Open-source Go modules (`v0.1.1` published across core, `pocketbase`, `nodejs`, and `cache/redis`) and npm package (`@nedpals/pbssr`, `0.1.1` published).
 **Business model:** Free, open-source software (MIT).
 
 ## Target Audience

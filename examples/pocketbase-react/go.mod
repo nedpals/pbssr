@@ -3,8 +3,8 @@ module github.com/nedpals/pbssr/examples/pocketbase-react
 go 1.27.0
 
 require (
-	github.com/nedpals/pbssr v0.1.0
-	github.com/nedpals/pbssr/pocketbase v0.1.0
+	github.com/nedpals/pbssr v0.1.1
+	github.com/nedpals/pbssr/pocketbase v0.1.1
 	github.com/pocketbase/pocketbase v0.40.4
 )
 

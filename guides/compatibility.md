@@ -25,7 +25,7 @@ These rows reflect what the repository fixtures actually exercise, not blanket c
 
 ## Runtime boundaries
 
-PBSSR implements the server-side Web Platform subset (Fetch, URL, Streams, Abort, encoding, `crypto`, and Go-backed `Intl`) exercised by pinned Web Platform Tests and Node differential checks, accepting 40 documented expected failures in v0.1.0 (2 runtime, 38 fetch). It does not claim full browser or ECMA-402/CLDR parity, so verify locale-sensitive formatting in target browsers.
+PBSSR implements the server-side Web Platform subset (Fetch, URL, Streams, Abort, encoding, `crypto`, and Go-backed `Intl`) exercised by pinned Web Platform Tests and Node differential checks, accepting 40 documented expected failures in v0.1.1 (2 runtime, 38 fetch). It does not claim full browser or ECMA-402/CLDR parity, so verify locale-sensitive formatting in target browsers.
 
 Optional `github.com/nedpals/pbssr/nodejs` adds selected `Buffer`, `util`, `url`, restricted `require()`, and opt-in `AsyncLocalStorage.run`/`getStore`; it blocks filesystem loading by default and omits the rest of `node:async_hooks`.
 

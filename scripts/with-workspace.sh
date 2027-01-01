@@ -37,7 +37,7 @@ case "$module_dir" in
     trap 'rm -rf "$work_dir"' EXIT
     core_version="$(awk '$1 == "github.com/nedpals/pbssr" { print $2; exit }' "$module_path/go.mod")"
     if [[ -z "$core_version" ]]; then
-      core_version="v0.1.0"
+      core_version="v0.1.1"
     fi
     cat > "$work_dir/go.work" <<EOF
 go 1.27.0

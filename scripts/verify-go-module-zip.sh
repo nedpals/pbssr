@@ -4,7 +4,7 @@ set -euo pipefail
 pbssr_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 repo_root="$(git -C "$pbssr_root" rev-parse --show-toplevel)"
 revision="${1:-HEAD}"
-version="${2:-v0.1.0}"
+version="${2:-v0.1.1}"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 

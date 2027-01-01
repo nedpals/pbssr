@@ -2,7 +2,7 @@ module github.com/nedpals/pbssr/examples/routing
 
 go 1.27.0
 
-require github.com/nedpals/pbssr v0.1.0
+require github.com/nedpals/pbssr v0.1.1
 
 require (
 	github.com/dlclark/regexp2/v2 v2.11.0 // indirect

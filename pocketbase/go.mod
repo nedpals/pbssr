@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd
-	github.com/nedpals/pbssr v0.1.0
+	github.com/nedpals/pbssr v0.1.1
 	github.com/pocketbase/pocketbase v0.40.4
 )
 
