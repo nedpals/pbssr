@@ -28,38 +28,37 @@ const (
 
 // GenerateOptions configures streaming static site generation via [Generate].
 type GenerateOptions struct {
-	// BaseURL is an absolute HTTP or HTTPS URL including the site's mount path
+	// BaseURL is an absolute HTTP or HTTPS URL including the site mount path
 	// (for example, "https://example.com/" or "https://example.com/pbssr/").
-	// Query strings, fragments, userinfo, and opaque URLs are rejected.
+	// Query strings, fragments, userinfo, opaque URLs, and escaped path
+	// segments are rejected.
 	BaseURL string
 	// Routes lists canonical site-relative, slash-terminated directory routes
-	// to render (for example, "/" or "/about/"). Duplicates, private paths, and
-	// collisions with static files are rejected.
+	// to render (for example, "/" or "/about/"). Duplicates (including
+	// case-insensitive collisions), private paths, and collisions with static
+	// files or directories are rejected.
 	Routes []string
 	// Options optionally builds per-request FetchOptions, matching
-	// pbssr.SiteConfig.Options. Returned options and the passed request clone
-	// must not introduce credentials, change the request method or URL, set a
-	// different origin, or attach unsafe response headers.
+	// pbssr.SiteConfig.Options. Neither the passed request clone nor the
+	// returned options may introduce credentials, change the request method or
+	// URL, mark the request as a subrequest, add private cache directives, set
+	// a different origin, or attach unsafe HostResponseHeaders. An empty Origin
+	// defaults to BaseURL's origin.
 	Options func(*http.Request) (pbssr.FetchOptions, error)
 }
 
-// Options configures a static prerender export via [Export].
+// Options configures a static directory export via [Export].
 type Options struct {
-	// BaseURL is an absolute HTTP or HTTPS URL including the site's mount path
-	// (for example, "https://example.com/" or "https://example.com/pbssr/").
-	// Query strings, fragments, userinfo, and opaque URLs are rejected.
+	// BaseURL identifies the public site. It follows [GenerateOptions.BaseURL].
 	BaseURL string
-	// Routes lists canonical site-relative, slash-terminated directory routes
-	// to render (for example, "/" or "/about/"). Duplicates, private paths, and
-	// collisions with static files are rejected.
+	// Routes lists the pages to export. See [GenerateOptions.Routes].
 	Routes []string
 	// Destination is the output directory path to publish into. Its parent
-	// directory must already exist so staging happens on the same filesystem.
+	// directory must already exist so staging, locking, and renaming stay on
+	// the same filesystem. See the package documentation for ownership,
+	// reserved marker, and replacement rules.
 	Destination string
-	// Options optionally builds per-request FetchOptions, matching
-	// pbssr.SiteConfig.Options. Returned options and the passed request clone
-	// must not introduce credentials, change the request method or URL, set a
-	// different origin, or attach unsafe response headers.
+	// Options supplies per-request settings. See [GenerateOptions.Options].
 	Options func(*http.Request) (pbssr.FetchOptions, error)
 }
 
@@ -93,24 +92,19 @@ func (r ctxReader) Read(p []byte) (int, error) {
 	return r.src.Read(p)
 }
 
-// Generate validates opts against site, renders opts.Routes, and streams each
-// generated HTML page and safe public regular file from site.StaticFS() to emit
-// without creating or modifying output filesystem paths.
+// Generate passes rendered pages and public client assets to emit without
+// opening an output directory. A nil ctx defaults to context.Background().
 //
-// Generate preflights inputs, mount matching, route rules, and path collisions
-// before invoking emit. It calls emit synchronously one file at a time with a
-// canonical slash-separated relative name (for example, "index.html",
-// "about/index.html", or "assets/app.js"), first in opts.Routes order and then
-// in lexical static-asset order. It adds no publication metadata (such as
-// ".pbssr-prerender") and treats any such name present in the caller's source
-// as ordinary input.
+// Generate checks the inputs and output path collisions before emitting files.
+// It calls emit synchronously with slash-separated relative names such as
+// "about/index.html". Pages follow opts.Routes order. Assets follow in lexical
+// order.
 //
-// The body reader passed to emit is borrowed and must be consumed before emit
-// returns. Generate buffers one rendered page at a time and streams public
-// assets. The reader checks ctx before each read. Generate invokes no further
-// callbacks after cancellation or a callback error. Errors include the
-// affected route or entry and preserve [errors.Is]. The caller owns any
-// partial result after an error.
+// Consume each body before emit returns. The reader checks ctx before each
+// read. A callback that blocks elsewhere must handle cancellation itself.
+// Generation stops on a callback error or cancellation. Errors for an
+// individual file identify its route or path and preserve [errors.Is]. The
+// caller owns any partial output.
 func Generate(ctx context.Context, site *pbssr.Site, opts GenerateOptions, emit func(name string, body io.Reader) error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -128,11 +122,10 @@ func Generate(ctx context.Context, site *pbssr.Site, opts GenerateOptions, emit 
 	return emitEntries(ctx, site, plan, opts.Options, emit)
 }
 
-// Export renders opts.Routes from site into a staging directory on the same
-// filesystem as opts.Destination, copies safe public regular files from
-// site.StaticFS(), and publishes the completed export. See the package
-// documentation for site requirements, destination ownership, and concurrency
-// semantics.
+// Export stages rendered pages and public client assets alongside
+// opts.Destination, then publishes the completed directory. A nil ctx defaults
+// to context.Background(). See the package documentation for site requirements,
+// destination ownership, and replacement behavior.
 func Export(ctx context.Context, site *pbssr.Site, opts Options) (retErr error) {
 	if ctx == nil {
 		ctx = context.Background()

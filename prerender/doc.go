@@ -1,81 +1,85 @@
 // Package prerender generates selected SSR pages and safe public client assets
-// from a pbssr.Site, either streamed to a callback via [Generate] or published
-// into a standalone static directory via [Export].
+// from a pbssr.Site. Use [Generate] to stream entries to a callback or [Export]
+// to publish a standalone static directory.
 //
 // # Caller responsibilities
 //
 // The caller owns the *pbssr.Site passed to [Generate] or [Export] and must
-// configure it with caching disabled (SiteConfig.Cache == nil) and streaming
-// disabled (SiteConfig.Stream == false). Both functions check site.Cache() != nil
-// up front and rely on Site.RenderPageResponse(nil, ...) to reject streaming or
-// closed sites.
+// configure it with caching and streaming disabled
+// (SiteConfig.Cache == nil and SiteConfig.Stream == false). A closed site
+// fails on the first render.
 //
-// Both functions generate a fresh anonymous GET request for each canonical
-// slash-terminated route under BaseURL (including the site's mount path),
-// apply the configured per-request options callback, reject injected credentials, unsafe
-// responses, and non-identity Content-Encoding headers, and map "/x/" to
-// "x/index.html" ("/" to "index.html"). Case-insensitive collisions across
-// routes and static assets are rejected on all platforms.
+// For each canonical, slash-terminated route under BaseURL (including the site
+// mount path), both functions build a fresh anonymous GET request, run the
+// optional per-request options callback, and reject injected credentials, unsafe
+// responses, and non-identity Content-Encoding headers. Routes map "/" to
+// "index.html" and "/x/" to "x/index.html". Case-insensitive path collisions
+// across routes and static assets are rejected on all platforms.
 //
-// Regular public files from site.StaticFS() are included alongside rendered
-// pages, skipping the root shell "index.html", private paths reported by
-// site.IsPrivatePath, and non-regular entries (such as symlinks).
+// Regular public files from site.StaticFS() are emitted after rendered pages.
+// Both functions skip the root shell "index.html", private paths reported by
+// site.IsPrivatePath, and non-regular entries such as symlinks.
 //
 // # Streaming generation
 //
-// [Generate] does not create or modify output filesystem paths and adds no
-// publication metadata (such as ".pbssr-prerender"); if the caller's source
-// itself contains that name as a route or public file, Generate treats it as
-// ordinary input. After preflighting inputs, mount matching, routes, and
-// collisions, it invokes emit synchronously one file at a time with canonical
-// slash-separated relative names (first in Routes order, then in lexical
-// static-asset order). The supplied io.Reader is borrowed and must be consumed
-// before emit returns; do not retain or read it after return.
+// [Generate] creates and modifies no output filesystem paths and adds no
+// publication metadata such as ".pbssr-prerender". If the caller's routes or
+// public files already use that name, Generate treats it as ordinary input.
+// After preflighting inputs, mount matching, routes, static entries, and
+// collisions, it calls emit synchronously one file at a time with canonical
+// slash-separated relative names. Pages follow Routes order, then assets
+// follow in lexical order.
 //
-// [Generate] buffers one rendered page at a time and streams client assets.
-// It stops calling emit after cancellation or a callback error. A callback
-// that blocks outside the reader must handle cancellation itself. Entries
-// already received remain the caller's responsibility after a failure.
+// Each body io.Reader passed to emit is borrowed and valid only until emit
+// returns. Generate passes one buffered page at a time and streams regular
+// files from site.StaticFS().
+//
+// See [Generate] for cancellation and partial results.
 //
 // # Directory export and ownership
 //
 // [Export] is the filesystem adapter over the same generation pipeline. It
-// converts output paths with [filepath.Localize] to honor target OS path rules
-// and reserves the root marker file ".pbssr-prerender" (rejecting collisions
-// case-insensitively across routes, static files, and static directories).
+// converts slash-separated relative names with [filepath.Localize] to match
+// target OS path rules and reserves the root marker file ".pbssr-prerender",
+// rejecting case-insensitive collisions across routes, static files, and static
+// directories.
 //
-// Every exported directory contains a regular marker file named
-// ".pbssr-prerender" with the exact contents "pbssr-prerender-v1\n". [Export]
-// writes into a destination only when the path does not yet exist, is an empty
-// directory, or is a non-empty directory containing that exact marker file.
-// Symlinks, regular files, non-empty unowned directories, filesystem roots, the
-// current working directory or its ancestors, the user home directory or its
-// ancestors, os.TempDir() itself, and paths equal to or inside site.StaticFS()
-// are rejected without deleting or modifying them.
+// Every exported directory contains a regular file named ".pbssr-prerender"
+// with the exact contents "pbssr-prerender-v1\n". [Export] writes into
+// Destination only when the path does not exist, is an empty directory, or is a
+// non-empty directory containing that exact marker file. Without deleting or
+// modifying them, it rejects symlinks, regular files, non-empty unowned
+// directories, filesystem roots, the current working directory or its
+// ancestors, the user home directory or its ancestors, os.TempDir() itself, and
+// paths equal to or inside site.StaticFS().
 //
-// Because pbssr.Site does not expose its raw PublicDir path, [Export] detects
-// StaticFS overlap using os.SameFile against Destination and its ancestors.
-// Callers must still avoid pointing Destination at an empty parent that could
-// alias their build directory.
+// Because pbssr.Site does not expose its raw PublicDir path, [Export] checks
+// Destination and its ancestors against the site.StaticFS() root using
+// os.SameFile. Callers must still avoid pointing Destination at a directory
+// that overlaps their build output across paths where os.SameFile cannot match.
 //
 // # Staging and concurrent publication
 //
-// All pages and assets are staged in a sibling temporary directory on the same
-// filesystem as Destination. Before publication, the staging directory mode is
-// updated to 0o755 so the exported root is readable and traversable by other
-// users instead of retaining os.MkdirTemp's 0o700 mode. Any render, validation,
-// copy, collision, or cancellation error removes the staging directory (joining
-// any cleanup error onto the returned error) and leaves any prior export
-// untouched. A successful replacement swaps the entire directory tree, which
-// drops stale pages and stale static assets.
+// [Export] writes all pages, assets, and the marker file into a sibling
+// temporary directory on the same filesystem as Destination. Before
+// publication, it changes the staging directory mode to 0o755 so the published
+// root is readable and traversable by other users instead of keeping
+// os.MkdirTemp's 0o700 mode. Any error before publication removes the staging
+// directory (joining any cleanup error onto the returned error) and leaves any
+// prior export untouched. A successful replacement swaps the entire directory
+// tree, dropping stale pages and stale static assets.
 //
-// Publication swaps are serialized by a single sibling exclusive lock file
-// (".pbssr-prerender-<hash>.lock" created with O_CREATE|O_EXCL and removed on
-// unlock), covering both in-process and cross-process callers. Lock-removal
-// failures are joined onto the returned error. If a process terminates abruptly
-// (for example, SIGKILL) during the brief swap window, an operator must remove
-// the stale sibling lock file. On POSIX filesystems without a portable stdlib
-// directory-exchange syscall, replacing an existing directory uses two
-// renames (destination to sibling backup, then staging to destination) with
-// automatic rollback if the second rename fails.
+// [Export] uses a sibling lock file to serialize publication, including across
+// processes. It waits up to five seconds for the lock or until ctx is canceled,
+// then checks destination ownership again while holding the lock. If the
+// publishing process dies while holding it, remove the stale
+// ".pbssr-prerender-<hash>.lock" file before retrying. Export reports any error
+// removing the lock.
+//
+// When Destination already exists, Export moves it to a sibling backup, then
+// renames the staging directory into place. The destination is absent in the
+// brief interval between those operations. If the second rename fails,
+// [Export] restores the backup and reports both errors if restoration also
+// fails. If backup removal fails after publication, the new export stays in
+// place and Export returns the removal error.
 package prerender

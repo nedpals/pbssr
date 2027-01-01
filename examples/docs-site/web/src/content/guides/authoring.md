@@ -1,6 +1,6 @@
 # Authoring docs
 
-Every page lives as a Markdown file under `web/src/content/` and is registered in `web/src/content/docs.json`. Keeping one manifest eliminates drift between navigation menus and prerendered routes.
+Every page lives as a Markdown file under `web/src/content/` and appears in `web/src/content/docs.json`. Keeping one manifest keeps sidebar navigation and prerendered routes in sync.
 
 ## Manifest entry format
 
@@ -18,16 +18,16 @@ Each `route` must start and end with `/`, stay unique, and avoid dot segments or
 
 ## Supported Markdown
 
-The build-time Vite plugin in `web/docs-plugin.mjs` compiles Markdown using `unified`, `remark-parse`, `remark-gfm`, `remark-rehype`, `rehype-slug`, and `rehype-highlight` into structured document nodes rendered safely as React elements without `dangerouslySetInnerHTML`:
+`web/docs-plugin.mjs` compiles Markdown at build time in Node into structured document nodes that React renders as elements, with raw HTML disabled:
 
-- Headings (`#`, `##`, `###`) with deterministic slug IDs and clickable `#` anchor links
+- Headings (`#`, `##`, `###`) with slug IDs and `#` anchor links
 - Paragraphs with inline `` `code` ``, `**bold**`, `*italic*`, and `[links](/getting-started/)`
-- Fenced code blocks (`go`, `sh`, `json`, or plain text) with optional `title="..."`
+- Fenced code blocks (`go`, `sh`, `json`, `text`, or other highlighted languages) with optional `title="..."`
 - Bullet lists, numbered lists, blockquotes (`Note:` / `Tip:` callouts), GFM tables, and horizontal rules
 
 ## Fenced Go highlighting
 
-Fenced code blocks are highlighted at build time by `rehype-highlight`, while the original unhighlighted source is preserved for the copy button:
+`rehype-highlight` highlights fenced code at build time while keeping the original source for the copy button:
 
 ```go title="example.go"
 // FormatGreeting builds a plain welcome message.
@@ -39,6 +39,6 @@ func FormatGreeting(name string) string {
 }
 ```
 
-Every internal link uses a regular `<a href>` element prefixed with the configured base path, so navigation works reliably with or without client JavaScript.
+Every internal link uses a regular `<a href>` prefixed with the configured base path, so navigation works with or without client JavaScript.
 
 Return to [Overview](/) or inspect [Static export](/guides/static-export/).

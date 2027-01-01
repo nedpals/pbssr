@@ -1,10 +1,10 @@
 # Static export
 
-The `github.com/nedpals/pbssr/prerender` package renders a curated list of routes through an existing `*pbssr.Site` and writes static HTML directories plus public client assets to disk.
+`github.com/nedpals/pbssr/prerender` renders selected routes from a `*pbssr.Site` and collects public client assets from the same build. `prerender.Export` publishes them to a directory. Use `prerender.Generate` to package or publish the files through a callback.
 
 ## Configure the Site
 
-The caller owns the `*pbssr.Site`. Pass the public origin, normalized mount path, and built `web/dist` directory with both response caching and streaming disabled (the same configuration also serves live SSR requests directly via `net/http`):
+You own the `*pbssr.Site`. Pass the public origin, normalized mount path, and built `web/dist` directory with caching and streaming disabled. The same `Site` can also serve live SSR over `net/http`.
 
 ```go title="main.go"
 package main
@@ -50,14 +50,16 @@ func exportDocs(ctx context.Context, distDir, outDir string, routes []string) er
 
 ## Contract rules
 
-- Each exported route must return an uncompressed HTTP `200` HTML response with an explicit `Cache-Control: public` header (for example, `public, max-age=300`) and no redirects, cookies, private/request-dependent headers, or `Content-Encoding` other than `identity`.
-- `BaseURL` must be an absolute `http://` or `https://` URL including the site mount path, such as `https://example.com/pbssr/`.
-- `Routes` must be canonical, site-relative, slash-terminated directories such as `/` or `/guides/static-export/`.
-- `Options` on `prerender.Options` is optional and reuses `SiteConfig.Options` when your app builds per-request `pbssr.FetchOptions`.
-- Only public client assets and rendered HTML files are written to `Destination`; server bundles stay out of the export.
+- Each route must return an uncompressed HTTP `200` `text/html` response with an explicit `Cache-Control: public` header (for example, `public, max-age=300`) and no redirects, cookies, private or request-dependent headers, or `Content-Encoding` other than `identity`.
+- `BaseURL` must be an absolute `http://` or `https://` URL matching the site mount path, such as `https://example.com/pbssr/`.
+- `Routes` must list canonical, site-relative, slash-terminated directories such as `/` or `/guides/static-export/`.
+- `prerender.Options.Options` is optional and reuses `SiteConfig.Options` if your app builds per-request `pbssr.FetchOptions`.
+- `Destination` contains the generated pages and public client assets.
+
+For the full contract on validation, destination ownership, locking, replacement, and cancellation, run `go doc github.com/nedpals/pbssr/prerender` from the repository root.
 
 ## Serving under a subpath
 
-Mount the exported directory directly at `/pbssr/` on any static host. Because Vite compiles asset URLs with `base: '/pbssr/'` and the app prefixes internal links with the same base path, direct loads of nested pages like `/pbssr/guides/static-export/` work without rewrites or a fallback shell.
+Mount the exported directory at `/pbssr/` on a static host that serves `index.html` for directory URLs. Vite's `base: '/pbssr/'` and the app's links use the same prefix, so you can open `/pbssr/guides/static-export/` directly.
 
-Unknown routes under `/pbssr/` and paths outside the prefix return HTTP `404`. See [Getting started](/getting-started/) for the verification script that enforces this contract.
+Unknown routes under `/pbssr/` and paths outside the prefix return `404`. See [Getting started](/getting-started/) to run the verifier.

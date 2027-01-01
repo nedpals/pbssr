@@ -10,7 +10,7 @@ make -C examples/docs-site install
 
 ## Build the bundle and exporter
 
-The `build` target typechecks the frontend, runs Vite with `PBSSR_BASE_PATH=/pbssr/`, and compiles the Go export command:
+The `build` target typechecks the frontend, runs Vite with `PBSSR_BASE_PATH=/pbssr/`, and compiles the `docs-site` Go binary used by `serve` and `export`:
 
 ```sh title="Terminal"
 make -C examples/docs-site build
@@ -43,7 +43,7 @@ The output contains one `index.html` per route directory plus client assets unde
 
 ## Verify live and static modes
 
-Run the full CI check — build, Go tests, export, live HTTP server (in an empty working directory), static HTTP server, and markup/asset parity checks:
+Run the full CI check (`install`, `build`, `test`, `export`, live HTTP server checks in an empty working directory, static HTTP checks, and markup/asset parity):
 
 ```sh title="Terminal"
 make -C examples/docs-site verify
