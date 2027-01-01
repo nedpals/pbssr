@@ -431,13 +431,20 @@ code {
   color: var(--ink);
 }
 
-.tok-kw { color: var(--tok-kw); font-weight: 600; }
-.tok-type { color: var(--tok-type); }
-.tok-str { color: var(--tok-str); }
-.tok-num { color: var(--tok-num); }
-.tok-cmt { color: var(--tok-cmt); font-style: italic; }
-.tok-fn { color: var(--tok-fn); }
-.tok-punct { color: var(--tok-punct); }
+.hljs-keyword,
+.hljs-meta .hljs-keyword { color: var(--tok-kw); font-weight: 600; }
+.hljs-type,
+.hljs-built_in,
+.hljs-literal { color: var(--tok-type); }
+.hljs-string,
+.hljs-attr,
+.hljs-regexp { color: var(--tok-str); }
+.hljs-number { color: var(--tok-num); }
+.hljs-comment { color: var(--tok-cmt); font-style: italic; }
+.hljs-title,
+.hljs-title\.function_ { color: var(--tok-fn); }
+.hljs-punctuation,
+.hljs-operator { color: var(--tok-punct); }
 
 /* Tables */
 .table-wrap {

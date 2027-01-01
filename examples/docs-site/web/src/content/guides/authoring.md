@@ -18,16 +18,16 @@ Each `route` must start and end with `/`, stay unique, and avoid dot segments or
 
 ## Supported Markdown
 
-The app-local parser in `web/src/lib/markdown.ts` converts Markdown directly into React elements without `dangerouslySetInnerHTML`:
+The build-time Vite plugin in `web/docs-plugin.mjs` compiles Markdown using `unified`, `remark-parse`, `remark-gfm`, `remark-rehype`, `rehype-slug`, and `rehype-highlight` into structured document nodes rendered safely as React elements without `dangerouslySetInnerHTML`:
 
 - Headings (`#`, `##`, `###`) with deterministic slug IDs and clickable `#` anchor links
 - Paragraphs with inline `` `code` ``, `**bold**`, `*italic*`, and `[links](/getting-started/)`
 - Fenced code blocks (`go`, `sh`, `json`, or plain text) with optional `title="..."`
-- Bullet lists, numbered lists, blockquotes, pipe tables, and horizontal rules
+- Bullet lists, numbered lists, blockquotes (`Note:` / `Tip:` callouts), GFM tables, and horizontal rules
 
 ## Fenced Go highlighting
 
-Fenced `go` blocks pass through the lexer in `web/src/lib/highlight-go.ts`, tagging comments, raw and quoted strings, numbers, keywords, builtins, types, and function calls:
+Fenced code blocks are highlighted at build time by `rehype-highlight`, while the original unhighlighted source is preserved for the copy button:
 
 ```go title="example.go"
 // FormatGreeting builds a plain welcome message.

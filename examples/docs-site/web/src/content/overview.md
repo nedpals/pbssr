@@ -11,7 +11,7 @@ One file — `web/src/content/docs.json` — defines every document in the site.
 3. `prerender.Export` renders each slash-terminated route into a directory containing `index.html` alongside the public client assets.
 4. Any static file server can mount the exported folder at `/pbssr/` with no Go process or Node runtime at serving time.
 
-> Note: Markdown parsing and Go syntax highlighting are app-local modules in `web/src/lib/`. They require no external runtime dependencies and produce identical markup in Goja and in browsers.
+> Note: Markdown parsing and syntax highlighting run at build time in Node via Vite (`web/docs-plugin.mjs`) using `remark`/`rehype`, so Goja and browsers render the exact same compiled document data with no runtime parser bundle.
 
 ## Where to go next
 

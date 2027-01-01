@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { pbssr } from '@nedpals/pbssr/vite';
+import { docsMarkdownPlugin } from './docs-plugin.mjs';
 
 function normalizeBase(raw: string): string {
   const trimmed = raw.trim();
@@ -16,5 +17,5 @@ export default defineConfig({
   define: {
     __PBSSR_BASE_PATH__: JSON.stringify(base),
   },
-  plugins: [react(), pbssr()],
+  plugins: [docsMarkdownPlugin(), react(), pbssr()],
 });

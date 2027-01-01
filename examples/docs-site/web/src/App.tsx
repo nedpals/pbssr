@@ -1,11 +1,26 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { BASE_PATH, DOC_SECTIONS, getNeighbors, withBase, type DocPage } from './lib/docs';
-import { highlightCode } from './lib/highlight-go';
-import type { BlockNode, InlineNode } from './lib/markdown';
+import { createElement, useEffect, useState, type ReactNode } from 'react';
+import { BASE_PATH, DOC_SECTIONS, getNeighbors, withBase, type DocNode, type DocPage } from './lib/docs';
 
 export interface AppRouteState {
   route: string;
   status: number;
+}
+
+const ALLOWED_TAGS = new Set([
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'p', 'a', 'code', 'pre', 'strong', 'em', 'del',
+  'ul', 'ol', 'li', 'blockquote',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'hr', 'span', 'br',
+]);
+
+function isSafeHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('#') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+    return true;
+  }
+  return /^(https?:|mailto:)/i.test(trimmed);
 }
 
 function resolveDocHref(href: string): string {
@@ -21,37 +36,18 @@ function resolveDocHref(href: string): string {
   return href;
 }
 
-function renderInline(nodes: InlineNode[]): ReactNode[] {
-  return nodes.map((node, index) => {
-    switch (node.type) {
-      case 'text':
-        return node.value;
-      case 'code':
-        return <code key={index}>{node.value}</code>;
-      case 'strong':
-        return <strong key={index}>{renderInline(node.children)}</strong>;
-      case 'em':
-        return <em key={index}>{renderInline(node.children)}</em>;
-      case 'link': {
-        const href = resolveDocHref(node.href);
-        const external = /^https?:/i.test(href);
-        return (
-          <a
-            key={index}
-            href={href}
-            {...(external ? { rel: 'noreferrer', target: '_blank' } : {})}
-          >
-            {renderInline(node.children)}
-          </a>
-        );
-      }
-    }
-  });
-}
-
-function CodeBlock({ lang, title, value }: { lang: string; title?: string; value: string }) {
+function CodeBlock({
+  lang,
+  title,
+  rawCode,
+  children,
+}: {
+  lang: string;
+  title?: string;
+  rawCode: string;
+  children: ReactNode;
+}) {
   const [copied, setCopied] = useState(false);
-  const tokens = highlightCode(value, lang);
   const label = title ?? (lang && lang !== 'text' ? lang : 'code');
 
   useEffect(() => {
@@ -62,7 +58,7 @@ function CodeBlock({ lang, title, value }: { lang: string; title?: string; value
 
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(rawCode);
       setCopied(true);
     } catch {
       setCopied(false);
@@ -82,108 +78,101 @@ function CodeBlock({ lang, title, value }: { lang: string; title?: string; value
           {copied ? 'Copied' : 'Copy'}
         </button>
       </figcaption>
-      <pre>
-        <code className={`language-${lang || 'text'}`}>
-          {tokens.map((token, index) =>
-            token.kind === 'plain' ? (
-              token.text
-            ) : (
-              <span key={index} className={`tok-${token.kind}`}>
-                {token.text}
-              </span>
-            ),
-          )}
-        </code>
-      </pre>
+      <pre>{children}</pre>
     </figure>
   );
 }
 
-function renderBlocks(blocks: BlockNode[]): ReactNode[] {
-  return blocks.map((block, index) => {
-    switch (block.type) {
-      case 'heading': {
-        if (block.level === 1) {
-          return (
-            <h1 key={index} id={block.id}>
-              {renderInline(block.children)}
-              <a
-                className="heading-anchor"
-                href={`#${block.id}`}
-                aria-label={`Link to section ${block.text}`}
-              >
-                #
-              </a>
-            </h1>
-          );
-        }
-        const Tag = block.level === 2 ? 'h2' : 'h3';
-        return (
-          <Tag key={index} id={block.id}>
-            {renderInline(block.children)}
-            <a
-              className="heading-anchor"
-              href={`#${block.id}`}
-              aria-label={`Link to section ${block.text}`}
-            >
-              #
-            </a>
-          </Tag>
-        );
-      }
-      case 'paragraph':
-        return <p key={index}>{renderInline(block.children)}</p>;
-      case 'code':
-        return <CodeBlock key={index} lang={block.lang} title={block.title} value={block.value} />;
-      case 'list': {
-        const ListTag = block.ordered ? 'ol' : 'ul';
-        return (
-          <ListTag key={index}>
-            {block.items.map((item, itemIdx) => (
-              <li key={itemIdx}>{renderInline(item)}</li>
-            ))}
-          </ListTag>
-        );
-      }
-      case 'blockquote': {
-        const label = block.kind === 'tip' ? 'Tip' : block.kind === 'note' ? 'Note' : null;
-        return (
-          <aside
-            key={index}
-            className={block.kind ? `callout callout-${block.kind}` : 'callout'}
-            role="note"
-          >
-            {label ? <p className="callout-label">{label}</p> : null}
-            {renderBlocks(block.children)}
-          </aside>
-        );
-      }
-      case 'table':
-        return (
-          <div key={index} className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  {block.headers.map((cell, cellIdx) => (
-                    <th key={cellIdx}>{renderInline(cell)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, rowIdx) => (
-                  <tr key={rowIdx}>
-                    {row.map((cell, cellIdx) => (
-                      <td key={cellIdx}>{renderInline(cell)}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      case 'hr':
-        return <hr key={index} />;
+function renderNodes(nodes: DocNode[] | undefined): ReactNode[] {
+  if (!nodes) return [];
+  return nodes.map((node, index) => {
+    if (node.type === 'text') return node.value;
+    if (!ALLOWED_TAGS.has(node.tag)) return null;
+
+    const props = node.props ?? {};
+    const children = renderNodes(node.children);
+
+    if (node.tag === 'pre' && node.meta?.rawCode !== undefined) {
+      return (
+        <CodeBlock
+          key={index}
+          lang={node.meta.lang ?? 'text'}
+          title={node.meta.title}
+          rawCode={node.meta.rawCode}
+        >
+          {children}
+        </CodeBlock>
+      );
     }
+
+    if (node.tag === 'blockquote') {
+      const kind = node.meta?.callout;
+      const label = kind === 'tip' ? 'Tip' : kind === 'note' ? 'Note' : null;
+      return (
+        <aside
+          key={index}
+          className={kind ? `callout callout-${kind}` : 'callout'}
+          role="note"
+        >
+          {label ? <p className="callout-label">{label}</p> : null}
+          {children}
+        </aside>
+      );
+    }
+
+    if (node.tag === 'table') {
+      return (
+        <div key={index} className="table-wrap">
+          <table>{children}</table>
+        </div>
+      );
+    }
+
+    if (node.tag === 'a') {
+      const rawHref = typeof props.href === 'string' ? props.href : '';
+      if (!isSafeHref(rawHref)) {
+        return <span key={index}>{children}</span>;
+      }
+      const href = resolveDocHref(rawHref);
+      const external = /^https?:/i.test(href);
+      return (
+        <a
+          key={index}
+          href={href}
+          {...(external ? { rel: 'noreferrer', target: '_blank' } : {})}
+        >
+          {children}
+        </a>
+      );
+    }
+
+    if ((node.tag === 'h1' || node.tag === 'h2' || node.tag === 'h3') && typeof props.id === 'string') {
+      const headingLabel = node.meta?.headingText ?? props.id;
+      return createElement(
+        node.tag,
+        { key: index, id: props.id },
+        ...children,
+        <a
+          key="anchor"
+          className="heading-anchor"
+          href={`#${props.id}`}
+          aria-label={`Link to section ${headingLabel}`}
+        >
+          #
+        </a>,
+      );
+    }
+
+    const elementProps: Record<string, string | number> = { key: index };
+    if (typeof props.id === 'string') elementProps.id = props.id;
+    if (typeof props.className === 'string') elementProps.className = props.className;
+    if (typeof props.colSpan === 'number') elementProps.colSpan = props.colSpan;
+    if (typeof props.rowSpan === 'number') elementProps.rowSpan = props.rowSpan;
+    if (typeof props.start === 'number') elementProps.start = props.start;
+
+    return node.tag === 'hr' || node.tag === 'br'
+      ? createElement(node.tag, elementProps)
+      : createElement(node.tag, elementProps, ...children);
   });
 }
 
@@ -213,7 +202,7 @@ function BrandMark() {
 export function App({ doc, route }: { doc: DocPage | null; route: string }) {
   const [navOpen, setNavOpen] = useState(false);
   const [activeId, setActiveId] = useState<string>('');
-  const outline = doc ? doc.parsed.headings.filter((h) => h.level === 2 || h.level === 3) : [];
+  const outline = doc ? doc.compiled.headings.filter((h) => h.level === 2 || h.level === 3) : [];
   const { prev, next } = doc ? getNeighbors(doc.route) : { prev: null, next: null };
 
   const pageTitle = doc ? `${doc.title} — PBSSR Docs` : 'Not found — PBSSR Docs';
@@ -314,7 +303,7 @@ export function App({ doc, route }: { doc: DocPage | null; route: string }) {
         <main className="article-column">
           {doc ? (
             <article className="prose">
-              {renderBlocks(doc.parsed.blocks)}
+              {renderNodes(doc.compiled.children)}
               {(prev || next) && (
                 <nav className="pager" aria-label="Pagination">
                   {prev ? (

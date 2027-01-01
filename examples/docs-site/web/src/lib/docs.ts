@@ -1,5 +1,33 @@
 import manifestData from '../content/docs.json';
-import { parseMarkdown, type ParsedDocument } from './markdown';
+
+export interface HeadingInfo {
+  level: 1 | 2 | 3;
+  id: string;
+  text: string;
+}
+
+export interface DocNodeMeta {
+  callout?: 'note' | 'tip';
+  lang?: string;
+  title?: string;
+  rawCode?: string;
+  headingText?: string;
+}
+
+export type DocNode =
+  | { type: 'text'; value: string }
+  | {
+      type: 'element';
+      tag: string;
+      props?: Record<string, string | number>;
+      children?: DocNode[];
+      meta?: DocNodeMeta;
+    };
+
+export interface CompiledDoc {
+  headings: HeadingInfo[];
+  children: DocNode[];
+}
 
 export interface DocManifestEntry {
   route: string;
@@ -10,7 +38,7 @@ export interface DocManifestEntry {
 }
 
 export interface DocPage extends DocManifestEntry {
-  parsed: ParsedDocument;
+  compiled: CompiledDoc;
 }
 
 export interface DocSection {
@@ -25,24 +53,24 @@ export const BASE_PATH: string =
     ? __PBSSR_BASE_PATH__
     : '/pbssr/';
 
-const markdownModules = import.meta.glob('../content/**/*.md', {
-  query: '?raw',
+const compiledModules = import.meta.glob('../content/**/*.md', {
+  query: '?doc',
   import: 'default',
   eager: true,
-}) as Record<string, string>;
+}) as Record<string, CompiledDoc>;
 
 const entries = manifestData as DocManifestEntry[];
 
 export const DOC_LIST: DocPage[] = entries.map((entry) => {
   const key = `../content/${entry.file}`;
-  const raw = markdownModules[key];
-  if (typeof raw !== 'string') {
-    throw new Error(`Missing Markdown source for route "${entry.route}": ${key}`);
+  const compiled = compiledModules[key];
+  if (!compiled || !Array.isArray(compiled.children)) {
+    throw new Error(`Missing compiled Markdown for route "${entry.route}": ${key}`);
   }
   if (!entry.route.startsWith('/') || !entry.route.endsWith('/')) {
     throw new Error(`Doc route "${entry.route}" must start and end with "/"`);
   }
-  return { ...entry, parsed: parseMarkdown(raw) };
+  return { ...entry, compiled };
 });
 
 const docsByRoute = new Map<string, DocPage>(DOC_LIST.map((doc) => [doc.route, doc]));

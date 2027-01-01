@@ -6,19 +6,20 @@ to static directory pages under `/pbssr/` via
 
 One manifest file (`web/src/content/docs.json`) drives both the React sidebar
 navigation and the Go prerender route list. The Go binary embeds it directly so
-navigation and exported routes cannot diverge. Markdown parsing and Go/shell/JSON
-syntax highlighting live locally in `web/src/lib/` with zero extra runtime
-dependencies, so server rendering in Goja and hydration in browsers match
-deterministically.
+navigation and exported routes cannot diverge. Markdown parsing and syntax
+highlighting run at build time in Node via a Vite plugin (`web/docs-plugin.mjs`)
+using `unified`, `remark-parse`, `remark-gfm`, `remark-rehype`, `rehype-slug`,
+and `rehype-highlight`, emitting safe structured document nodes (no raw HTML
+execution) so Goja SSR and browser hydration receive identical data without
+shipping the parser or highlighter at runtime.
 
 ## What is included
 
 - `web/src/content/docs.json` — single document list for nav and export routes
 - `web/src/content/*.md` — sample documentation pages (including nested `/guides/.../` routes)
-- `web/src/lib/markdown.ts` — app-local Markdown parser with heading anchors
-- `web/src/lib/highlight-go.ts` — app-local lexer for Go, shell, and JSON fenced code blocks
+- `web/docs-plugin.mjs` — Vite plugin running `remark`/`rehype` at build time in Node (supports dev HMR)
 - `main.go` — Go build/export command configuring `pbssr.Site` (cache and streaming disabled) and calling `prerender.Export`
-- `scripts/verify.mjs` — zero-dependency HTTP verifier that serves **only** the exported directory under the mount prefix
+- `web/scripts/verify.mjs` — HTTP verifier using `node:util.parseArgs`, `cheerio`, and `serve-static` (thin mount, no SPA fallback) that serves **only** the exported directory under the mount prefix
 
 ## Verify end-to-end (CI)
 
@@ -28,8 +29,8 @@ From a clean checkout, run from the repository root:
 make -C examples/docs-site verify
 ```
 
-`verify` runs `install`, `build`, `export`, `test`, and `scripts/verify.mjs` in
-strict order (even under `make -j`). `scripts/verify.mjs` serves **only**
+`verify` runs `install`, `build`, `export`, `test`, and `web/scripts/verify.mjs` in
+strict order (even under `make -j`). `web/scripts/verify.mjs` serves **only**
 `examples/docs-site/out/` under `/pbssr/` and checks:
 
 - Every route in `docs.json` returns HTTP 200 with HTML, `<title>`, and no leftover template markers

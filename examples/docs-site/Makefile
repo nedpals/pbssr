@@ -30,7 +30,7 @@ verify:
 	$(MAKE) export
 	$(MAKE) test
 	@base_path=$$($(resolve_base_path)); \
-	node scripts/verify.mjs --dir ./$(OUT_DIR) --prefix "$$base_path" --docs ./web/src/content/docs.json
+	node web/scripts/verify.mjs --dir ./$(OUT_DIR) --prefix "$$base_path" --docs ./web/src/content/docs.json
 
 clean:
 	rm -rf web/dist $(OUT_DIR) docs-site
