@@ -54,6 +54,10 @@ The published destination directory is created readable and traversable (`0755` 
 
 For the authoritative contract on validation rules, error handling, and cancellation, see [GoDoc for `pbssr/prerender`](https://pkg.go.dev/github.com/nedpals/pbssr/prerender).
 
+## Stream entries with `prerender.Generate`
+
+Use `prerender.Generate` to send generated HTML and public assets directly to a ZIP archive, object store, or custom publisher. The callback receives one file at a time, and the caller controls when to publish the result. [GoDoc and ZIP example](https://pkg.go.dev/github.com/nedpals/pbssr/prerender#Generate)
+
 ## Run the docs-site example
 
 The repository includes a static-export example at [`examples/docs-site/`](../../examples/docs-site/) configured under `/pbssr/`. From the repository root, run:

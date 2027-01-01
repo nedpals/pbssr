@@ -26,6 +26,23 @@ const (
 	copyBufferSize         = 32 << 10
 )
 
+// GenerateOptions configures streaming static site generation via [Generate].
+type GenerateOptions struct {
+	// BaseURL is an absolute HTTP or HTTPS URL including the site's mount path
+	// (for example, "https://example.com/" or "https://example.com/pbssr/").
+	// Query strings, fragments, userinfo, and opaque URLs are rejected.
+	BaseURL string
+	// Routes lists canonical site-relative, slash-terminated directory routes
+	// to render (for example, "/" or "/about/"). Duplicates, private paths, and
+	// collisions with static files are rejected.
+	Routes []string
+	// Options optionally builds per-request FetchOptions, matching
+	// pbssr.SiteConfig.Options. Returned options and the passed request clone
+	// must not introduce credentials, change the request method or URL, set a
+	// different origin, or attach unsafe response headers.
+	Options func(*http.Request) (pbssr.FetchOptions, error)
+}
+
 // Options configures a static prerender export via [Export].
 type Options struct {
 	// BaseURL is an absolute HTTP or HTTPS URL including the site's mount path
@@ -55,12 +72,60 @@ type routeSpec struct {
 	route     string // canonical slash-terminated site-relative path, e.g. "/about/"
 	fullURL   string // absolute URL including mount path
 	outputRel string // slash-separated relative output path, e.g. "about/index.html"
-	localPath string // OS-native relative path validated via filepath.Localize
 }
 
-type staticEntry struct {
-	rel       string
-	localPath string
+type generationPlan struct {
+	base       parsedBaseURL
+	routes     []routeSpec
+	staticRels []string
+	staticDirs []string
+}
+
+type ctxReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r ctxReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
+}
+
+// Generate validates opts against site, renders opts.Routes, and streams each
+// generated HTML page and safe public regular file from site.StaticFS() to emit
+// without creating or modifying output filesystem paths.
+//
+// Generate preflights inputs, mount matching, route rules, and path collisions
+// before invoking emit. It calls emit synchronously one file at a time with a
+// canonical slash-separated relative name (for example, "index.html",
+// "about/index.html", or "assets/app.js"), first in opts.Routes order and then
+// in lexical static-asset order. It adds no publication metadata (such as
+// ".pbssr-prerender") and treats any such name present in the caller's source
+// as ordinary input.
+//
+// The body reader passed to emit is borrowed and must be consumed before emit
+// returns. Generate buffers one rendered page at a time and streams public
+// assets. The reader checks ctx before each read. Generate invokes no further
+// callbacks after cancellation or a callback error. Errors include the
+// affected route or entry and preserve [errors.Is]. The caller owns any
+// partial result after an error.
+func Generate(ctx context.Context, site *pbssr.Site, opts GenerateOptions, emit func(name string, body io.Reader) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if emit == nil {
+		return errors.New("prerender: emit callback must not be nil")
+	}
+	plan, err := prepareGeneration(ctx, site, opts)
+	if err != nil {
+		return err
+	}
+	return emitEntries(ctx, site, plan, opts.Options, emit)
 }
 
 // Export renders opts.Routes from site into a staging directory on the same
@@ -75,32 +140,16 @@ func Export(ctx context.Context, site *pbssr.Site, opts Options) (retErr error) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if site == nil {
-		return errors.New("prerender: site must not be nil")
-	}
-	if site.Cache() != nil {
-		return errors.New("prerender: site must be configured with caching disabled")
-	}
-
-	base, err := parseBaseURL(opts.BaseURL)
-	if err != nil {
-		return err
-	}
-	if err := verifySiteMount(site, base); err != nil {
-		return err
-	}
-
-	routes, plannedFiles, plannedDirs, err := validateRoutes(site, base, opts.Routes)
+	plan, err := prepareGeneration(ctx, site, GenerateOptions{
+		BaseURL: opts.BaseURL,
+		Routes:  opts.Routes,
+		Options: opts.Options,
+	})
 	if err != nil {
 		return err
 	}
 
-	dest, err := validateDestination(opts.Destination, site.StaticFS())
-	if err != nil {
-		return err
-	}
-
-	staticEntries, err := collectStaticEntries(ctx, site, plannedFiles, plannedDirs)
+	dest, err := preflightDirectory(site, opts.Destination, plan)
 	if err != nil {
 		return err
 	}
@@ -118,16 +167,14 @@ func Export(ctx context.Context, site *pbssr.Site, opts Options) (retErr error) 
 		}
 	}()
 
-	for _, r := range routes {
-		if err := ctx.Err(); err != nil {
+	err = emitEntries(ctx, site, plan, opts.Options, func(name string, body io.Reader) error {
+		local, err := localizePath(name)
+		if err != nil {
 			return err
 		}
-		if err := renderRoute(ctx, site, base, opts.Options, r, stageDir); err != nil {
-			return err
-		}
-	}
-
-	if err := copyStaticEntries(ctx, site.StaticFS(), staticEntries, stageDir); err != nil {
+		return writeStreamToStage(ctx, filepath.Join(stageDir, local), body, 0o644)
+	})
+	if err != nil {
 		return err
 	}
 
@@ -150,6 +197,97 @@ func Export(ctx context.Context, site *pbssr.Site, opts Options) (retErr error) 
 		removeStage = false
 	}
 	return err
+}
+
+func prepareGeneration(ctx context.Context, site *pbssr.Site, opts GenerateOptions) (generationPlan, error) {
+	if site == nil {
+		return generationPlan{}, errors.New("prerender: site must not be nil")
+	}
+	if site.Cache() != nil {
+		return generationPlan{}, errors.New("prerender: site must be configured with caching disabled")
+	}
+
+	base, err := parseBaseURL(opts.BaseURL)
+	if err != nil {
+		return generationPlan{}, err
+	}
+	if err := verifySiteMount(site, base); err != nil {
+		return generationPlan{}, err
+	}
+
+	routes, plannedFiles, plannedDirs, err := validateRoutes(site, base, opts.Routes)
+	if err != nil {
+		return generationPlan{}, err
+	}
+
+	staticRels, staticDirs, err := collectStaticEntries(ctx, site, plannedFiles, plannedDirs)
+	if err != nil {
+		return generationPlan{}, err
+	}
+
+	return generationPlan{
+		base:       base,
+		routes:     routes,
+		staticRels: staticRels,
+		staticDirs: staticDirs,
+	}, nil
+}
+
+func preflightDirectory(site *pbssr.Site, destination string, plan generationPlan) (destPaths, error) {
+	dest, err := validateDestination(destination, site.StaticFS())
+	if err != nil {
+		return destPaths{}, err
+	}
+	for _, r := range plan.routes {
+		if r.outputRel != "index.html" && isReservedRootPath(r.outputRel) {
+			return destPaths{}, fmt.Errorf("prerender: route %q collides with reserved ownership marker %q", r.route, ownershipMarker)
+		}
+		if _, err := localizePath(r.outputRel); err != nil {
+			return destPaths{}, fmt.Errorf("prerender: route %q produces invalid output path %q: %w", r.route, r.outputRel, err)
+		}
+	}
+	for _, dir := range plan.staticDirs {
+		if isReservedRootPath(dir) {
+			return destPaths{}, fmt.Errorf("prerender: static directory %q collides with reserved ownership marker %q", dir, ownershipMarker)
+		}
+	}
+	for _, rel := range plan.staticRels {
+		if isReservedRootPath(rel) {
+			return destPaths{}, fmt.Errorf("prerender: static asset %q collides with reserved ownership marker %q", rel, ownershipMarker)
+		}
+		if _, err := localizePath(rel); err != nil {
+			return destPaths{}, fmt.Errorf("prerender: invalid static asset path %q: %w", rel, err)
+		}
+	}
+	return dest, nil
+}
+
+func emitEntries(
+	ctx context.Context,
+	site *pbssr.Site,
+	plan generationPlan,
+	optionsFn func(*http.Request) (pbssr.FetchOptions, error),
+	emit func(name string, body io.Reader) error,
+) error {
+	for _, r := range plan.routes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := renderRoute(ctx, site, plan.base, optionsFn, r, emit); err != nil {
+			return err
+		}
+	}
+	return emitStaticEntries(ctx, site.StaticFS(), plan.staticRels, emit)
+}
+
+func emitEntry(ctx context.Context, name string, src io.Reader, emit func(string, io.Reader) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := emit(name, ctxReader{ctx: ctx, src: src}); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func parseBaseURL(raw string) (parsedBaseURL, error) {
@@ -215,7 +353,7 @@ func validateRoutes(site *pbssr.Site, base parsedBaseURL, routes []string) ([]ro
 	plannedDirs := make(map[string]string, len(routes))
 
 	for _, route := range routes {
-		cleanPath, outputRel, localPath, err := validateRoutePath(route)
+		cleanPath, outputRel, err := validateRoutePath(route)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -249,48 +387,44 @@ func validateRoutes(site *pbssr.Site, base parsedBaseURL, routes []string) ([]ro
 			route:     route,
 			fullURL:   fullURL,
 			outputRel: outputRel,
-			localPath: localPath,
 		})
 	}
 	return specs, plannedFiles, plannedDirs, nil
 }
 
-func validateRoutePath(route string) (cleanPath, outputRel, localPath string, err error) {
+func validateRoutePath(route string) (cleanPath, outputRel string, err error) {
 	if route == "" {
-		return "", "", "", errors.New("prerender: route must not be empty")
+		return "", "", errors.New("prerender: route must not be empty")
 	}
 	if !strings.HasPrefix(route, "/") || !strings.HasSuffix(route, "/") {
-		return "", "", "", fmt.Errorf("prerender: route %q must start and end with '/'", route)
+		return "", "", fmt.Errorf("prerender: route %q must start and end with '/'", route)
 	}
 	if strings.ContainsAny(route, "?#\\%\x00") || hasControlOrSpace(route) {
-		return "", "", "", fmt.Errorf("prerender: route %q must be a canonical site-relative directory path", route)
+		return "", "", fmt.Errorf("prerender: route %q must be a canonical site-relative directory path", route)
 	}
 	if route == "/" {
-		return "/", "index.html", "index.html", nil
+		return "/", "index.html", nil
 	}
 	trimmed := strings.TrimSuffix(route, "/")
 	if path.Clean(trimmed) != trimmed {
-		return "", "", "", fmt.Errorf("prerender: route %q is not canonical", route)
+		return "", "", fmt.Errorf("prerender: route %q is not canonical", route)
 	}
 	rel := strings.TrimPrefix(trimmed, "/") + "/index.html"
-	if isReservedRootPath(rel) {
-		return "", "", "", fmt.Errorf("prerender: route %q collides with reserved ownership marker %q", route, ownershipMarker)
+	if !fs.ValidPath(rel) {
+		return "", "", fmt.Errorf("prerender: route %q produces invalid output path %q", route, rel)
 	}
-	local, err := localizePath(rel)
-	if err != nil {
-		return "", "", "", fmt.Errorf("prerender: route %q produces invalid output path %q: %w", route, rel, err)
-	}
-	return trimmed, rel, local, nil
+	return trimmed, rel, nil
 }
 
-func collectStaticEntries(ctx context.Context, site *pbssr.Site, plannedFiles, plannedDirs map[string]string) ([]staticEntry, error) {
+func collectStaticEntries(ctx context.Context, site *pbssr.Site, plannedFiles, plannedDirs map[string]string) ([]string, []string, error) {
 	staticFS := site.StaticFS()
 	if staticFS == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	seenFiles := make(map[string]string)
 	seenDirs := make(map[string]string)
-	var entries []staticEntry
+	var rels []string
+	var dirs []string
 
 	err := fs.WalkDir(staticFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -311,9 +445,6 @@ func collectStaticEntries(ctx context.Context, site *pbssr.Site, plannedFiles, p
 			if site.IsPrivatePath(clean) {
 				return fs.SkipDir
 			}
-			if isReservedRootPath(rel) {
-				return fmt.Errorf("prerender: static directory %q collides with reserved ownership marker %q", rel, ownershipMarker)
-			}
 			if prev, exists := seenFiles[key]; exists {
 				return fmt.Errorf("prerender: collision between static directory %q and static asset %q", rel, prev)
 			}
@@ -321,20 +452,14 @@ func collectStaticEntries(ctx context.Context, site *pbssr.Site, plannedFiles, p
 				return fmt.Errorf("prerender: collision between static directory %q and %s", rel, conflict)
 			}
 			seenDirs[key] = rel
+			dirs = append(dirs, rel)
 			return nil
 		}
 		if site.IsPrivatePath(clean) || rel == "index.html" {
 			return nil
 		}
-		if isReservedRootPath(rel) {
-			return fmt.Errorf("prerender: static asset %q collides with reserved ownership marker %q", rel, ownershipMarker)
-		}
 		if !d.Type().IsRegular() {
 			return nil
-		}
-		local, err := localizePath(rel)
-		if err != nil {
-			return fmt.Errorf("prerender: invalid static asset path %q: %w", rel, err)
 		}
 		if conflict, exists := plannedFiles[key]; exists {
 			return fmt.Errorf("prerender: collision between static asset %q and %s", rel, conflict)
@@ -358,13 +483,13 @@ func collectStaticEntries(ctx context.Context, site *pbssr.Site, plannedFiles, p
 			}
 		}
 		seenFiles[key] = rel
-		entries = append(entries, staticEntry{rel: rel, localPath: local})
+		rels = append(rels, rel)
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return entries, nil
+	return rels, dirs, nil
 }
 
 func renderRoute(
@@ -373,7 +498,7 @@ func renderRoute(
 	base parsedBaseURL,
 	optionsFn func(*http.Request) (pbssr.FetchOptions, error),
 	r routeSpec,
-	stageDir string,
+	emit func(name string, body io.Reader) error,
 ) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.fullURL, nil)
 	if err != nil {
@@ -413,12 +538,8 @@ func renderRoute(
 		return err
 	}
 
-	dst := filepath.Join(stageDir, r.localPath)
-	if err := writeStreamToStage(ctx, dst, res.Body, 0o644); err != nil {
-		if isContextErr(err) {
-			return err
-		}
-		return fmt.Errorf("prerender: route %q write %q: %w", r.route, r.outputRel, err)
+	if err := emitEntry(ctx, r.outputRel, res.Body, emit); err != nil {
+		return fmt.Errorf("prerender: route %q emit %q: %w", r.route, r.outputRel, err)
 	}
 	return nil
 }
@@ -659,39 +780,31 @@ func localizePath(rel string) (string, error) {
 	return filepath.Localize(rel)
 }
 
-func isContextErr(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-func copyStaticEntries(ctx context.Context, staticFS fs.FS, entries []staticEntry, stageDir string) error {
-	for _, entry := range entries {
+func emitStaticEntries(ctx context.Context, staticFS fs.FS, rels []string, emit func(name string, body io.Reader) error) error {
+	for _, rel := range rels {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		f, err := staticFS.Open(entry.rel)
+		f, err := staticFS.Open(rel)
 		if err != nil {
-			return fmt.Errorf("prerender: open static asset %q: %w", entry.rel, err)
+			return fmt.Errorf("prerender: open static asset %q: %w", rel, err)
 		}
 		info, err := f.Stat()
 		if err != nil {
 			_ = f.Close()
-			return fmt.Errorf("prerender: stat static asset %q: %w", entry.rel, err)
+			return fmt.Errorf("prerender: stat static asset %q: %w", rel, err)
 		}
 		if !info.Mode().IsRegular() {
 			_ = f.Close()
 			continue
 		}
-		dst := filepath.Join(stageDir, entry.localPath)
-		copyErr := writeStreamToStage(ctx, dst, f, 0o644)
+		emitErr := emitEntry(ctx, rel, f, emit)
 		closeErr := f.Close()
-		if copyErr != nil {
-			if isContextErr(copyErr) {
-				return copyErr
-			}
-			return fmt.Errorf("prerender: copy static asset %q: %w", entry.rel, copyErr)
+		if emitErr != nil {
+			return fmt.Errorf("prerender: static asset %q: %w", rel, emitErr)
 		}
 		if closeErr != nil {
-			return fmt.Errorf("prerender: close static asset %q: %w", entry.rel, closeErr)
+			return fmt.Errorf("prerender: close static asset %q: %w", rel, closeErr)
 		}
 	}
 	return nil
