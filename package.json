@@ -9,7 +9,7 @@
     "test": "pnpm --filter ./js/test exec vitest run --root ../.."
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.0.0",
     "react": "^19.0.0",
